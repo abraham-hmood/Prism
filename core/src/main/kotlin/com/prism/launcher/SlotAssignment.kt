@@ -58,6 +58,9 @@ sealed class SlotAssignment {
     /** Text or a document in, an audio file out: the library and its player. */
     data object AudioCraft : SlotAssignment()
 
+    /** Songs made by the active music model: the library, the player, and the composer. */
+    data object MusicCraft : SlotAssignment()
+
     /** The user's own models: five kinds, their datasets and their training recipes. */
     data object ModelCraft : SlotAssignment()
 
@@ -143,6 +146,7 @@ sealed class SlotAssignment {
         is VideoCraft -> "videocraft"
         is ImageCraft -> "imagecraft"
         is AudioCraft -> "audiocraft"
+        is MusicCraft -> "musiccraft"
         is ModelCraft -> "modelcraft"
         is DatasetCraft -> "datasetcraft"
         is AssetCraft -> "assetcraft"
@@ -188,6 +192,7 @@ sealed class SlotAssignment {
             if (raw == "videocraft") return VideoCraft
             if (raw == "imagecraft") return ImageCraft
             if (raw == "audiocraft") return AudioCraft
+            if (raw == "musiccraft") return MusicCraft
             if (raw == "modelcraft") return ModelCraft
             if (raw == "datasetcraft") return DatasetCraft
             if (raw == "assetcraft") return AssetCraft

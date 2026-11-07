@@ -427,7 +427,6 @@ class ModelsPageView @JvmOverloads constructor(
             .filter { it.builtIn || it.cloud }
             .forEach { items.add(ModelListItem.Media(it)) }
 
-        items.add(ModelListItem.Header("Speech Models"))
         // A CLIP MODEL CAN ONLY BE ACTIVATED IF IT IS LISTED. This page is the one place a model
         // becomes active on this platform, and the family was missing from it entirely, so a video
         // model -- trained or imported -- could not be chosen at all.
@@ -444,16 +443,8 @@ class ModelsPageView @JvmOverloads constructor(
 
         items.add(ModelListItem.Header("Speech Models"))
         speechModels.forEach { items.add(ModelListItem.Model(it, it.path == PrismSettings.getLocalAudioModelPath())) }
-        val kokoro = com.prism.launcher.videocraft.VideoCraftModels.Entry(
-            id = com.prism.launcher.videocraft.VideoCraftModels.KOKORO_ID,
-            displayName = "Kokoro-82M",
-            kind = com.prism.launcher.videocraft.VideoCraftModels.Kind.SPEECH,
-            detail = if (PrismSettings.getLocalAudioModelPath().isEmpty())
-                "Built-in speech · active" else "Built-in speech · downloaded",
-            thePath = "",
-            builtIn = true,
-        )
-        items.add(ModelListItem.Media(kokoro))
+        // Kokoro and every other speech engine set up on its settings page: Qwen3-TTS, Kitten, Piper...
+        com.prism.launcher.videocraft.VideoCraftModels.speechEngineEntries().forEach { items.add(ModelListItem.Media(it)) }
 
         adapter.setItems(items)
         val allEmpty = adapter.itemCount == 0
@@ -636,10 +627,13 @@ class ModelsPageView @JvmOverloads constructor(
         if (entry.kind == com.prism.launcher.videocraft.VideoCraftModels.Kind.SPEECH &&
             entry.id == com.prism.launcher.videocraft.VideoCraftModels.KOKORO_ID
         ) {
-            PrismSettings.setLocalAudioModelPath("")
-            com.prism.launcher.speech.PrismSpeaker.invalidate()
-        } else {
             com.prism.launcher.videocraft.VideoCraftModels.activate(entry.kind, entry)
+        } else if (!com.prism.launcher.videocraft.VideoCraftModels.activate(entry.kind, entry)) {
+            val engine = com.prism.launcher.speech.engines.SpeechEngineCatalog.find(
+                entry.id.removePrefix(com.prism.launcher.videocraft.VideoCraftModels.ENGINE_PREFIX),
+            )
+            Toast.makeText(context, engine?.unavailable ?: "${entry.displayName} cannot be made active", Toast.LENGTH_LONG).show()
+            return
         }
         Toast.makeText(context, "${entry.displayName} is now active", Toast.LENGTH_SHORT).show()
         refreshList()

@@ -431,6 +431,8 @@ fun main(args: Array<String>) {
     com.prism.launcher.trusted.TrustedSharing.install()
     com.prism.launcher.podcasts.PodcastSync.install()
     com.prism.launcher.podcasts.PodcastPlayer.openLine = { rate -> DesktopPodcastLine.open(rate) }
+    // MusicCraft's songs: stereo, on the same kind of line.
+    com.prism.launcher.music.MusicPlayer.openLine = { rate, channels -> DesktopPodcastLine.open(rate, channels) }
     // A podcast job this computer was running when Prism last closed or was killed: recorded for
     // diagnostics and started again. A desktop keeps no system exit record to quote.
     Thread({

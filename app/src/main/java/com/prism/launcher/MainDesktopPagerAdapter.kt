@@ -179,6 +179,7 @@ class MainDesktopPagerAdapter(
         SlotAssignment.VideoCraft -> "VideoCraft"
         SlotAssignment.ImageCraft -> "ImageCraft"
         SlotAssignment.AudioCraft -> "AudioCraft"
+        SlotAssignment.MusicCraft -> "MusicCraft"
         SlotAssignment.ModelCraft -> "ModelCraft"
         SlotAssignment.DatasetCraft -> "DatasetCraft"
         SlotAssignment.AssetCraft -> "AssetCraft"
@@ -320,6 +321,7 @@ class MainDesktopPagerAdapter(
             SlotAssignment.VideoCraft -> com.prism.launcher.videocraft.VideoCraftPageView(activity)
             SlotAssignment.ImageCraft -> com.prism.launcher.imagecraft.ImageCraftPageView(activity)
             SlotAssignment.AudioCraft -> com.prism.launcher.audiocraft.AudioCraftPageView(activity)
+            SlotAssignment.MusicCraft -> com.prism.launcher.musiccraft.MusicCraftPageView(activity)
             SlotAssignment.ModelCraft -> com.prism.launcher.modelcraft.ModelCraftPageView(activity)
             SlotAssignment.DatasetCraft -> com.prism.launcher.datasetcraft.DatasetCraftPageView(activity)
             SlotAssignment.AssetCraft -> com.prism.launcher.assetcraft.AssetCraftPageView(activity)

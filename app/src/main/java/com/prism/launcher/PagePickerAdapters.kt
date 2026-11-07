@@ -36,6 +36,7 @@ sealed interface PagePickChoice {
     data object VideoCraft : PagePickChoice
     data object ImageCraft : PagePickChoice
     data object AudioCraft : PagePickChoice
+    data object MusicCraft : PagePickChoice
     data object ModelCraft : PagePickChoice
     data object DatasetCraft : PagePickChoice
     data object AssetCraft : PagePickChoice
@@ -200,6 +201,7 @@ class VerticalPageOptionsAdapter(
         add(Option("VideoCraft", "Turn a prompt into a scored, cut film — resumable renders", PagePickChoice.VideoCraft))
         add(Option("ImageCraft", "A sentence in, a picture out — drawn in the background", PagePickChoice.ImageCraft))
         add(Option("AudioCraft", "Text or a document in, an audio file out — read by your speech model", PagePickChoice.AudioCraft))
+        add(Option("MusicCraft", "A description in, a song out — composed by your music model, heard as it is made", PagePickChoice.MusicCraft))
         add(Option("ModelCraft", "Build text, image, audio, interpolator and video models from your own datasets", PagePickChoice.ModelCraft))
         add(Option("DatasetCraft", "Build the datasets those models train on — files, columns and rows, kept as a CSV", PagePickChoice.DatasetCraft))
         add(Option("AssetCraft", "A prompted 3D asset viewport, using an active game model and a text model", PagePickChoice.AssetCraft))

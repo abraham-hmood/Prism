@@ -435,7 +435,7 @@ private fun TutorGridStep(step: LanguageSetupFlow.TutorGrid, onDone: () -> Unit)
                     // sixteen of them is lost if they are chosen from pictures alone.
                     previewing = tutor.id
                     PrismSpeaker.stop()
-                    val userVoice = PrismSettings.getKokoroVoice(PrismSettings.VOICE_SPEAKER_SAM)
+                    val userVoice = PrismSpeaker.voiceFor(PrismSettings.VOICE_SPEAKER_SAM)
                     PrismSpeaker.speakAs(
                         text = "Hello. I am " + tutor.name + ". I will be your tutor.",
                         voiceId = LanguageVoices.tutorPreviewVoice(tutor, userVoice),

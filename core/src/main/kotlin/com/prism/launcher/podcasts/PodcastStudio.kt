@@ -43,7 +43,10 @@ object PodcastStudio {
     private val cancelled = ConcurrentHashMap.newKeySet<String>()
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
     private val worker = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "prism-podcast-studio").apply { isDaemon = true; priority = Thread.NORM_PRIORITY - 1 }
+        // NORMAL PRIORITY, as AudioCraft's work has. One step below it is nice 10 on Android -- the
+        // background group -- and the speech engine's worker threads inherit it: on a busy phone a
+        // single Qwen3-TTS line then crawled for half an hour. Heat is ThermalPacer's job, not this.
+        Thread(r, "prism-podcast-studio").apply { isDaemon = true; priority = Thread.NORM_PRIORITY }
     }
 
     /**
@@ -70,12 +73,13 @@ object PodcastStudio {
      * A text model writes the episode and a voice says it; without either there is no episode, so
      * the page refuses up front rather than failing an hour into a render.
      */
-    fun missingRequirements(): List<String> {
+    fun missingRequirements(needsWriter: Boolean = true): List<String> {
         val missing = ArrayList<String>()
-        if (!PrismText.available()) {
+        if (needsWriter && !PrismText.available()) {
             missing += "A text model must be active. " + PrismText.unavailableReason()
         }
-        val speech = PrismSettings.isLocalAudioModelImported() || KokoroInstall.isModelInstalled()
+        val speech = PrismSettings.isLocalAudioModelImported() || KokoroInstall.isModelInstalled() ||
+            runCatching { com.prism.launcher.speech.engines.SpeechEngineStore.let { it.canSpeak(it.active()) } }.getOrDefault(false)
         if (!speech) {
             missing += "A speech model must be active, or Kokoro set up. Download Kokoro in Speech settings, or import a speech model on the Models page."
         }
@@ -105,20 +109,27 @@ object PodcastStudio {
      * and [topic] -- the episode button: the topic, not the show's keywords, is what gets researched
      * and written about, and the title is used as given.
      */
-    fun nextEpisode(podcastId: String, title: String? = null, topic: String? = null): Boolean {
+    fun nextEpisode(podcastId: String, title: String? = null, topic: String? = null, script: PodcastScript? = null): Boolean {
         val current = statuses[podcastId]
         if (current != null && current.error == null) return false
         val asked = topic?.trim()?.takeIf { it.isNotBlank() }
         val named = title?.trim()?.takeIf { it.isNotBlank() }
+        // The script is kept beside the show until it is recorded, so a job the system kills resumes it.
+        val pending = pendingScript(podcastId)
+        if (script != null) runCatching { pending.writeText(script.toJson()) } else pending.delete()
         enqueue(
-            podcastId, if (asked != null) "Queued: an episode about $asked" else "Queued: next episode",
-            kind = "next episode", title = named.orEmpty(), topic = asked.orEmpty(),
+            podcastId,
+            when { script != null -> "Queued: recording your script"; asked != null -> "Queued: an episode about $asked"; else -> "Queued: next episode" },
+            kind = if (script != null) "custom script" else "next episode", title = named.orEmpty(), topic = asked.orEmpty(),
         ) {
             val podcast = PodcastStore.find(podcastId) ?: return@enqueue
-            runEpisode(podcast, named, asked)
+            runEpisode(podcast, named, asked, script)
+            pending.delete()
         }
         return true
     }
+
+    private fun pendingScript(podcastId: String) = java.io.File(PodcastStore.dirOf(podcastId), "pending-script.json")
 
     /**
      * Restarts a job the system killed (see [PodcastDiagnostics.takeInterrupted]), once the phone is in
@@ -128,19 +139,40 @@ object PodcastStudio {
     fun resume(job: PodcastDiagnostics.Interrupted) {
         if (PodcastStore.find(job.podcastId) == null) return
         Thread({
+            // Only a phone at CRITICAL heat (or out of memory) waits, and only for up to two minutes,
+            // checked every five seconds; anything less resumes at once, paced by ThermalPacer.
             var waited = 0L
-            while ((com.prism.core.PrismPower.thermalStatus >= com.prism.core.PrismSustain.THERMAL_SEVERE ||
-                    com.prism.core.PrismSustain.memoryPressure >= 3) && waited < 30 * 60_000L) {
-                statuses[job.podcastId] = Status(job.podcastId, "Waiting for the phone to cool before resuming…", -1f)
+            while ((com.prism.core.PrismPower.thermalStatus >= com.prism.core.PrismSustain.THERMAL_CRITICAL ||
+                    com.prism.core.PrismSustain.memoryPressure >= 3) && waited < 2 * 60_000L) {
+                statuses[job.podcastId] = Status(job.podcastId, "Letting the phone cool for a moment before resuming…", -1f)
                 changed()
-                runCatching { Thread.sleep(30_000) }
-                waited += 30_000
+                runCatching { Thread.sleep(5_000) }
+                waited += 5_000
             }
             statuses.remove(job.podcastId)
+            // NOT INTO THE SAME WALL AGAIN. A job Android has already stopped twice in the last half
+            // hour is not restarted a third time: it stops with the reason, for the user to act on.
+            val show = PodcastStore.find(job.podcastId)
+            val kills = PodcastDiagnostics.recent(60).count {
+                it.kind == "killed" && (it.podcast == job.podcastId || it.podcast == show?.title) &&
+                    System.currentTimeMillis() - it.at < 30 * 60_000L
+            }
+            if (kills >= 2) {
+                val memory = PodcastDiagnostics.recent(60).lastOrNull { it.kind == "killed" }?.detail.orEmpty().contains("memory", ignoreCase = true)
+                statuses[job.podcastId] = Status(job.podcastId, "Could not finish", 0f,
+                    if (memory) "Android stopped Prism twice for running out of memory while making this. Close other apps, or choose a smaller speech model in Speech settings, and try again."
+                    else "Android stopped Prism twice while making this, so it was not restarted again. Try again when the phone is cooler.")
+                changed()
+                PodcastDiagnostics.record("not resumed", job.podcastId, job.stage, "Stopped $kills times; not restarted")
+                return@Thread
+            }
             PodcastDiagnostics.record("resumed", job.podcastId, job.stage, "Restarting the job the system stopped")
             when {
                 job.kind == "recreate" && job.episodeId.isNotBlank() -> recreateEpisode(job.podcastId, job.episodeId)
                 job.kind == "cover" -> PodcastStore.find(job.podcastId)?.let { update(it.copy(autoCover = true)) }
+                job.kind == "custom script" -> PodcastScript.parse(runCatching { pendingScript(job.podcastId).readText() }.getOrNull())?.let {
+                    nextEpisode(job.podcastId, job.title.ifBlank { null }, job.topic.ifBlank { null }, it)
+                }
                 else -> nextEpisode(job.podcastId, job.title.ifBlank { null }, job.topic.ifBlank { null })
             }
         }, "prism-podcast-resume").apply { isDaemon = true; start() }
@@ -218,13 +250,14 @@ object PodcastStudio {
         }
     }
 
-    private fun runEpisode(podcast: Podcast, title: String? = null, topic: String? = null) {
+    private fun runEpisode(podcast: Podcast, title: String? = null, topic: String? = null, script: PodcastScript? = null) {
         val made = PodcastProducer.makeEpisode(
             podcast,
             progress = { stage, fraction -> update(podcast.id, stage, fraction) },
             shouldContinue = { podcast.id !in cancelled },
             topic = topic,
             userTitle = title,
+            script = script,
         )
         PodcastStore.addEpisode(podcast.id, made.episode, made.lines, made.sources)
         val saved = PodcastStore.find(podcast.id) ?: podcast
@@ -258,7 +291,8 @@ object PodcastStudio {
             // part-way through -- nothing runs at the moment of such a kill to say so.
             PodcastDiagnostics.running(podcastId, kind, "Starting", episodeId, title, topic)
             val error = try {
-                work()
+                // Registered as a long job: the platform watches the heat closely while it runs.
+                com.prism.core.ThermalPacer.job { work() }
                 null
             } catch (_: PodcastProducer.Cancelled) {
                 null

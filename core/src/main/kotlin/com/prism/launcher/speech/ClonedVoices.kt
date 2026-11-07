@@ -186,6 +186,15 @@ object ClonedVoices {
         cacheFile(id, suffix).writeBytes(bytes.array())
     }
 
+    /** An engine's cached text for [id] ([suffix]: `transcript`, ...), or null. */
+    fun cachedText(id: String, suffix: String): String? =
+        cacheFile(id, suffix).takeIf { it.isFile }?.readText(Charsets.UTF_8)?.takeIf { it.isNotBlank() }
+
+    fun writeText(id: String, suffix: String, text: String) {
+        KokoroInstall.voicesDir().mkdirs()
+        cacheFile(id, suffix).writeText(text, Charsets.UTF_8)
+    }
+
     /** The published voice a new clone speaks through, given the language the user picked. */
     fun baseVoiceFor(
         language: KokoroVoices.Language?,

@@ -670,6 +670,7 @@ class LauncherActivity : PrismBaseActivity() {
                         tryConsumeCloudBack() -> Unit
                         tryConsumeVideoCraftBack() -> Unit
                         tryConsumeAudioCraftBack() -> Unit
+                        tryConsumeMusicCraftBack() -> Unit
                         tryConsumeModelCraftBack() -> Unit
                         tryConsumeDatasetCraftBack() -> Unit
                         tryConsumeGameCraftBack() -> Unit
@@ -1127,6 +1128,14 @@ class LauncherActivity : PrismBaseActivity() {
      * desktop from a file the user was listening to -- and stop the playback on the way out, which
      * is not what "go back one screen" means in an audiobook app.
      */
+    /** Back inside MusicCraft leaves the player or composer for the song list. */
+    private fun tryConsumeMusicCraftBack(): Boolean {
+        val position = slotPreferences.getAssignments().indexOfFirst { it is SlotAssignment.MusicCraft }
+        if (position < 0) return false
+        if (binding.desktopPager.currentItem != position) return false
+        return (findPageViewAt(position) as? com.prism.launcher.musiccraft.MusicCraftPageView)?.onBack() ?: false
+    }
+
     private fun tryConsumeAudioCraftBack(): Boolean {
         val position = slotPreferences.getAssignments()
             .indexOfFirst { it is SlotAssignment.AudioCraft }
@@ -1710,6 +1719,7 @@ class LauncherActivity : PrismBaseActivity() {
             PagePickChoice.VideoCraft -> SlotAssignment.VideoCraft
             PagePickChoice.ImageCraft -> SlotAssignment.ImageCraft
             PagePickChoice.AudioCraft -> SlotAssignment.AudioCraft
+            PagePickChoice.MusicCraft -> SlotAssignment.MusicCraft
             PagePickChoice.ModelCraft -> SlotAssignment.ModelCraft
             PagePickChoice.DatasetCraft -> SlotAssignment.DatasetCraft
             PagePickChoice.AssetCraft -> SlotAssignment.AssetCraft

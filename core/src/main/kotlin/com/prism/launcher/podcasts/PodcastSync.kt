@@ -73,6 +73,9 @@ object PodcastSync {
     // ── Sending ─────────────────────────────────────────────────────────
 
     fun publishPodcast(podcast: Podcast) {
+        // The hosts' portraits travel with the show (for talking portraits on the other device), so
+        // they are copied into it before it is announced.
+        runCatching { podcast.cast.forEach { PodcastPortraits.portrait(podcast.id, it) } }
         runCatching { TrustedDevices.share(TrustedDevices.Kind.PODCASTS, podcastMessage(podcast)) }
     }
 
@@ -184,6 +187,16 @@ object PodcastSync {
         val coverMissing = !PodcastStore.coverOf(incoming.id).isFile
         val coverChanged = before != null && incoming.updatedAt > before.updatedAt && incoming.coverCredit != before.coverCredit
         if (coverMissing || coverChanged) fetch(received.fromFingerprint, incoming.id, "cover.png", PodcastStore.coverOf(incoming.id))
+        // Each host's portrait and face points, for talking portraits. Fetched when missing, and the
+        // points again when the show changed (someone may have adjusted them).
+        incoming.cast.forEach { member ->
+            val image = PodcastPortraits.castImage(incoming.id, member)
+            val rig = PodcastPortraits.castRig(incoming.id, member)
+            if (!image.isFile) fetch(received.fromFingerprint, incoming.id, "cast/" + image.name, image)
+            if (!rig.isFile || coverChanged || (before != null && incoming.updatedAt > before.updatedAt)) {
+                fetch(received.fromFingerprint, incoming.id, "cast/" + rig.name, rig)
+            }
+        }
     }
 
     private fun ingestEpisode(podcastId: String, episode: Episode, received: TrustedDevices.Received) {
@@ -264,7 +277,8 @@ object PodcastSync {
         val podcastId = rest.substringBefore('/')
         val name = rest.substringAfter('/', "")
         val allowed = name == "cover.png" ||
-            Regex("episodes/[A-Za-z0-9_.-]+\\.(wav|json)").matches(name)
+            Regex("episodes/[A-Za-z0-9_.-]+\\.(wav|json)").matches(name) ||
+            Regex("cast/[A-Za-z0-9_-]+\\.(png|json)").matches(name)
         if (podcastId.isBlank() || !allowed || ".." in rest) {
             respond(output, 400, "Name a podcast file.")
             return true
@@ -279,6 +293,7 @@ object PodcastSync {
         }
         val file = when {
             name == "cover.png" -> PodcastStore.coverOf(podcastId)
+            name.startsWith("cast/") -> java.io.File(PodcastStore.dirOf(podcastId), name)
             name.endsWith(".wav") -> PodcastStore.audioOf(podcastId, name.removePrefix("episodes/").removeSuffix(".wav"))
             else -> PodcastStore.transcriptOf(podcastId, name.removePrefix("episodes/").removeSuffix(".json"))
         }

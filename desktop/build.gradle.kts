@@ -79,7 +79,7 @@ dependencies {
     // ONNX Runtime, for Kokoro speech (PHASE 100) -- the desktop half of the pair :core declares
     // compileOnly. This is the plain JVM artifact with Windows, Linux and macOS natives; :app uses
     // `onnxruntime-android` for the same `ai.onnxruntime` API.
-    implementation("com.microsoft.onnxruntime:onnxruntime:1.20.0")
+    implementation("com.microsoft.onnxruntime:onnxruntime:1.31.1")
 
     // H.264 in pure Java, for Nora's /video (PHASE 42). The plan names JCodec or ffmpeg; JCodec is a
     // 2 MB jar with no native component, and ffmpeg would mean shipping a platform binary per target and

@@ -174,6 +174,28 @@ fun PrismTheme(content: @Composable () -> Unit) {
                 onSurface = colors.onSurface,
                 surfaceVariant = colors.surfaceRaised,
                 onSurfaceVariant = colors.muted,
+                // EVERY POPUP IN THE THEME. Material 3 paints AlertDialog, menus, date pickers and
+                // sheets from the surface-container roles, not from `surface`; left unset they are
+                // Material's stock dark grey whatever theme is chosen.
+                onBackground = colors.onSurface,
+                surfaceContainerLowest = colors.background,
+                surfaceContainerLow = colors.surface,
+                surfaceContainer = colors.surface,
+                surfaceContainerHigh = colors.surfaceRaised,
+                surfaceContainerHighest = colors.surfaceRaised,
+                surfaceBright = colors.surfaceRaised,
+                surfaceDim = colors.background,
+                secondary = colors.accent,
+                tertiary = colors.accent,
+                secondaryContainer = colors.accent.copy(alpha = 0.22f),
+                onSecondaryContainer = colors.onSurface,
+                primaryContainer = colors.accent.copy(alpha = 0.22f),
+                onPrimaryContainer = colors.onSurface,
+                outline = colors.muted,
+                outlineVariant = colors.divider,
+                error = colors.destructive,
+                inverseSurface = colors.onSurface,
+                inverseOnSurface = colors.surface,
             ),
             typography = fonts?.let { family ->
                 Typography().run {

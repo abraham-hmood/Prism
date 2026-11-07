@@ -44,6 +44,12 @@ object AndroidThermalGovernor {
     /** How often headroom and free RAM are refreshed. Cheap binder calls; 20 s is plenty. */
     private const val POLL_SECONDS = 20L
 
+    /** How often headroom is read while a long job runs; Android allows about one call a second. */
+    private const val FAST_POLL_SECONDS = 2L
+
+    @Volatile
+    private var lastSlowPoll = 0L
+
     /** The window `getThermalHeadroom` predicts over. Android recommends 10 s for this use. */
     private const val HEADROOM_SECONDS = 10
 
@@ -78,6 +84,9 @@ object AndroidThermalGovernor {
                 Intent.ACTION_BATTERY_CHANGED -> {
                     val plugged = intent.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) != 0
                     PrismPower.charging = plugged
+                    // Tenths of a degree. What Samsung's Device Health Manager stops apps by.
+                    val tenths = intent.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, 0)
+                    if (tenths > 0) PrismPower.batteryTempC = tenths / 10f
                 }
                 PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> {
                     val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -135,17 +144,23 @@ object AndroidThermalGovernor {
         poller = Executors.newSingleThreadScheduledExecutor { runnable ->
             Thread(runnable, "prism-thermal").apply { isDaemon = true }
         }.also { executor ->
+            // Every two seconds while a long job is running -- the pacer steers by the trend, which
+            // a 20-second sample cannot show -- and every twenty otherwise.
             executor.scheduleWithFixedDelay(
                 {
                     runCatching {
-                        refreshHeadroom(
-                            appContext?.getSystemService(Context.POWER_SERVICE) as? PowerManager,
-                        )
-                        appContext?.let { refreshMemory(it) }
-                        logIfChanged()
+                        val now = System.currentTimeMillis()
+                        if (com.prism.core.ThermalPacer.activeJobs > 0 || now - lastSlowPoll >= POLL_SECONDS * 1000) {
+                            lastSlowPoll = now
+                            refreshHeadroom(
+                                appContext?.getSystemService(Context.POWER_SERVICE) as? PowerManager,
+                            )
+                            appContext?.let { refreshMemory(it) }
+                            logIfChanged()
+                        }
                     }
                 },
-                0L, POLL_SECONDS, TimeUnit.SECONDS,
+                0L, FAST_POLL_SECONDS, TimeUnit.SECONDS,
             )
         }
 
@@ -227,6 +242,7 @@ object AndroidThermalGovernor {
             // to PrismSustain, which treats it as cool rather than as throttled.
             val headroom = power.getThermalHeadroom(HEADROOM_SECONDS)
             PrismPower.thermalHeadroom = if (headroom.isFinite() && headroom > 0f) headroom else 0f
+            if (headroom.isFinite() && headroom > 0f) com.prism.core.ThermalPacer.noteHeadroom(headroom)
         }
     }
 

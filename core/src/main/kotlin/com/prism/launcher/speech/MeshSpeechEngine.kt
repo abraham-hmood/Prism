@@ -27,9 +27,14 @@ import com.prism.core.PrismPlatform
  * that here would need a chunked protocol and a cancellation token on the wire, and the first
  * version would rather be simple and correct than fast and racy.
  */
-class MeshSpeechEngine(private val peer: KokoroMeshShare.SpeechPeer) : TtsEngine {
+class MeshSpeechEngine(
+    private val peer: KokoroMeshShare.SpeechPeer,
+    /** The engine the peer renders with: Kokoro, or another one it shares. */
+    private val engineId: String = "kokoro",
+    private val engineName: String = "Kokoro",
+) : TtsEngine {
 
-    override val displayName: String get() = "Kokoro on ${peer.deviceName}"
+    override val displayName: String get() = "$engineName on ${peer.deviceName}"
 
     /** Bumped by [stop] so an in-flight response is discarded instead of played late. */
     @Volatile private var generation = 0
@@ -55,7 +60,7 @@ class MeshSpeechEngine(private val peer: KokoroMeshShare.SpeechPeer) : TtsEngine
         // references were stored) has only its OpenVoice tone tensor, which cannot travel this
         // way; that case still falls back to the base voice, and now says so in the log before
         // the first word rather than leaving the user to notice.
-        val clone = voiceId?.let { ClonedVoices.find(it) }
+        val clone = voiceId?.takeIf { engineId == "kokoro" }?.let { ClonedVoices.find(it) }
         val reference = clone?.let { ClonedVoices.refFor(it.id) }
         val remoteVoice = if (clone == null) voiceId else clone.baseVoiceId
         if (clone != null && reference == null) {
@@ -68,7 +73,8 @@ class MeshSpeechEngine(private val peer: KokoroMeshShare.SpeechPeer) : TtsEngine
         val mine = ++generation
         Thread({
             val clip = KokoroMeshShare.synthesizeOn(
-                peer.peerIp, text, remoteVoice, speed, reference, clone?.pitchHz ?: 0f,
+                peer.peerIp, if (engineId == "kokoro") text else EmotionSteering.strip(text), remoteVoice, speed,
+                reference, clone?.pitchHz ?: 0f, engine = engineId,
             )
             if (mine != generation) return@Thread
             if (clip == null) {

@@ -135,7 +135,7 @@ class TimeMachinePageView(context: Context) : LinearLayout(context) {
             setPadding(0, dp(4f), 0, dp(4f))
         })
 
-        AlertDialog.Builder(context)
+        com.prism.launcher.theme.PrismDialogs.Builder(context)
             .setTitle("New snapshot")
             .setView(inner)
             .setNegativeButton("Cancel", null)
@@ -235,7 +235,7 @@ class TimeMachinePageView(context: Context) : LinearLayout(context) {
             setPadding(0, dp(8f), 0, 0)
         }
         row.addView(smallButton("Delete") {
-            AlertDialog.Builder(context)
+            com.prism.launcher.theme.PrismDialogs.Builder(context)
                 .setMessage("Delete this snapshot? The archive is removed from your Prism folder.")
                 .setNegativeButton("Keep", null)
                 .setPositiveButton("Delete") { _, _ ->
@@ -245,7 +245,7 @@ class TimeMachinePageView(context: Context) : LinearLayout(context) {
                 .show()
         })
         row.addView(smallButton("Restore") {
-            AlertDialog.Builder(context)
+            com.prism.launcher.theme.PrismDialogs.Builder(context)
                 .setTitle("Restore Prism data?")
                 .setMessage(
                     "This overwrites Prism's current settings, page layout and databases with the " +

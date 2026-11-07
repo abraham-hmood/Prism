@@ -64,6 +64,11 @@ object VideoCraftVoices {
      * and would disagree with the voice screen that offers the same list.
      */
     fun catalogue(): List<Choice> {
+        // Every engine's voices: the active engine speaks any of them (see VoiceCatalog).
+        runCatching { com.prism.launcher.speech.VoiceCatalog.all() }.getOrNull()?.takeIf { kokoroActive() }?.let { all ->
+            return all.map { v -> Choice(v.id, if (v.cloned) "${v.name} — cloned" else v.label,
+                when (v.female) { true -> "female"; false -> "male"; null -> "" }, v.language, cloned = v.cloned) }
+        }
         val published = if (kokoroActive()) {
             KokoroVoices.ALL.map { voice ->
                 Choice(

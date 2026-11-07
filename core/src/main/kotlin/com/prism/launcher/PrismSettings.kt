@@ -3444,6 +3444,20 @@ object PrismSettings {
     fun getKokoroEmotionGradient(): Boolean = prefs().getBoolean("kokoro_emotion_gd", false)
     fun setKokoroEmotionGradient(value: Boolean) = prefs().edit().putBoolean("kokoro_emotion_gd", value).apply()
 
+    /**
+     * Podcasts show the host who is speaking instead of the cover: their portrait, lips synced to the
+     * words, blinking, and breathing. See `PodcastPortraits`.
+     */
+    fun getPodcastTalkingPortraits(): Boolean = prefs().getBoolean("podcast_talking_portraits", false)
+    fun setPodcastTalkingPortraits(value: Boolean) = prefs().edit().putBoolean("podcast_talking_portraits", value).apply()
+
+    /**
+     * Which text-to-speech engine Prism speaks with, by `SpeechEngineCatalog` id. "kokoro" unless the
+     * user made another active on the Models page. An imported speech model still wins over this.
+     */
+    fun getActiveSpeechEngine(): String = prefs().getString("active_speech_engine", "kokoro") ?: "kokoro"
+    fun setActiveSpeechEngine(id: String) = prefs().edit().putString("active_speech_engine", id).apply()
+
     /** Kokoro adds quiet breathing sounds in its pauses. See `Breath`. */
     fun getKokoroBreathing(): Boolean = prefs().getBoolean("kokoro_breathing", false)
     fun setKokoroBreathing(value: Boolean) = prefs().edit().putBoolean("kokoro_breathing", value).apply()

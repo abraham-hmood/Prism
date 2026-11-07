@@ -20,6 +20,11 @@ object VoiceChoices {
     fun all(): List<Choice> {
         val out = ArrayList<Choice>()
         out += Choice(DEFAULT_ID, "Default (Sam's voice)")
+        // Every voice from every engine, cloned ones first: the active engine speaks them all.
+        runCatching { VoiceCatalog.all() }.getOrNull()?.let { all ->
+            all.forEach { v -> out += Choice(v.id, if (v.cloned) v.name + " — your cloned voice" else v.label) }
+            return out
+        }
         runCatching {
             ClonedVoices.all().forEach { clone ->
                 out += Choice(clone.id, clone.displayName + " — your cloned voice")
@@ -37,8 +42,7 @@ object VoiceChoices {
         else all().firstOrNull { it.id == id }?.label ?: id
 
     /** The id a blank choice stands for when something actually has to be spoken. */
-    fun resolve(id: String): String =
-        id.ifBlank { PrismSettings.getKokoroVoice(PrismSettings.VOICE_SPEAKER_SAM) }
+    fun resolve(id: String): String = id.ifBlank { PrismSpeaker.voiceFor(PrismSettings.VOICE_SPEAKER_SAM) }
 
     /**
      * Makes sure [id]'s style file is on disk before it is spoken.
@@ -49,6 +53,8 @@ object VoiceChoices {
      */
     fun ensureInstalled(id: String): Boolean {
         val voice = resolve(id)
+        // Only a Kokoro voice is a download; another engine's voice comes with its model.
+        if (VoiceCatalog.owner(voice) != "kokoro" && !ClonedVoices.isCloned(voice)) return true
         if (ClonedVoices.isCloned(voice)) return true
         if (KokoroInstall.isVoiceInstalled(voice)) return true
         val error = runCatching { KokoroInstall.downloadVoice(voice) }.getOrElse { it.message }

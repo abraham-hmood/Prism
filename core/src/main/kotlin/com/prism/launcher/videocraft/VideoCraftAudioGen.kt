@@ -59,6 +59,11 @@ object VideoCraftAudioGen {
      */
     fun render(prompt: String, seconds: Float, seed: Long): FloatArray? {
         val samples = max(1, (seconds * VideoCraftAudio.SAMPLE_RATE).toInt())
+        // A MUSIC GENERATOR from the catalogue or ModelCraft, when that is the active audio model.
+        val key = PrismSettings.getLocalAudioGenModelPath()
+        if (key.startsWith(com.prism.launcher.music.MusicModels.PREFIX) || key.startsWith(com.prism.launcher.music.MusicModels.CRAFT_PREFIX)) {
+            musicBed(prompt, seconds, seed, samples)?.let { return it }
+        }
         cloudProfile()?.let { profile ->
             cloudBed(profile, prompt, seconds, samples)?.let { return it }
         }
@@ -67,6 +72,20 @@ object VideoCraftAudioGen {
         }
         return null
     }
+
+    /** [samples] of mono score at VideoCraft's rate from the active music model. */
+    private fun musicBed(prompt: String, seconds: Float, seed: Long, samples: Int): FloatArray? = runCatching {
+        com.prism.launcher.music.MusicModels.openActive()?.use { model ->
+            val parts = ArrayList<FloatArray>()
+            model.compose(prompt, seconds, seed, { parts += it }, { _, _ -> }, { true })
+            val all = FloatArray(parts.sumOf { it.size }).also { a -> var at = 0; parts.forEach { it.copyInto(a, at); at += it.size } }
+            val mono = if (model.channels == 1) all else FloatArray(all.size / model.channels) { i -> (0 until model.channels).sumOf { c -> all[i * model.channels + c].toDouble() }.toFloat() / model.channels }
+            val out = FloatArray(samples)
+            val step = model.sampleRate.toDouble() / VideoCraftAudio.SAMPLE_RATE
+            for (i in out.indices) { val p = i * step; val a = p.toInt(); if (a + 1 < mono.size) out[i] = (mono[a] * (1 - (p - a)) + mono[a + 1] * (p - a)).toFloat() }
+            out
+        }
+    }.onFailure { PrismPlatform.log.warn("VideoCraft", "The music model could not score this scene: ${it.message}") }.getOrNull()
 
     // ── Cloud ──────────────────────────────────────────────────────────────
 

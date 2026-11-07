@@ -294,7 +294,7 @@ dependencies {
     // model is what actually runs here (see KokoroInstall). TFLite is already in this build but
     // cannot help -- there is no TFLite conversion of Kokoro, and the model's control flow does not
     // survive one cleanly. This is the runtime the published artefact needs.
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.31.1")
 
     // TFLite, for running a trained CakeChat without TensorFlow.
     //

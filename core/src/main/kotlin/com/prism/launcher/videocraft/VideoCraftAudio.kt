@@ -52,28 +52,22 @@ object KokoroVideoCraftSpeech : VideoCraftSpeech {
             // An imported speech model wins, exactly as it does for calls and for Sam. The importer
             // only claims compatible Kokoro-format ONNX exports; anything else opens as null and
             // this falls back to the installed Kokoro rather than producing noise.
-            val imported = PrismSettings.getLocalAudioModelPath()
-            val engine = KokoroEngine.openOrNull(imported.takeIf { it.isNotEmpty() })
-                ?: KokoroEngine.openOrNull()
-            if (engine == null) {
+            // THE ACTIVE SPEECH ENGINE, whichever it is, in the cast voice -- any voice from any
+            // engine, or a cloned one -- or Sam's when none was chosen.
+            val rendered = com.prism.launcher.speech.ActiveSpeech.render(cleaned, voiceId?.takeIf { it.isNotBlank() })
+            if (rendered == null) {
                 PrismPlatform.log.warn("VideoCraft", "No speech engine is installed; dialogue will be silent")
                 return null
             }
-            // The cast voice when one was chosen, otherwise Sam's configured voice -- which is
-            // what every line used before casting existed, and is still the right answer for a
-            // narrator in a project with no characters.
-            val voice = voiceId?.takeIf { it.isNotBlank() }
-                ?: PrismSettings.getKokoroVoice(PrismSettings.VOICE_SPEAKER_SAM)
-            engine.synthesizeToPcm(cleaned, voice, PrismSettings.getKokoroSpeed())?.let {
-                SpeechClip(it.samples, it.sampleRate)
-            }
+            SpeechClip(rendered.samples, rendered.sampleRate)
         }.onFailure {
             PrismPlatform.log.warn("VideoCraft", "Speech synthesis failed: ${it.message}")
         }.getOrNull()
     }
 
     fun available(): Boolean =
-        PrismSettings.getLocalAudioModelPath().isNotEmpty() || KokoroInstall.isModelInstalled()
+        PrismSettings.getLocalAudioModelPath().isNotEmpty() || KokoroInstall.isModelInstalled() ||
+            com.prism.launcher.speech.engines.SpeechEngineStore.canSpeak(com.prism.launcher.speech.engines.SpeechEngineStore.active())
 }
 
 data class AudioBuildResult(

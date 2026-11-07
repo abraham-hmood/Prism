@@ -484,7 +484,7 @@ class CallActivity : PrismBaseActivity() {
      * settings" is chosen in App info, so that path is offered too.
      */
     private fun showRecordingAccessDialog(message: String) {
-        val builder = android.app.AlertDialog.Builder(this)
+        val builder = com.prism.launcher.theme.PrismDialogs.Builder(this)
             .setTitle("Allow call recording")
             .setMessage(
                 message + "\n\nThe service reads no screen content. If Android says the setting is " +

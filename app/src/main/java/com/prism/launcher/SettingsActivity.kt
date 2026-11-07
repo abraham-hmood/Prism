@@ -101,6 +101,9 @@ class SettingsActivity : PrismBaseActivity() {
                     // Claimed explicitly, or it falls through to "Other" -- a header that no group
                     // lists is not shown where it was written, it is swept into the catch-all.
                     "Speech",
+                    // The face models Podcasts' portraits use, and the music models MusicCraft uses.
+                    "Face Models",
+                    "Music Models",
                     "Available LLM Models",
                     "Visual Intelligence (Diffusion)",
                     "Nora (Brain-Based Generation)",
@@ -585,7 +588,7 @@ class SettingsActivity : PrismBaseActivity() {
      */
     private fun autoSelectInferenceMode() {
         if (!PrismSettings.hasActiveLocalModel()) return
-        val progress = android.app.AlertDialog.Builder(this)
+        val progress = com.prism.launcher.theme.PrismDialogs.Builder(this)
             .setTitle("Finding the fastest mode")
             .setMessage("Starting the smoke test…")
             .setCancelable(false)
@@ -712,7 +715,7 @@ class SettingsActivity : PrismBaseActivity() {
         val labels = choices.map { choice ->
             (if (choice.id == activeId) "✓ " else "") + choice.name + "\n" + choice.detail
         }.toTypedArray()
-        AlertDialog.Builder(this)
+        com.prism.launcher.theme.PrismDialogs.Builder(this)
             .setTitle("Mesh generator model")
             .setItems(labels) { _, which ->
                 com.prism.launcher.assetcraft.AssetCraft.setActiveGame(choices.getOrNull(which))
@@ -1138,6 +1141,19 @@ class SettingsActivity : PrismBaseActivity() {
      * Prism speaks with when nothing else is chosen; choosing it is what "remove the imported model"
      * used to be. The current choice is checked.
      */
+    /** One line under a speech engine's row: whether it is in use, installed, or what it needs. */
+    private fun speechEngineSummary(engine: com.prism.launcher.speech.engines.SpeechEngineCatalog.Engine): String {
+        val store = com.prism.launcher.speech.engines.SpeechEngineStore
+        val installed = store.installedVariant(engine)
+        return when {
+            store.active().id == engine.id -> "In use as Prism's voice · ${installed?.label ?: "through the mesh"}"
+            installed != null && engine.runnable -> "Installed · ${installed.label}"
+            installed != null -> "Downloaded · ${installed.label} · needs a runtime this build lacks"
+            !engine.runnable -> engine.tagline + " (download only in this build)"
+            else -> engine.tagline
+        }
+    }
+
     private fun showSpeechModelPicker() {
         runCatching { com.prism.launcher.messaging.ModelRegistry.reconcile() }
         val models = PrismSettings.getImportedModels()
@@ -2444,7 +2460,7 @@ class SettingsActivity : PrismBaseActivity() {
                             PrismSettings.setInferenceMode(chosen.id)
                             refresh()
                         } else {
-                            android.app.AlertDialog.Builder(this)
+                            com.prism.launcher.theme.PrismDialogs.Builder(this)
                                 .setTitle("Forced diffusion is experimental")
                                 .setMessage(
                                     "This applies diffusion-style parallel denoising to a model that " +
@@ -2785,6 +2801,14 @@ class SettingsActivity : PrismBaseActivity() {
                     isEnabled = usingKokoro
                 )
             },
+            // Every other speech engine, Qwen3-TTS first: one page each, laid out like Kokoro's.
+            *com.prism.launcher.speech.engines.SpeechEngineCatalog.ADDITIONAL.map { engine ->
+                SettingItem.Nav(
+                    engine.name,
+                    speechEngineSummary(engine),
+                    { com.prism.launcher.speech.SpeechEngineActivity.open(this, engine.id) },
+                )
+            }.toTypedArray(),
             run {
                 val path = PrismSettings.getLocalAudioModelPath()
                 SettingItem.Nav(
@@ -2793,6 +2817,26 @@ class SettingsActivity : PrismBaseActivity() {
                     { showSpeechModelPicker() }
                 )
             },
+
+            // FACE MODELS for Podcasts' talking portraits: one page each, to download and make active.
+            SettingItem.Header("Face Models"),
+            *com.prism.launcher.podcasts.portrait.FaceModels.ALL.map { model ->
+                SettingItem.Nav(
+                    model.name,
+                    com.prism.launcher.models.LocalModelActivity.summary(com.prism.launcher.models.LocalModelActivity.FACE, model.id),
+                    { com.prism.launcher.models.LocalModelActivity.open(this, com.prism.launcher.models.LocalModelActivity.FACE, model.id) },
+                )
+            }.toTypedArray(),
+
+            // MUSIC MODELS for MusicCraft, VideoCraft's score and the Models page: one page each.
+            SettingItem.Header("Music Models"),
+            *com.prism.launcher.music.MusicModels.ENGINES.map { engine ->
+                SettingItem.Nav(
+                    engine.name,
+                    com.prism.launcher.models.LocalModelActivity.summary(com.prism.launcher.models.LocalModelActivity.MUSIC, engine.id),
+                    { com.prism.launcher.models.LocalModelActivity.open(this, com.prism.launcher.models.LocalModelActivity.MUSIC, engine.id) },
+                )
+            }.toTypedArray(),
 
             SettingItem.Header("Available LLM Models"),
             SettingItem.Nav(
@@ -3918,6 +3962,13 @@ class SettingsActivity : PrismBaseActivity() {
                 PrismSettings.getArInteractLive(),
                 { PrismSettings.setArInteractLive(it) },
                 isEnabled = PrismSettings.getArEverywhere(),
+            ),
+            // Same stored value the desktop reads.
+            SettingItem.Toggle(
+                "Talking portraits in Podcasts",
+                "Show the host who is speaking instead of a show's cover: lips synced to the words, blinking, and breathing",
+                PrismSettings.getPodcastTalkingPortraits(),
+                { PrismSettings.setPodcastTalkingPortraits(it); refresh() }
             ),
             SettingItem.Nav(
                 "Wireless displays",

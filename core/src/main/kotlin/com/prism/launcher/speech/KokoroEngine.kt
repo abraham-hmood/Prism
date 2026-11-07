@@ -58,7 +58,12 @@ class KokoroEngine private constructor(
     private val tokenizer: KokoroTokenizer,
     private val phonemizer: KokoroPhonemizer,
     private val voicesDir: File,
-) : TtsEngine {
+) : TtsEngine, PcmSpeech {
+
+    override val engineId: String = "kokoro"
+
+    /** Kokoro speaks Prism's cloned voices itself, as it always has. */
+    override fun clonesNatively(voiceId: String): Boolean = ClonedVoices.isCloned(voiceId)
 
     override val displayName: String get() = "Kokoro-82M"
 
@@ -169,7 +174,7 @@ class KokoroEngine private constructor(
         var samples = Breath.fillPauses(rendered.samples, rendered.sampleRate)
         if (!first) {
             val gap = FloatArray(rendered.sampleRate * 6 / 100)
-            val breath = Breath.inhale(rendered.sampleRate, 300, Breath.levelFor(samples), seed = text.hashCode().toLong())
+            val breath = Breath.inhale(rendered.sampleRate, 420, Breath.levelFor(samples), seed = text.hashCode().toLong())
             samples = gap + breath + gap + samples
         }
         return Rendered(samples, rendered.sampleRate)
@@ -235,21 +240,16 @@ class KokoroEngine private constructor(
             if (spoken.isBlank()) return@mapNotNull null
             val steer = emotion?.let { steerFor(styleVoice, it, method, spoken, speed, clone.displayName) }
             var source = synthesize(spoken, styleVoice, speed * (steer?.speedFactor ?: 1f), steer?.offset)
-            val emotionalPitch = (steer?.pitchDelta ?: 0f) + (steer?.pitchFix ?: 0f)
+            val emotionalPitch = steer?.pitchDelta ?: 0f
             if (engine.preservesPitch && clone.pitchHz > 0f) {
                 source = VoicePitch.match(source, SAMPLE_RATE, clone.pitchHz * 2.0.pow(emotionalPitch / 12.0).toFloat())
             }
             val converted = engine.convert(clone.id, source, SAMPLE_RATE, reference)
             rate = converted.sampleRate
-            when {
-                steer == null -> converted.samples
-                // A converter that imposes the speaker's own pitch loses the emotion's: put it back.
-                !engine.preservesPitch -> EmotionSteering.finish(
-                    VoicePitch.shift(converted.samples, converted.sampleRate, 2.0.pow(emotionalPitch.coerceIn(-4f, 6f) / 12.0).toFloat()),
-                    converted.sampleRate, steer, applyPitch = false,
-                )
-                else -> EmotionSteering.finish(converted.samples, converted.sampleRate, steer, applyPitch = false)
-            }
+            // Loudness, brightness and shouting finished on the clone's own voice. No pitch shift:
+            // shifting the converted voice moves its formants too, which is what made it sound like
+            // helium; a converter that keeps the speaker's pitch keeps the emotion in effort and pace.
+            if (steer == null) converted.samples else EmotionSteering.finish(converted.samples, converted.sampleRate, steer)
         }
         if (parts.isEmpty()) throw IllegalStateException("Nothing to say after phonemisation")
         return Rendered(join(parts), if (rate > 0) rate else SAMPLE_RATE)
@@ -285,7 +285,7 @@ class KokoroEngine private constructor(
      * message: the caller is a remote peer and the detailed ONNX explanation belongs in this
      * machine's diagnostics, not in another device's Toast.
      */
-    fun synthesizeToPcm(text: String, voiceId: String?, speed: Float): SpeechMeshWire.Clip? {
+    override fun synthesizeToPcm(text: String, voiceId: String?, speed: Float): SpeechMeshWire.Clip? {
         val voice = voiceId?.ifBlank { null } ?: com.prism.launcher.PrismSettings.KOKORO_DEFAULT_VOICE
         return runCatching {
             val chunks = chunkTagged(text)

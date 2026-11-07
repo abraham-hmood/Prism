@@ -69,6 +69,10 @@ object SpeechMeshServer {
 
     /** The Kokoro session used for remote synthesis. Opening one costs a model load, so it is kept. */
     private var kokoro: KokoroEngine? = null
+
+    /** Other shared engines, opened on first request and kept. */
+    private val engines = HashMap<String, PcmSpeech>()
+    private val engineLock = Any()
     private val kokoroLock = Any()
 
     /** Synthesis is serialised: two concurrent ONNX runs on one model is a memory spike, not speed. */
@@ -98,7 +102,9 @@ object SpeechMeshServer {
 
         val hasKokoro = runCatching { KokoroInstall.isModelInstalled() }.getOrDefault(false)
         val hasCloner = runCatching { CloneEngines.hasAnyInstalled() }.getOrDefault(false)
-        if (!hasKokoro && !hasCloner) return false
+        // Or another engine this machine shares: Kitten or Piper alone is still worth serving.
+        val hasEngine = runCatching { com.prism.launcher.speech.engines.SpeechEngineStore.sharedEngines().isNotEmpty() }.getOrDefault(false)
+        if (!hasKokoro && !hasCloner && !hasEngine) return false
 
         val bound = runCatching {
             ServerSocket().apply {
@@ -280,6 +286,26 @@ object SpeechMeshServer {
                 return
             }
             reply(socket, 200, "audio/wav", SpeechMeshWire.wav(audio.samples, audio.sampleRate))
+            return
+        }
+
+        // ANOTHER ENGINE, when the request names one this machine shares: Kitten, Piper and the rest.
+        val wanted = request.optString("engine").ifBlank { "kokoro" }
+        if (wanted != "kokoro") {
+            val spec = com.prism.launcher.speech.engines.SpeechEngineCatalog.find(wanted)
+            if (spec == null || wanted !in com.prism.launcher.speech.engines.SpeechEngineStore.sharedEngines()) {
+                reply(socket, 503, "application/json", JSONObject().put("error", "$wanted is not shared by this machine").toString().toByteArray())
+                return
+            }
+            val other = synchronized(engineLock) {
+                engines.getOrPut(wanted) { com.prism.launcher.speech.engines.SpeechEngineStore.open(spec) ?: return@synchronized null }
+            }
+            val rendered = other?.let { synchronized(synthLock) { it.synthesizeToPcm(text, voice, speed) } }
+            if (rendered == null || rendered.samples.isEmpty()) {
+                reply(socket, 500, "application/json", """{"error":"this machine could not render that line"}""".toByteArray())
+                return
+            }
+            reply(socket, 200, "audio/wav", SpeechMeshWire.wav(rendered.samples, rendered.sampleRate))
             return
         }
 

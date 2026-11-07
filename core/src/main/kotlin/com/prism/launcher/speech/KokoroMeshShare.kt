@@ -84,6 +84,8 @@ object KokoroMeshShare {
         val hasVoiceCloner: Boolean,
         val kokoroVoiceCount: Int,
         val timestamp: Long,
+        /** Other engines this peer shares (SpeechEngineCatalog ids): Kitten, Piper and so on. */
+        val engines: Set<String> = emptySet(),
     ) {
         /** True once this announcement is older than [STALE_MS]. */
         val isStale: Boolean get() = System.currentTimeMillis() - timestamp > STALE_MS
@@ -161,7 +163,8 @@ object KokoroMeshShare {
 
         val hasKokoro = runCatching { localHasKokoro() }.getOrDefault(false)
         val hasCloner = runCatching { localHasVoiceCloner() }.getOrDefault(false)
-        if (!hasKokoro && !hasCloner) return
+        val engines = runCatching { com.prism.launcher.speech.engines.SpeechEngineStore.sharedEngines() }.getOrDefault(emptyList())
+        if (!hasKokoro && !hasCloner && engines.isEmpty()) return
 
         // Starting the HTTP listener before the announcement matters: a peer that reads the
         // announcement and calls within the same second would otherwise find a closed port and
@@ -192,6 +195,7 @@ object KokoroMeshShare {
             .put("has_kokoro", hasKokoro)
             .put("has_voice_cloner", hasCloner)
             .put("kokoro_voices", runCatching { localVoiceCount() }.getOrDefault(0))
+            .put("engines", com.prism.core.json.JSONArray().also { a -> engines.forEach { a.put(it) } })
             .toString()
 
         MeshTransport.announce(OPCODE_KOKORO_ANNOUNCE, payload)
@@ -251,6 +255,7 @@ object KokoroMeshShare {
                 hasVoiceCloner = json.optBoolean("has_voice_cloner"),
                 kokoroVoiceCount = json.optInt("kokoro_voices"),
                 timestamp = System.currentTimeMillis(),
+                engines = json.optJSONArray("engines")?.let { a -> (0 until a.length()).map { a.optString(it) }.toSet() }.orEmpty(),
             )
             publish()
         }.onFailure {
@@ -273,6 +278,10 @@ object KokoroMeshShare {
 
     /** Peers that can render Kokoro, by name. */
     fun withKokoro(): List<SpeechPeer> = all().filter { it.hasKokoro }.sortedBy { it.deviceName }
+
+    /** Peers sharing [engineId] over the mesh. */
+    fun withEngine(engineId: String): List<SpeechPeer> =
+        if (engineId == "kokoro") withKokoro() else all().filter { engineId in it.engines }.sortedBy { it.deviceName }
 
     /** Peers that can prepare a clone, by name. */
     fun withVoiceCloner(): List<SpeechPeer> =
@@ -338,12 +347,15 @@ object KokoroMeshShare {
         reference: FloatArray? = null,
         pitchHz: Float = 0f,
         timeoutMs: Int = 180_000,
+        /** Which shared engine renders it: "kokoro", or another `SpeechEngineCatalog` id. */
+        engine: String = "kokoro",
     ): SpeechMeshWire.Clip? {
         if (text.isBlank()) return SpeechMeshWire.Clip(FloatArray(0), 24_000)
         val payload = JSONObject()
             .put("text", text)
             .put("voice", voiceId ?: com.prism.launcher.PrismSettings.KOKORO_DEFAULT_VOICE)
             .put("speed", speed.toDouble())
+        if (engine != "kokoro") payload.put("engine", engine)
         if (reference != null && reference.isNotEmpty()) {
             payload.put("reference", SpeechMeshWire.encode64(SpeechMeshWire.floats(reference)))
             payload.put("pitch", pitchHz.toDouble())

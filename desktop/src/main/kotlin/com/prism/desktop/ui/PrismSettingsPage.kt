@@ -572,7 +572,7 @@ private fun SettingRow(item: SettingsCatalog.Item, onChanged: () -> Unit) {
                         PrismSettings.getPrismVpnRole() == PrismSettings.PRISM_ROLE_SERVER
                     OutlinedButton(
                         enabled = serverRole,
-                        onClick = { SettingsActions.perform(item.target) },
+                        onClick = { SettingsActions.perform(item.target, item.argument) },
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                     ) { Text(item.title, fontSize = 13.sp) }
                 }
@@ -688,7 +688,7 @@ private fun SettingRow(item: SettingsCatalog.Item, onChanged: () -> Unit) {
                     NavRow(
                         title = item.title,
                         detail = outcome.ifBlank { detail },
-                        onClick = { outcome = SettingsActions.perform(item.target) },
+                        onClick = { outcome = SettingsActions.perform(item.target, item.argument) },
                     )
                 }
             }

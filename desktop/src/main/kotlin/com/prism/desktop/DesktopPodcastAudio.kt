@@ -38,10 +38,10 @@ class DesktopPodcastLine private constructor(private val line: SourceDataLine) :
     }
 
     companion object {
-        fun open(rate: Int): PcmLine? = runCatching {
-            val format = AudioFormat(rate.toFloat(), 16, 1, true, false)
+        fun open(rate: Int, channels: Int = 1): PcmLine? = runCatching {
+            val format = AudioFormat(rate.toFloat(), 16, channels, true, false)
             val line = AudioSystem.getLine(DataLine.Info(SourceDataLine::class.java, format)) as SourceDataLine
-            line.open(format, rate)
+            line.open(format, rate * channels)
             line.start()
             DesktopPodcastLine(line) as PcmLine
         }.onFailure { PrismPlatform.log.warn("Podcasts", "No audio line: ${it.message}") }.getOrNull()

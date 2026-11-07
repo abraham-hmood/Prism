@@ -77,7 +77,11 @@ object PrismSpeaker {
 
 
     /** The voice [speaker] will be heard in. */
-    fun voiceFor(speaker: String): String = PrismSettings.getKokoroVoice(speaker)
+    fun voiceFor(speaker: String): String {
+        val active = com.prism.launcher.speech.engines.SpeechEngineStore.active()
+        return if (active.id == "kokoro") PrismSettings.getKokoroVoice(speaker)
+        else com.prism.launcher.speech.engines.SpeechEngineStore.voice(active, speaker)
+    }
 
     /**
      * Describes what will speak, for settings screens that need to say so before anything is spoken.
@@ -95,6 +99,10 @@ object PrismSpeaker {
             // stops counting the moment the peer goes quiet -- see [engineFor] -- and this says
             // so rather than naming a machine that is no longer there.
             peer != null -> "Kokoro on ${peer.deviceName}"
+            com.prism.launcher.speech.engines.SpeechEngineStore.active().id != "kokoro" ->
+                com.prism.launcher.speech.engines.SpeechEngineStore.active().let { a ->
+                    com.prism.launcher.speech.engines.SpeechEngineStore.remotePeer(a)?.let { "${a.name} on ${it.deviceName}" } ?: a.name
+                }
             KokoroInstall.isModelInstalled() -> "Kokoro-82M"
             else -> "Kokoro-82M (not downloaded yet — the system voice is standing in)"
         }
@@ -174,7 +182,7 @@ object PrismSpeaker {
             onDone(null)
             return
         }
-        val target = if (voiceId == null) systemEngine() else engineFor()
+        val target = if (voiceId == null) systemEngine() else engineForVoice(voiceId, localeTag)
         if (target == null) {
             onDone("No speech engine is available on this device")
             return
@@ -190,7 +198,27 @@ object PrismSpeaker {
      * -- would read the brackets aloud, so they are removed for it.
      */
     private fun forEngine(text: String, engine: TtsEngine): String =
-        if (engine is KokoroEngine) text else EmotionSteering.strip(text)
+        if (engine is KokoroEngine || engine is PcmTtsEngine) text else EmotionSteering.strip(text)
+
+    /**
+     * The engine for [voiceId] on this call. A voice Kokoro does not own (another engine's, from the
+     * merged list) is spoken through the bridge; a line in a language other than English, in a
+     * Kokoro voice, stays with Kokoro whatever is active, because it is the engine that speaks it.
+     */
+    private fun engineForVoice(voiceId: String?, localeTag: String?): TtsEngine? {
+        val active = com.prism.launcher.speech.engines.SpeechEngineStore.active()
+        if (voiceId != null && localeTag != null && !localeTag.startsWith("en") && VoiceCatalog.owner(voiceId) == "kokoro" &&
+            active.id != "kokoro" && KokoroInstall.isModelInstalled()) {
+            return kokoroForLanguage ?: KokoroEngine.openOrNull()?.also { kokoroForLanguage = it }
+        }
+        if (active.id == "kokoro" && voiceId != null && VoiceCatalog.owner(voiceId) !in setOf("kokoro", "clone")) {
+            return bridged ?: ActiveSpeech.get()?.let { PcmTtsEngine(it, "Kokoro-82M") }?.also { bridged = it }
+        }
+        return engineFor()
+    }
+
+    private var kokoroForLanguage: KokoroEngine? = null
+    private var bridged: PcmTtsEngine? = null
 
     /** Speaks a sample so a voice can be judged by ear, which is the only way to judge a voice. */
     fun preview(voiceId: String, onDone: (error: String?) -> Unit = {}) {
@@ -214,6 +242,9 @@ object PrismSpeaker {
 
     /** Drops the engine so the next call rebuilds it. Used when the settings behind it change. */
     fun invalidate() {
+        runCatching { kokoroForLanguage?.release() }; kokoroForLanguage = null
+        bridged = null
+        ActiveSpeech.release()
         runCatching { engine?.release() }
         engine = null
         builtFor = null
@@ -250,6 +281,11 @@ object PrismSpeaker {
                 "imported:${PrismSettings.getLocalAudioModelPath()}"
             peer != null ->
                 "mesh:${peer.peerIp}"
+            // Another engine the user made Prism's voice on the Models page.
+            com.prism.launcher.speech.engines.SpeechEngineStore.active().id != "kokoro" ->
+                com.prism.launcher.speech.engines.SpeechEngineStore.active().let { a ->
+                    "engine:" + a.id + ":" + (com.prism.launcher.speech.engines.SpeechEngineStore.remotePeer(a)?.peerIp ?: "")
+                }
             KokoroInstall.isModelInstalled() ->
                 "kokoro:${PrismSettings.getKokoroVariant()}"
             else -> "system"
@@ -275,6 +311,12 @@ object PrismSpeaker {
                 // Explicitly chosen, and still announcing. The peer does the synthesis; this
                 // device only decodes the WAV and plays it.
                 peer?.let { MeshSpeechEngine(it) }
+            key.startsWith("engine:") -> {
+                val spec = com.prism.launcher.speech.engines.SpeechEngineStore.active()
+                com.prism.launcher.speech.engines.SpeechEngineStore.remotePeer(spec)?.let { MeshSpeechEngine(it, spec.id, spec.name) }
+                    ?: com.prism.launcher.speech.engines.SpeechEngineStore.open(spec)?.let { PcmTtsEngine(it, spec.name) }
+                    ?: KokoroEngine.openOrNull() ?: systemEngine()
+            }
             key.startsWith("kokoro:") ->
                 // The whole point. Falls back only if opening it fails, which is a real possibility
                 // -- a half-finished download, a device ONNX Runtime will not start on -- and going

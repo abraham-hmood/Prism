@@ -74,6 +74,7 @@ class PodcastsPageView(context: Context) : FrameLayout(context) {
     private val fab: TextView
     private val mini: LinearLayout
     private val miniCover = ImageView(context)
+    private val miniBox = FrameLayout(context)
     private val miniTitle = TextView(context)
     private val miniShow = TextView(context)
     private val miniPlay = TextView(context)
@@ -111,52 +112,177 @@ class PodcastsPageView(context: Context) : FrameLayout(context) {
      * researches and discusses -- instead of the show's keywords -- and the title is used as given.
      */
     private fun episodeDialog(podcastId: String) {
-        val missing = PodcastStudio.missingRequirements()
-        if (missing.isNotEmpty()) {
-            toast(missing.joinToString("\n"))
+        // Only a voice is needed up front: a custom script needs no text model.
+        val missingVoice = PodcastStudio.missingRequirements(needsWriter = false)
+        if (missingVoice.isNotEmpty()) {
+            toast(missingVoice.joinToString("\n"))
             return
         }
+        val cast = PodcastStore.find(podcastId)?.cast.orEmpty()
+        val names = cast.map { it.name }.ifEmpty { listOf("Host") }
         val pad = dp(20f)
         val column = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(pad, dp(8f), pad, 0)
+            setPadding(pad, dp(8f), pad, dp(4f))
         }
         fun input(hint: String, lines: Int) = EditText(context).apply {
             this.hint = hint
             textSize = 16f
+            setTextColor(IosUi.label(context))
+            setHintTextColor(IosUi.tertiaryLabel(context))
+            backgroundTintList = android.content.res.ColorStateList.valueOf(IosUi.accent(context))
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
                 (if (lines > 1) InputType.TYPE_TEXT_FLAG_MULTI_LINE else 0)
-            if (lines > 1) minLines = lines else isSingleLine = true
+            if (lines > 1) { minLines = lines; gravity = Gravity.TOP or Gravity.START } else isSingleLine = true
         }
-        val title = input("Episode title", 1)
-        val topic = input("Topic — what this episode is about", 2)
-        column.addView(title)
-        column.addView(topic)
-        column.addView(TextView(context).apply {
-            text = "Prism researches news, blog posts and social media about this topic, and the hosts discuss it."
+        fun note(text: String) = TextView(context).apply {
+            this.text = text
             textSize = 12f
             setTextColor(IosUi.secondaryLabel(context))
             setPadding(dp(4f), dp(6f), 0, 0)
-        })
-        val dialog = android.app.AlertDialog.Builder(context)
+        }
+        fun check(label: String) = CheckBox(context).apply {
+            text = label
+            textSize = 15f
+            setTextColor(IosUi.label(context))
+            buttonTintList = android.content.res.ColorStateList.valueOf(IosUi.accent(context))
+            setPadding(dp(4f), dp(8f), 0, dp(8f))
+        }
+        val title = input("Episode title", 1)
+        val topic = input("Topic — what this episode is about", 2)
+        val researchNote = note("Prism researches news, blog posts and social media about this topic, and the hosts discuss it.")
+        val custom = check("Custom script")
+        val split = check("Script split")
+        val script = input(if (names.size > 1) "The script. Start each line with a name — ${names[0]}: Hello!" else "The script, word for word", 6)
+        val parts = ArrayList<PodcastScript.Part>()
+        val partList = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        val addPart = TextView(context).apply {
+            text = "+  Add script"
+            textSize = 15f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(IosUi.accent(context))
+            setPadding(dp(12f), dp(10f), dp(4f), dp(6f))
+        }
+        val addRow = LinearLayout(context).apply {
+            gravity = Gravity.END
+            addView(addPart)
+        }
+        val marks = note(
+            "Marks: “--” cuts a line off, and the next script's --words-- interrupt it.  " +
+                "“----” interrupts for a moment: the next script's ----words---- are said, then the line carries on.  " +
+                "“**words**” are said together with the next scripts' **…**.",
+        )
+
+        fun voiceOf(name: String): String {
+            val member = cast.firstOrNull { it.name == name } ?: return "default voice"
+            val id = VoiceChoices.resolve(member.voice)
+            return com.prism.launcher.speech.VoiceCatalog.find(id)?.label ?: VoiceChoices.labelOf(id)
+        }
+        lateinit var refreshParts: () -> Unit
+        fun editPart(index: Int?) {
+            val existing = index?.let { parts[it] }
+            val form = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(pad, dp(8f), pad, 0)
+            }
+            var who = existing?.let { names.indexOf(it.speaker) }?.takeIf { it >= 0 } ?: 0
+            form.addView(note("Character"))
+            form.addView(spinner(names.map { "$it  ·  ${voiceOf(it)}" }, who) { who = it })
+            val lines = input("What they say", 4).apply { setText(existing?.text.orEmpty()) }
+            form.addView(lines)
+            val builder = com.prism.launcher.theme.PrismDialogs.Builder(context)
+                .setTitle(if (existing == null) "Add Script" else "Edit Script")
+                .setView(form)
+                .setPositiveButton(if (existing == null) "Add" else "Save", null)
+                .setNegativeButton("Cancel", null)
+            if (index != null) builder.setNeutralButton("Remove") { _, _ -> parts.removeAt(index); refreshParts() }
+            val popup = builder.create()
+            popup.setOnShowListener {
+                popup.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+                    val said = lines.text.toString().trim()
+                    if (said.isEmpty()) { lines.error = "Write their lines"; return@setOnClickListener }
+                    val part = PodcastScript.Part(names[who], said)
+                    if (index == null) parts += part else parts[index] = part
+                    popup.dismiss()
+                    refreshParts()
+                }
+            }
+            popup.show()
+        }
+        refreshParts = {
+            partList.removeAllViews()
+            if (parts.isEmpty()) partList.addView(note("No scripts yet. Add one for each turn, in order."))
+            parts.forEachIndexed { i, part ->
+                partList.addView(LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(4f), dp(8f), dp(4f), dp(8f))
+                    addView(TextView(context).apply {
+                        text = "${i + 1}.  ${part.speaker}  ·  ${voiceOf(part.speaker)}"
+                        textSize = 13f
+                        setTypeface(typeface, Typeface.BOLD)
+                        setTextColor(IosUi.accent(context))
+                    })
+                    addView(TextView(context).apply {
+                        text = part.text
+                        textSize = 14f
+                        setTextColor(IosUi.label(context))
+                        maxLines = 4
+                        ellipsize = TextUtils.TruncateAt.END
+                    })
+                    setOnClickListener { editPart(i) }
+                })
+                if (i < parts.size - 1) partList.addView(divider(), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1))
+            }
+        }
+        addPart.setOnClickListener { editPart(null) }
+
+        fun layoutMode() {
+            val on = custom.isChecked
+            val splitting = on && split.isChecked && names.size > 1
+            topic.visibility = if (on) View.GONE else View.VISIBLE
+            researchNote.visibility = topic.visibility
+            split.visibility = if (on && names.size > 1) View.VISIBLE else View.GONE
+            script.visibility = if (on && !splitting) View.VISIBLE else View.GONE
+            partList.visibility = if (splitting) View.VISIBLE else View.GONE
+            addRow.visibility = partList.visibility
+            marks.visibility = if (on && names.size > 1) View.VISIBLE else View.GONE
+        }
+        custom.setOnCheckedChangeListener { _, _ -> layoutMode() }
+        split.setOnCheckedChangeListener { _, _ -> layoutMode() }
+
+        listOf(title, topic, researchNote, custom, split, script, partList, addRow, marks).forEach { column.addView(it) }
+        refreshParts()
+        layoutMode()
+
+        val dialog = com.prism.launcher.theme.PrismDialogs.Builder(context)
             .setTitle("New Episode")
-            .setView(column)
+            .setView(ScrollView(context).apply { addView(column) })
             .setPositiveButton("Done", null)
             .setNegativeButton("Cancel", null)
             .create()
         dialog.setOnShowListener {
-            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
                 val subject = topic.text.toString().trim()
-                if (subject.isEmpty()) {
-                    topic.error = "Give the episode a topic"
+                val written: PodcastScript? = when {
+                    !custom.isChecked -> null
+                    split.isChecked && names.size > 1 -> PodcastScript(parts.toList())
+                    else -> PodcastScript.fromText(script.text.toString(), names)
+                }
+                if (written == null) {
+                    val missing = PodcastStudio.missingRequirements()
+                    if (missing.isNotEmpty()) { toast(missing.joinToString("\n")); return@setOnClickListener }
+                    if (subject.isEmpty()) { topic.error = "Give the episode a topic"; return@setOnClickListener }
+                } else if (written.isBlank) {
+                    if (split.isChecked && names.size > 1) toast("Add at least one script.") else script.error = "Write the script"
                     return@setOnClickListener
                 }
                 dialog.dismiss()
-                if (PodcastStudio.nextEpisode(podcastId, title.text.toString(), subject)) {
-                    toast("Making an episode about $subject.")
-                } else {
-                    toast("An episode of this show is already being made.")
-                }
+                val queued = PodcastStudio.nextEpisode(podcastId, title.text.toString(), subject.takeIf { written == null }, written)
+                toast(when {
+                    !queued -> "An episode of this show is already being made."
+                    written != null -> "Recording your script."
+                    else -> "Making an episode about $subject."
+                })
             }
         }
         dialog.show()
@@ -184,7 +310,8 @@ class PodcastsPageView(context: Context) : FrameLayout(context) {
         }
         rounded(miniCover, 8f)
         miniCover.scaleType = ImageView.ScaleType.CENTER_CROP
-        miniRow.addView(miniCover, LinearLayout.LayoutParams(dp(44f), dp(44f)))
+        miniBox.addView(miniCover, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        miniRow.addView(miniBox, LinearLayout.LayoutParams(dp(44f), dp(44f)))
         val miniText = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(10f), 0, dp(6f), 0)
@@ -314,6 +441,60 @@ class PodcastsPageView(context: Context) : FrameLayout(context) {
         render()
     }
 
+    private fun talking() = com.prism.launcher.PrismSettings.getPodcastTalkingPortraits()
+
+    /**
+     * Sets a host's face points by hand: pick the host (when there are several), drag the markers,
+     * tick what the picture shows below the chin.
+     */
+    private fun adjustFace(show: Podcast) {
+        val hosts = show.cast
+        if (hosts.size > 1) {
+            val popup = PopupMenu(context, this)
+            hosts.forEachIndexed { i, m -> popup.menu.add(0, i, i, "Adjust " + m.name + "'s face") }
+            popup.setOnMenuItemClickListener { item -> adjustFaceOf(show, hosts[item.itemId]); true }
+            popup.show()
+        } else hosts.firstOrNull()?.let { adjustFaceOf(show, it) }
+    }
+
+    private fun adjustFaceOf(show: Podcast, member: CastMember) {
+        Thread({
+            val file = PodcastPortraits.portrait(show.id, member)
+            val rig = PodcastPortraits.rig(show.id, member)
+            val bitmap = file?.let { BitmapFactory.decodeFile(it.path) }
+            post {
+                if (bitmap == null || rig == null) {
+                    toast("${member.name} has no portrait. Give their character an image in Messages first.")
+                    return@post
+                }
+                val editor = FaceAdjustView(context, bitmap, rig)
+                val shoulders = CheckBox(context).apply { text = "Shoulders are in the picture"; isChecked = rig.shoulders }
+                val chest = CheckBox(context).apply { text = "Chest is in the picture"; isChecked = rig.chest }
+                val column = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(16f), dp(8f), dp(16f), 0)
+                    addView(TextView(context).apply {
+                        text = "Drag each marker onto ${member.name}'s eyes, the middle of the mouth, its right corner, and the chin."
+                        textSize = 13f
+                    })
+                    addView(editor)
+                    addView(shoulders)
+                    addView(chest)
+                }
+                com.prism.launcher.theme.PrismDialogs.Builder(context)
+                    .setTitle(member.name + "'s face")
+                    .setView(ScrollView(context).apply { addView(column) })
+                    .setPositiveButton("Save") { _, _ ->
+                        PodcastPortraits.saveRig(show.id, member, editor.rig(shoulders.isChecked, chest.isChecked))
+                        PortraitView.forget(show.id, member.name)
+                        render()
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        }, "prism-face-adjust").apply { isDaemon = true; start() }
+    }
+
     /** Opens the creator filled in with [show], to change it. */
     private fun startEditing(show: Podcast) {
         draft = Draft.of(show)
@@ -428,7 +609,15 @@ class PodcastsPageView(context: Context) : FrameLayout(context) {
         val art = ImageView(context).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
         rounded(art, if (xos) 10f else 14f)
         cover(show)?.let { art.setImageBitmap(it) } ?: art.setBackgroundColor(IosUi.fill(context))
-        frame.addView(art, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        if (talking() && show.cast.isNotEmpty()) {
+            // The host in place of the cover; only the show that is playing moves, so a grid of
+            // shows is not a grid of animations.
+            frame.addView(PortraitView(context, show.id, dp(if (xos) 10f else 14f).toFloat()).apply {
+                animate = PodcastPlayer.state.podcastId == show.id && PodcastPlayer.state.playing
+            }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        } else {
+            frame.addView(art, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        }
         run {
             val badge = TextView(context).apply {
                 textSize = 11f
@@ -790,9 +979,21 @@ class PodcastsPageView(context: Context) : FrameLayout(context) {
         bar.addView(link("•••") { anchor -> menu(anchor, show) })
         column.addView(bar)
 
-        val art = ImageView(context).apply { scaleType = ImageView.ScaleType.CENTER_CROP; elevation = dp(14f).toFloat() }
-        rounded(art, 14f)
-        cover(show)?.let { art.setImageBitmap(it) } ?: art.setBackgroundColor(IosUi.fill(context))
+        val art: View = if (talking() && show.cast.isNotEmpty()) {
+            // The talking portrait: whoever is speaking, or the first host idling. Long-press to set
+            // where the eyes, mouth and chin are when detection got them wrong.
+            PortraitView(context, show.id, dp(14f).toFloat()).apply {
+                elevation = dp(14f).toFloat()
+                setOnLongClickListener { adjustFace(show); true }
+            }
+        } else {
+            ImageView(context).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                elevation = dp(14f).toFloat()
+                rounded(this, 14f)
+                cover(show)?.let { setImageBitmap(it) } ?: setBackgroundColor(IosUi.fill(context))
+            }
+        }
         column.addView(art, LinearLayout.LayoutParams(dp(230f), dp(230f)).apply {
             gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(12f); bottomMargin = dp(16f)
         })
@@ -1020,7 +1221,7 @@ class PodcastsPageView(context: Context) : FrameLayout(context) {
                 4 -> startEditing(show)
                 1 -> if (!PodcastStudio.nextEpisode(show.id)) toast("An episode of this show is already being made.")
                 2 -> PodcastStudio.cancel(show.id)
-                3 -> android.app.AlertDialog.Builder(context)
+                3 -> com.prism.launcher.theme.PrismDialogs.Builder(context)
                     .setTitle("Delete “${show.title}”?")
                     .setMessage("Every episode on this device is deleted. Trusted devices keep their own copies.")
                     .setPositiveButton("Delete") { _, _ ->
@@ -1087,9 +1288,17 @@ class PodcastsPageView(context: Context) : FrameLayout(context) {
             miniShow.text = show.title
             miniPlay.text = if (state.playing) "❚❚" else "▶"
             miniProgress.progress = if (state.durationMs > 0) (state.positionMs * 1000 / state.durationMs).toInt() else 0
-            if (miniCover.tag != show.id) {
-                miniCover.tag = show.id
-                cover(show)?.let { miniCover.setImageBitmap(it) }
+            val wantPortrait = talking() && show.cast.isNotEmpty()
+            val key = show.id + (if (wantPortrait) ":portrait" else ":cover")
+            if (miniBox.tag != key) {
+                miniBox.tag = key
+                miniBox.removeAllViews()
+                if (wantPortrait) {
+                    miniBox.addView(PortraitView(context, show.id, dp(8f).toFloat()), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+                } else {
+                    cover(show)?.let { miniCover.setImageBitmap(it) }
+                    miniBox.addView(miniCover, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+                }
             }
         }
         layoutOverlays()

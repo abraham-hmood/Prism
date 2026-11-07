@@ -153,8 +153,8 @@ object MeshGreeting {
         val cloned = com.prism.launcher.speech.ClonedVoices.all().map { entry ->
             Voice(entry.id, "${entry.displayName} (your cloned voice)", cloned = true)
         }
-        val published = com.prism.launcher.speech.KokoroVoices.ALL.map { voice ->
-            Voice(voice.id, com.prism.launcher.speech.KokoroVoices.labelOf(voice.id), cloned = false)
+        val published = com.prism.launcher.speech.VoiceCatalog.all().filter { !it.cloned }.map { voice ->
+            Voice(voice.id, voice.label, cloned = false)
         }
         // The user's own voices first: a greeting in your own voice is the obvious one to want.
         cloned + published
@@ -162,7 +162,7 @@ object MeshGreeting {
 
     /** The voice selected for Sam, as a sensible default for the list. */
     fun defaultVoice(): String = runCatching {
-        PrismSettings.getKokoroVoice(PrismSettings.VOICE_SPEAKER_SAM)
+        com.prism.launcher.speech.PrismSpeaker.voiceFor(PrismSettings.VOICE_SPEAKER_SAM)
     }.getOrDefault(PrismSettings.KOKORO_DEFAULT_VOICE)
 
     private val speakLock = Any()
@@ -183,13 +183,9 @@ object MeshGreeting {
             if (format == com.prism.launcher.speech.ImportedAudioEngine.Format.PRISM_TTS) {
                 com.prism.launcher.modelcraft.ModelCraftSpeechEngine.openOrNull(path)?.render(clean)
             } else {
-                val engine = com.prism.launcher.speech.KokoroEngine.openOrNull(path.ifBlank { null })
+                // The active speech engine, in any voice from any engine.
+                com.prism.launcher.speech.ActiveSpeech.render(clean, voiceId.ifBlank { null }, 1f)?.let { it.samples to it.sampleRate }
                     ?: return Result.failure(IllegalStateException("The speech model could not be opened."))
-                try {
-                    engine.synthesizeToPcm(clean, voiceId.ifBlank { null }, 1f)?.let { it.samples to it.sampleRate }
-                } finally {
-                    runCatching { engine.release() }
-                }
             }
         }.getOrElse { error ->
             PrismPlatform.log.warn(TAG, "Greeting synthesis failed: ${error.message}")

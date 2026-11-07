@@ -589,7 +589,7 @@ class EmailServerPageView(context: Context) : FrameLayout(context) {
     }
 
     private fun restore(file: java.io.File) {
-        android.app.AlertDialog.Builder(context)
+        com.prism.launcher.theme.PrismDialogs.Builder(context)
             .setTitle("Restore ${file.name}?")
             .setMessage("The current mailbox is replaced by this backup.")
             .setPositiveButton("Restore") { _, _ ->

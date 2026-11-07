@@ -45,6 +45,18 @@ object PrismSustain {
     @Volatile
     var memoryPressure: Int = 0
 
+    /**
+     * Memory the system could give Prism right now (MemAvailable), or null where the platform does
+     * not say (Windows). What decides whether a large model can be loaded without the low-memory
+     * killer taking Prism part-way through.
+     */
+    fun availableBytes(): Long? = runCatching {
+        java.io.File("/proc/meminfo").takeIf { it.isFile }?.useLines { lines ->
+            lines.firstOrNull { it.startsWith("MemAvailable:") }
+                ?.split(Regex("\\s+"))?.getOrNull(1)?.toLongOrNull()?.times(1024)
+        }
+    }.getOrNull()
+
     /** Free RAM the platform last reported, for decisions and diagnostics; 0 when unknown. */
     @Volatile
     var availableRamBytes: Long = 0L

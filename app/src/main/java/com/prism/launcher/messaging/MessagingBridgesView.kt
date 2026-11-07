@@ -243,7 +243,7 @@ class MessagingBridgesView(
             }
         }
 
-        val dialog = AlertDialog.Builder(context)
+        val dialog = com.prism.launcher.theme.PrismDialogs.Builder(context)
             .setTitle(app.label)
             .setView(android.widget.ScrollView(context).apply { addView(column) })
             .setPositiveButton("Save", null)

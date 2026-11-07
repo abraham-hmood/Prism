@@ -665,11 +665,20 @@ object WirelessDisplay {
         udp = socket
         val buffer = ByteArray(4096)
 
+        var lastBeacon = 0L
         while (true) {
             runCatching {
                 // A sleeping phone has nobody looking at a display picker: skip the transmit and
                 // wait six times as long before looking again. A live link still talks.
-                if (screenOn || isConnected()) broadcastBeacon(socket)
+                //
+                // ONCE PER INTERVAL, not once per packet received. A broadcast is heard by its own
+                // sender, so sending before every receive answered itself at once and looped
+                // without pause -- a core held at 75% for as long as Prism ran.
+                val now = System.currentTimeMillis()
+                if ((screenOn || isConnected()) && now - lastBeacon >= BEACON_INTERVAL_MS) {
+                    broadcastBeacon(socket)
+                    lastBeacon = now
+                }
                 socket.soTimeout = if (screenOn || isConnected()) {
                     BEACON_INTERVAL_MS.toInt()
                 } else {
@@ -681,6 +690,8 @@ object WirelessDisplay {
             }.onFailure {
                 if (it !is java.net.SocketTimeoutException) {
                     PrismPlatform.log.warn(TAG, "Display discovery: ${it.message}")
+                    // A socket that fails at once would otherwise spin.
+                    Thread.sleep(1_000)
                 }
             }
         }

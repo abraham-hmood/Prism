@@ -532,7 +532,7 @@ class MessagingPageView(context: Context) : LinearLayout(context) {
     /** Picks which API service the new conversation belongs to. */
     private fun chooseLinkedApp(apps: List<MessagingApps.App>) {
         val labels = apps.map { it.label }.toTypedArray()
-        android.app.AlertDialog.Builder(context)
+        com.prism.launcher.theme.PrismDialogs.Builder(context)
             .setTitle("New linked chat")
             .setItems(labels) { _, index -> newLinkedChat(apps[index]) }
             .setNegativeButton("Cancel", null)
@@ -584,7 +584,7 @@ class MessagingPageView(context: Context) : LinearLayout(context) {
             setPadding(0, d(6), 0, 0)
         })
 
-        android.app.AlertDialog.Builder(context)
+        com.prism.launcher.theme.PrismDialogs.Builder(context)
             .setTitle(app.label)
             .setView(android.widget.ScrollView(context).apply { addView(column) })
             .setPositiveButton("Start") { _, _ ->

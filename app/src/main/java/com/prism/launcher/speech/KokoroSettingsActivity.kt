@@ -281,7 +281,7 @@ class KokoroSettingsActivity : PrismBaseActivity() {
                 android.widget.Toast.LENGTH_LONG,
             ).show()
             test.isEnabled = false
-            PrismSpeaker.speakAs(emotion.sample, PrismSettings.getKokoroVoice(PrismSettings.VOICE_SPEAKER_SAM)) { error ->
+            PrismSpeaker.speakAs(emotion.sample, PrismSpeaker.voiceFor(PrismSettings.VOICE_SPEAKER_SAM)) { error ->
                 test.isEnabled = true
                 if (error != null) android.widget.Toast.makeText(this, error, android.widget.Toast.LENGTH_LONG).show()
             }

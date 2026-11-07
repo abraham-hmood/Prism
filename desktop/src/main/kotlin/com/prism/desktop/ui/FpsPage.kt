@@ -508,12 +508,15 @@ private fun FpsSurface(
 }
 
 private fun speak(line: FpsSpeech) {
-    val voices = KokoroVoices.ALL.filter { it.language == KokoroVoices.Language.AMERICAN_ENGLISH }
+    // The active engine's own English voices, whichever engine that is.
+    val voices = runCatching { com.prism.launcher.speech.VoiceCatalog.ofActive() }.getOrDefault(emptyList())
+        .filter { it.language.startsWith("English") }.map { it.id }
+        .ifEmpty { KokoroVoices.ALL.filter { it.language == KokoroVoices.Language.AMERICAN_ENGLISH }.map { it.id } }
     if (voices.isEmpty()) return
     runCatching {
         PrismSpeaker.speakAs(
             text = line.text,
-            voiceId = voices[abs(line.voiceKey) % voices.size].id,
+            voiceId = voices[abs(line.voiceKey) % voices.size],
             speed = 1.02f,
         )
     }

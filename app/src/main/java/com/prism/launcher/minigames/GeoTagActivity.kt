@@ -727,7 +727,7 @@ class GeoTagActivity : PrismBaseActivity() {
         }
         setOnLongClickListener {
             if (art.importedPath.isBlank()) return@setOnLongClickListener false
-            android.app.AlertDialog.Builder(this@GeoTagActivity)
+            com.prism.launcher.theme.PrismDialogs.Builder(this@GeoTagActivity)
                 .setItems(arrayOf("Delete", "Sell to shop (120 XP)")) { _, which ->
                     val message = if (which == 0) {
                         if (GeoTagStore.delete(art.id)) "Artwork deleted." else "Could not delete it."

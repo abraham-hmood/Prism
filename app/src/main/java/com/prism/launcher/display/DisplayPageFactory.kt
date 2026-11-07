@@ -113,6 +113,7 @@ object DisplayPageFactory {
             // AudioCraft takes a plain Context too: a television can browse the library and play a
             // file, and the reading itself is done by whichever device started it.
             SlotAssignment.AudioCraft -> com.prism.launcher.audiocraft.AudioCraftPageView(context)
+            SlotAssignment.MusicCraft -> com.prism.launcher.musiccraft.MusicCraftPageView(context)
             SlotAssignment.ModelCraft -> com.prism.launcher.modelcraft.ModelCraftPageView(context)
             // DatasetCraft takes a plain Context: a television can build a dataset as well as a phone
             // can, and the files are copied on the device the page is drawn on.

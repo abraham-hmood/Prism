@@ -182,6 +182,16 @@ object KokoroInstall {
             ?.let { "Could not fetch Kokoro ($variant): $it" }
     }
 
+    /**
+     * Fetches the pronunciation dictionary alone, if it is missing. Kitten TTS and Piper read text
+     * through the same phonemiser as Kokoro, so they need it even where Kokoro was never installed.
+     */
+    fun ensureLexicon(): String? {
+        if (isLexiconInstalled()) return null
+        homeDir().mkdirs()
+        return fetch(LEXICON_URL, lexiconFile()) { _, _ -> }?.let { "Could not fetch the pronunciation dictionary: $it" }
+    }
+
     /** Downloads one voice tensor. Blocking. Returns null on success, else a reason. */
     fun downloadVoice(voiceId: String): String? {
         if (isVoiceInstalled(voiceId)) return null

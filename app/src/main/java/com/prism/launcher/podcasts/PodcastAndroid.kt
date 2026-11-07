@@ -33,6 +33,9 @@ object PodcastAndroid {
         installed = true
         val app = context.applicationContext
         PodcastPlayer.openLine = { rate -> AudioTrackLine.open(rate) }
+        // MusicCraft's songs: stereo, on the same kind of line.
+        com.prism.launcher.music.MusicPlayer.openLine = { rate, channels -> AudioTrackLine.open(rate, channels, music = true) }
+        PortraitView.install()
         PodcastStudioService.install(app)
         Thread({
             val job = PodcastDiagnostics.takeInterrupted(lastExitReason(app)) ?: return@Thread
@@ -86,23 +89,24 @@ private class AudioTrackLine(private val track: AudioTrack) : PcmLine {
     }
 
     companion object {
-        fun open(rate: Int): PcmLine? = runCatching {
-            val minimum = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        fun open(rate: Int, channels: Int = 1, music: Boolean = false): PcmLine? = runCatching {
+            val mask = if (channels == 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
+            val minimum = AudioTrack.getMinBufferSize(rate, mask, AudioFormat.ENCODING_PCM_16BIT)
             val track = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .setContentType(if (music) AudioAttributes.CONTENT_TYPE_MUSIC else AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build(),
                 )
                 .setAudioFormat(
                     AudioFormat.Builder()
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                         .setSampleRate(rate)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .setChannelMask(mask)
                         .build(),
                 )
-                .setBufferSizeInBytes(maxOf(minimum * 2, rate / 2))
+                .setBufferSizeInBytes(maxOf(minimum * 2, rate * channels / 2))
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
             track.play()

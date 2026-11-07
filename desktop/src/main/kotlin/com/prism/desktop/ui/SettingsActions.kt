@@ -59,7 +59,7 @@ object SettingsActions {
     var refresh: (() -> Unit)? = null
 
     /** Carries out [target], returning what the row should say afterwards. */
-    fun perform(target: Target): String = when (target) {
+    fun perform(target: Target, argument: String = ""): String = when (target) {
 
         // ── Pages this build has ───────────────────────────────────────────
         Target.VIEW_SEEDS, Target.VIEW_DISCOVERED_SEEDS, Target.ADD_SEED ->
@@ -315,6 +315,22 @@ object SettingsActions {
             } else {
                 go(PageId.KOKORO, "Opened the Kokoro-82M Voice & Speech screen.")
             }
+        }
+
+        Target.OPEN_FACE_MODEL -> {
+            LocalModelNav.kind = LocalModelNav.FACE; LocalModelNav.id = argument
+            go(PageId.LOCAL_MODEL, "Opened the ${com.prism.launcher.podcasts.portrait.FaceModels.find(argument)?.name ?: "face model"} screen.")
+        }
+
+        Target.OPEN_MUSIC_MODEL -> {
+            LocalModelNav.kind = LocalModelNav.MUSIC; LocalModelNav.id = argument
+            go(PageId.LOCAL_MODEL, "Opened the ${com.prism.launcher.music.MusicModels.find(argument)?.name ?: "music model"} screen.")
+        }
+
+        Target.OPEN_SPEECH_ENGINE -> {
+            SpeechEngineNav.engineId = argument
+            val name = com.prism.launcher.speech.engines.SpeechEngineCatalog.find(argument)?.name ?: "speech engine"
+            go(PageId.SPEECH_ENGINE, "Opened the $name screen.")
         }
 
         Target.AUTO_CAPTION_FOLDER ->

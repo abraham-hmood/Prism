@@ -101,11 +101,11 @@ dependencies {
     // module compiles only needs `ai.onnxruntime.*`, which both provide identically -- so compiling
     // against either and letting each platform supply its own is correct, and depending on one of
     // them here would put an Android AAR on the desktop classpath or the reverse.
-    compileOnly("com.microsoft.onnxruntime:onnxruntime:1.20.0")
+    compileOnly("com.microsoft.onnxruntime:onnxruntime:1.31.1")
 
     testImplementation(kotlin("test"))
     testImplementation("androidx.sqlite:sqlite-bundled:$sqliteVersion")
-    testImplementation("com.microsoft.onnxruntime:onnxruntime:1.20.0")
+    testImplementation("com.microsoft.onnxruntime:onnxruntime:1.31.1")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
 }
 

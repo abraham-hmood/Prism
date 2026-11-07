@@ -82,6 +82,10 @@ object KokoroVoicePicker {
                     ),
                 )
             }
+            // Every other engine's voices: the active engine speaks them too (VoiceCatalog).
+            runCatching { com.prism.launcher.speech.VoiceCatalog.all() }.getOrDefault(emptyList())
+                .filter { !it.cloned && it.engineId != "kokoro" }
+                .forEach { v -> add(Row(v.id, v.label)) }
             val clones = ClonedVoices.all()
             if (clones.isNotEmpty()) {
                 clones.forEach { entry ->
@@ -241,7 +245,7 @@ object KokoroVoicePicker {
             onComplete()
             return
         }
-        if (ClonedVoices.isCloned(voiceId)) {
+        if (ClonedVoices.isCloned(voiceId) || com.prism.launcher.speech.VoiceCatalog.owner(voiceId) != "kokoro") {
             onComplete()
             return
         }
@@ -271,7 +275,7 @@ object KokoroVoicePicker {
             val installed = if (speakable) "" else " — missing file"
             return "${entry.displayName} · ${entry.languageDisplay} · cloned$installed"
         }
-        val voice = KokoroVoices.find(id) ?: return id
+        val voice = KokoroVoices.find(id) ?: return com.prism.launcher.speech.VoiceCatalog.find(id)?.label ?: id
         val installed = if (KokoroInstall.isVoiceInstalled(id)) "" else " — not downloaded yet"
         return "${voice.displayName} · ${voice.language.display} · ${voice.quality}$installed"
     }

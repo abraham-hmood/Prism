@@ -280,7 +280,7 @@ class VpnPageView(context: Context) : FrameLayout(context) {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
             filters = arrayOf(android.text.InputFilter.LengthFilter(2))
         }
-        AlertDialog.Builder(context)
+        com.prism.launcher.theme.PrismDialogs.Builder(context)
             .setTitle("Your country")
             .setMessage("Two letters, announced to the mesh so other devices can route through you.")
             .setView(input)

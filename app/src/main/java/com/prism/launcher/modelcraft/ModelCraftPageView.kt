@@ -1154,7 +1154,7 @@ class ModelCraftPageView(context: Context) : FrameLayout(context), com.prism.lau
         lateinit var paramNote: TextView
 
         fun chooseLength(title: String, onChoice: (Int) -> Unit) {
-            android.app.AlertDialog.Builder(context)
+            com.prism.launcher.theme.PrismDialogs.Builder(context)
                 .setTitle(title)
                 .setItems(arrayOf("Quick test", "Lengthy test (50 epochs)")) { _, which ->
                     onChoice(if (which == 0) 1 else 50)

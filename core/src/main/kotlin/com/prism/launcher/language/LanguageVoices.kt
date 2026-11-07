@@ -117,6 +117,9 @@ object LanguageVoices {
      * device usually has both — and the caller treats null as exactly that instruction.
      */
     private fun pick(language: KokoroVoices.Language, tutor: LanguageTutors.Tutor): String? {
+        if (language == KokoroVoices.Language.AMERICAN_ENGLISH || language == KokoroVoices.Language.BRITISH_ENGLISH) {
+            activeEnglish(tutor)?.let { return it }
+        }
         val candidates = KokoroVoices.ALL.filter {
             it.language == language && it.gender == tutor.gender
         }
@@ -125,6 +128,14 @@ object LanguageVoices {
         // different speaker from one lesson to the next.
         return candidates.sortedWith(compareBy({ it.quality }, { it.id })).first().id
     }
+
+    /** An English voice of [tutor]'s gender from the active engine, when that engine is not Kokoro. */
+    private fun activeEnglish(tutor: LanguageTutors.Tutor): String? = runCatching {
+        if (com.prism.launcher.speech.engines.SpeechEngineStore.active().id == "kokoro") return null
+        com.prism.launcher.speech.VoiceCatalog.ofActive()
+            .filter { it.language.startsWith("English") && it.female == tutor.isFemale }
+            .sortedBy { it.id }.firstOrNull()?.id
+    }.getOrNull()
 
     /**
      * The Kokoro voice for the language being TAUGHT, in the tutor's gender.

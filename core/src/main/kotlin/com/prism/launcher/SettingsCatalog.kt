@@ -154,6 +154,8 @@ object SettingsCatalog {
         override val reach: Reach = Reach.EVERYWHERE,
         override val relevant: () -> Boolean = { true },
         override val enabled: () -> Boolean = { true },
+        /** Which one, for a target that opens one of several: a speech engine's id. */
+        val argument: String = "",
     ) : Item
 
     /** Read-only, for something worth showing that nobody edits here. */
@@ -177,7 +179,8 @@ object SettingsCatalog {
         VIEW_LOCAL_ADDRESS, START_VPN_SERVER, STOP_VPN_SERVER, MANAGE_PRISM_NODES, MANAGE_PRISM_SERVERS,
         EXTERNAL_VPN_PROFILE, APP_WHITELIST, COPY_WIREGUARD_CONFIG, OPEN_TRUSTED_DEVICES,
         OPEN_ACCESS_POINT, MANAGE_DNS_RECORDS, MANAGE_WEB_HOSTING, OPEN_DIAGNOSTICS,
-        OPEN_MODELS, OPEN_CLOUD_MODELS, RESCAN_OLLAMA, OPEN_LOCAL_MODEL, OPEN_SPEECH_MODEL, OPEN_KOKORO,
+        OPEN_MODELS, OPEN_CLOUD_MODELS, RESCAN_OLLAMA, OPEN_LOCAL_MODEL, OPEN_SPEECH_MODEL, OPEN_KOKORO, OPEN_SPEECH_ENGINE,
+        OPEN_FACE_MODEL, OPEN_MUSIC_MODEL,
         OPEN_IMAGE_MODELS, OPEN_NORA, OPEN_AETHER, OPEN_CAKECHAT, AUTO_CAPTION_FOLDER,
         OPEN_PRISM_SWAP, OPEN_DATASETS, OPEN_WALLET, OPEN_MINING, OPEN_WRITER, WRITER_DICTIONARY,
         SELECT_CUSTOM_FONT, SUMMARY_STATUS, SELECT_ISO, OPEN_TOUR, OPEN_LOCK_SCREEN,
@@ -224,7 +227,7 @@ object SettingsCatalog {
             "Intelligence & Messaging",
             "AI engine, models, image generation, Nora, Aether and response behaviour",
             listOf(
-                "Intelligence & Messaging", "Speech", "Available LLM Models",
+                "Intelligence & Messaging", "Speech", "Face Models", "Music Models", "Available LLM Models",
                 "Visual Intelligence (Diffusion)", "AI Images", "Nora (Brain-Based Generation)",
                 "Aether (Second Brain-Based AI)", "Response Behavior",
             ),
@@ -279,7 +282,7 @@ object SettingsCatalog {
      */
     fun sections(): List<Section> = listOf(
         launcher(), launcherAesthetic(), browser(), privacyAndVpn(), meshBootstrap(),
-        privacyAndHistory(), accessPoints(), wireGuard(), intelligence(), speech(), llmModels(),
+        privacyAndHistory(), accessPoints(), wireGuard(), intelligence(), speech(), faceModels(), musicModels(), llmModels(),
         diffusion(), aiImages(), nora(), aether(), responseBehavior(), trustedDevices(), blocklist(),
         nameSystem(), typography(), writer(), mining(), sellingModels(), virtualization(),
         gettingStarted(), medical(), stremio(), email(), systemUpdate(), storage(), display(), mouse(), minigames(), developer(),
@@ -393,6 +396,13 @@ object SettingsCatalog {
                 get = { PrismSettings.getArInteractLive() },
                 set = { PrismSettings.setArInteractLive(it) },
                 enabled = { PrismSettings.getArEverywhere() },
+            ),
+            Switch(
+                "Talking portraits in Podcasts",
+                "Show the host who is speaking instead of a show's cover: their portrait, lips synced to " +
+                    "the words, blinking, and breathing",
+                get = { PrismSettings.getPodcastTalkingPortraits() },
+                set = { PrismSettings.setPodcastTalkingPortraits(it) },
             ),
             // THE PHOTO BACKUP SWITCH. Under Other because it is neither a launcher preference
             // nor a network one: it copies the camera roll, encrypted with the wallet's photo key,
@@ -773,6 +783,22 @@ object SettingsCatalog {
         ),
     )
 
+    /** The face models Podcasts' talking portraits are built with: one page each, to download and make active. */
+    private fun faceModels() = Section(
+        "Face Models",
+        com.prism.launcher.podcasts.portrait.FaceModels.ALL.map { model ->
+            Action(model.name, model.tagline, Target.OPEN_FACE_MODEL, argument = model.id)
+        },
+    )
+
+    /** The music generators MusicCraft composes with: one page each, to download and make active. */
+    private fun musicModels() = Section(
+        "Music Models",
+        com.prism.launcher.music.MusicModels.ENGINES.map { engine ->
+            Action(engine.name, engine.tagline, Target.OPEN_MUSIC_MODEL, argument = engine.id)
+        },
+    )
+
     private fun speech() = Section(
         "Speech",
         listOf(
@@ -780,6 +806,10 @@ object SettingsCatalog {
             // speech model is doing the talking; the desktop says why instead, because a catalog
             // action answers with a sentence rather than a disabled click.
             Action("Kokoro-82M Voice & Speech", "Voice, cloning, speed, the model", Target.OPEN_KOKORO),
+        ) + com.prism.launcher.speech.engines.SpeechEngineCatalog.ADDITIONAL.map { engine ->
+            // Qwen3-TTS first, then the rest: one page each, laid out like Kokoro's.
+            Action(engine.name, engine.tagline, Target.OPEN_SPEECH_ENGINE, argument = engine.id)
+        } + listOf(
             Action("Speech model", "Download or choose one", Target.OPEN_SPEECH_MODEL),
         ),
     )

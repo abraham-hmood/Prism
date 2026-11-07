@@ -58,8 +58,10 @@ abstract class FpsGameView(context: Context) : View(context), TopInsetAware, Min
     private var helpStartedAt = 0L
     private var lastSpeechAt = 0L
     private var speechReady: Boolean? = null
-    private val speechVoices = KokoroVoices.ALL.filter {
-        it.language == KokoroVoices.Language.AMERICAN_ENGLISH
+    private val speechVoices by lazy {
+        val active = runCatching { com.prism.launcher.speech.VoiceCatalog.ofActive() }.getOrDefault(emptyList())
+            .filter { it.language.startsWith("English") }.map { it.id }
+        active.ifEmpty { KokoroVoices.ALL.filter { it.language == KokoroVoices.Language.AMERICAN_ENGLISH }.map { it.id } }
     }
 
     private var movePointer = -1
@@ -238,7 +240,8 @@ abstract class FpsGameView(context: Context) : View(context), TopInsetAware, Min
         }.getOrDefault(false).also { speechReady = it }
         if (!ready) return
         lastSpeechAt = now
-        val voice = speechVoices[abs(speech.voiceKey) % speechVoices.size].id
+        if (speechVoices.isEmpty()) return
+        val voice = speechVoices[abs(speech.voiceKey) % speechVoices.size]
         runCatching {
             PrismSpeaker.speakAs(
                 text = speech.text,

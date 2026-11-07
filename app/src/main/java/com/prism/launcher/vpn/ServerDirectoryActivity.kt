@@ -276,7 +276,7 @@ class ServerDirectoryActivity : Activity() {
                     announcement == null -> toast("Could not check this network's public address.")
                     // A DIALOG HERE TOO, because the manual button is where somebody who skipped
                     // the startup notice comes looking, and a toast disappears before it is read.
-                    !announcement.reachable -> AlertDialog.Builder(this)
+                    !announcement.reachable -> com.prism.launcher.theme.PrismDialogs.Builder(this)
                         .setTitle("Not announced")
                         .setMessage(announcement.message)
                         .setPositiveButton("OK", null)
@@ -305,7 +305,7 @@ class ServerDirectoryActivity : Activity() {
             }.getOrNull()
             runOnUiThread {
                 testing = false
-                AlertDialog.Builder(this)
+                com.prism.launcher.theme.PrismDialogs.Builder(this)
                     .setTitle("Announce test")
                     .setMessage(announcement?.message ?: "The test could not run.")
                     .setPositiveButton("OK", null)
@@ -317,7 +317,7 @@ class ServerDirectoryActivity : Activity() {
 
     /** Edit or delete, behind a long press so a tap stays free for the test. */
     private fun directoryMenu(directory: PrismSettings.PrismDirectory) {
-        AlertDialog.Builder(this)
+        com.prism.launcher.theme.PrismDialogs.Builder(this)
             .setTitle(directory.name.ifBlank { directory.url.ifBlank { directory.address } })
             .setItems(arrayOf("Edit", "Delete")) { _, which ->
                 when (which) {
@@ -433,7 +433,7 @@ class ServerDirectoryActivity : Activity() {
         // rather than showing an empty form and hiding the row's real details behind a tab.
         select(existing?.url?.isNotBlank() ?: true)
 
-        AlertDialog.Builder(this)
+        com.prism.launcher.theme.PrismDialogs.Builder(this)
             .setTitle(if (existing == null) "Add a directory" else "Edit directory")
             .setView(form)
             .setPositiveButton(if (existing == null) "Add" else "Save") { _, _ ->

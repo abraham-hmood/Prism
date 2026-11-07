@@ -69,11 +69,14 @@ data class Episode(
     val topic: String = "",
     /** True when the user named the episode, so recreating it keeps the name. */
     val titledByUser: Boolean = false,
+    /** The user's own script ([PodcastScript.toJson]), when the episode was recorded from one; blank otherwise. */
+    val script: String = "",
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id); put("n", number); put("title", title); put("summary", summary)
         put("created", createdAt); put("duration", durationMs); put("madeBy", madeBy)
         put("topic", topic); put("titled", titledByUser)
+        if (script.isNotBlank()) put("script", script)
     }
 
     companion object {
@@ -87,6 +90,7 @@ data class Episode(
             madeBy = o.optString("madeBy"),
             topic = o.optString("topic"),
             titledByUser = o.optBoolean("titled"),
+            script = o.optString("script"),
         )
     }
 }

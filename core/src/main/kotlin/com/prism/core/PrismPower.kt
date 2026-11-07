@@ -57,6 +57,13 @@ object PrismPower {
     @Volatile
     var thermalHeadroom: Float = 0f
 
+    /**
+     * The battery's temperature in °C, from the battery broadcast; 0 when unknown (every desktop).
+     * Samsung's Device Health Manager stops apps by it, so [ThermalPacer] watches it too.
+     */
+    @Volatile
+    var batteryTempC: Float = 0f
+
     /** Warm enough that adding load is how a phone starts dropping frames and throttling. */
     val hot: Boolean
         get() = thermalStatus >= THERMAL_MODERATE

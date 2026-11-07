@@ -391,7 +391,8 @@ internal fun ensureVoiceDownloaded(
     onDone: () -> Unit,
     onError: (String) -> Unit,
 ) {
-    if (KokoroInstall.isVoiceInstalled(voiceId) || ClonedVoices.isCloned(voiceId)) {
+    if (KokoroInstall.isVoiceInstalled(voiceId) || ClonedVoices.isCloned(voiceId) ||
+        com.prism.launcher.speech.VoiceCatalog.owner(voiceId) != "kokoro") {
         onSilent()
         onDone()
         return
@@ -420,7 +421,7 @@ internal fun kokoroVoiceSummary(id: String): String {
         val installed = if (speakable) "" else " — missing file"
         return "${entry.displayName} · ${entry.languageDisplay} · cloned$installed"
     }
-    val voice = KokoroVoices.find(id) ?: return id
+    val voice = KokoroVoices.find(id) ?: return com.prism.launcher.speech.VoiceCatalog.find(id)?.label ?: id
     val installed = if (KokoroInstall.isVoiceInstalled(id)) "" else " — not downloaded yet"
     return "${voice.displayName} · ${voice.language.display} · ${voice.quality}$installed"
 }
@@ -474,6 +475,10 @@ private fun VoicePickerDialog(
                     )
                 }
             }
+            // Every other engine's voices: the active engine speaks them too (VoiceCatalog).
+            runCatching { com.prism.launcher.speech.VoiceCatalog.all() }.getOrDefault(emptyList())
+                .filter { !it.cloned && it.engineId != "kokoro" }
+                .forEach { v -> add(PickerRow(v.id, v.label)) }
         }
         val clones = ClonedVoices.all().map { entry ->
             PickerRow(
@@ -762,7 +767,7 @@ private fun EmotionSection() {
                         com.prism.launcher.speech.EmotionSteering.Method.GRADIENT -> "Steering towards ${emotion.label.lowercase()} while it speaks."
                     }
                     com.prism.launcher.speech.PrismSpeaker.speakAs(
-                        emotion.sample, PrismSettings.getKokoroVoice(PrismSettings.VOICE_SPEAKER_SAM),
+                        emotion.sample, PrismSpeaker.voiceFor(PrismSettings.VOICE_SPEAKER_SAM),
                     ) { error ->
                         speaking = false
                         status = error ?: "\"" + com.prism.launcher.speech.EmotionSteering.strip(emotion.sample) + "\""

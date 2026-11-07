@@ -90,7 +90,8 @@ class EmotionSteeringTest {
         val before = assertNotNull(EmotionSteering.measure(plain, rate))
         val after = assertNotNull(EmotionSteering.measure(yelled, rate))
         assertTrue(after.energy > before.energy + 6, "rage must be much louder: ${after.energy - before.energy} dB")
-        assertTrue(after.pitch > before.pitch + 3, "and higher: ${after.pitch - before.pitch} semitones")
+        // Only a little higher: a bigger shift of finished audio is what sounded like helium.
+        assertTrue(after.pitch - before.pitch in 0.5..1.6, "slightly higher, never helium: ${after.pitch - before.pitch} semitones")
         assertTrue(after.brightness > before.brightness)
         assertTrue(yelled.all { abs(it) <= 1f }, "shouting saturates, it never clips past full scale")
     }
@@ -119,10 +120,25 @@ class EmotionSteeringTest {
         // Something was added inside a pause (0.6-0.9 s), and it is quiet next to the speech.
         val pause = (rate * 0.62).toInt() until (rate * 0.88).toInt()
         val added = pause.maxOf { abs(breathed[it] - speech[it]) }
-        assertTrue(added > 0.002f && added < 0.1f, "breath peak $added")
+        assertTrue(added > 0.0008f && added < 0.03f, "breath peak $added")
         val inhale = com.prism.launcher.speech.Breath.inhale(rate, 300, 0.02f)
         assertEquals(rate * 300 / 1000, inhale.size)
         assertTrue(abs(inhale.maxOf { abs(it) } - 0.02f) < 1e-4f)
+        // Gentle and nasal: most of its energy below 1.5 kHz, little hiss above 3 kHz, no hard edges.
+        val long = com.prism.launcher.speech.Breath.inhale(rate, 500, 0.02f, seed = 7)
+        fun band(lo: Double, hi: Double): Double {
+            var total = 0.0
+            for (k in (lo * long.size / rate).toInt()..(hi * long.size / rate).toInt()) {
+                var re = 0.0; var im = 0.0
+                for (i in long.indices step 2) { val a = 2 * Math.PI * k * i / long.size; re += long[i] * kotlin.math.cos(a); im -= long[i] * kotlin.math.sin(a) }
+                total += re * re + im * im
+            }
+            return total
+        }
+        val low = band(150.0, 1_500.0)
+        val high = band(3_000.0, 6_000.0)
+        assertTrue(low > high * 20, "breath has too much hiss: low $low, high $high")
+        assertTrue(abs(long.first()) < 0.002f && abs(long.last()) < 0.002f, "breath starts or ends abruptly")
     }
 
     @Test

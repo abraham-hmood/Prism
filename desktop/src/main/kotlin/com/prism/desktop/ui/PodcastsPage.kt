@@ -1,5 +1,9 @@
 package com.prism.desktop.ui
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.TextButton
+import com.prism.launcher.podcasts.PodcastScript
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -139,6 +143,8 @@ fun PodcastsPage() {
     }
 }
 
+private fun talkingPortraits() = PrismSettings.getPodcastTalkingPortraits()
+
 @Composable
 private fun podcastAccent(): Color =
     if (LocalMacOsLook.current) Color(0xFF9D4EDD) else LocalPrismColors.current.accent
@@ -227,7 +233,13 @@ private fun ShowTile(show: Podcast, revision: Int, modifier: Modifier, onEdit: (
             })
         }
         Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
-            Cover(show, Modifier.fillMaxSize(), radius = 10)
+            if (talkingPortraits() && show.cast.isNotEmpty()) {
+                // Only the show that is playing moves; the rest hold a still frame.
+                PodcastPortrait(show.id, Modifier.fillMaxSize(), radius = 10,
+                    animate = PodcastPlayer.state.podcastId == show.id && PodcastPlayer.state.playing)
+            } else {
+                Cover(show, Modifier.fillMaxSize(), radius = 10)
+            }
             if (status != null) {
                 Surface(
                     color = Color(0xCC000000), shape = RoundedCornerShape(9.dp),
@@ -572,7 +584,25 @@ private fun PodcastDetail(show: Podcast, accent: Color, player: PodcastPlayer.St
         }
 
         Row(Modifier.fillMaxWidth().padding(top = 18.dp)) {
-            Cover(show, Modifier.size(220.dp).shadow(14.dp, RoundedCornerShape(14.dp)), radius = 14)
+            if (talkingPortraits() && show.cast.isNotEmpty()) {
+                var faceMenu by remember { mutableStateOf(false) }
+                var adjusting by remember { mutableStateOf<CastMember?>(null) }
+                Box {
+                    // Right-click to set where a host's eyes, mouth and chin are.
+                    PodcastPortrait(show.id, Modifier.size(220.dp).shadow(14.dp, RoundedCornerShape(14.dp)).rightClickable { faceMenu = true }, radius = 14)
+                    androidx.compose.material3.DropdownMenu(expanded = faceMenu, onDismissRequest = { faceMenu = false }) {
+                        show.cast.forEach { member ->
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text("Adjust ${member.name}'s face", fontSize = 13.sp) },
+                                onClick = { faceMenu = false; adjusting = member },
+                            )
+                        }
+                    }
+                }
+                adjusting?.let { member -> FaceAdjustDialog(show.id, member) { adjusting = null } }
+            } else {
+                Cover(show, Modifier.size(220.dp).shadow(14.dp, RoundedCornerShape(14.dp)), radius = 14)
+            }
             Spacer(Modifier.width(24.dp))
             Column(Modifier.weight(1f)) {
                 Text(show.title, fontSize = 26.sp, fontWeight = FontWeight.Bold)
@@ -656,42 +686,9 @@ private fun PodcastDetail(show: Podcast, accent: Color, player: PodcastPlayer.St
     }
 
     if (askingEpisode) {
-        var episodeTitle by remember { mutableStateOf("") }
-        var topic by remember { mutableStateOf("") }
-        androidx.compose.ui.window.Dialog(onDismissRequest = { askingEpisode = false }) {
-            Surface(color = colors.surface, shape = RoundedCornerShape(14.dp)) {
-                Column(Modifier.padding(20.dp).width(420.dp)) {
-                    Text("New Episode", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(12.dp))
-                    // Live fields, not CommittingField: Done has to know the topic as it is typed.
-                    androidx.compose.material3.OutlinedTextField(
-                        value = episodeTitle, onValueChange = { episodeTitle = it }, singleLine = true,
-                        label = { Text("Episode title") }, modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    androidx.compose.material3.OutlinedTextField(
-                        value = topic, onValueChange = { topic = it }, minLines = 2,
-                        label = { Text("Topic — what this episode is about") }, modifier = Modifier.fillMaxWidth(),
-                    )
-                    Text(
-                        "Prism researches news, blog posts and social media about this topic, and the hosts discuss it.",
-                        fontSize = 11.sp, color = colors.faint, modifier = Modifier.padding(top = 6.dp),
-                    )
-                    Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.End) {
-                        OutlinedButton(onClick = { askingEpisode = false }) { Text("Cancel") }
-                        Spacer(Modifier.width(8.dp))
-                        Button(
-                            enabled = topic.isNotBlank(),
-                            colors = ButtonDefaults.buttonColors(containerColor = accent),
-                            onClick = {
-                                askingEpisode = false
-                                note = if (PodcastStudio.nextEpisode(show.id, episodeTitle, topic)) "Making an episode about ${topic.trim()}."
-                                else "An episode of this show is already being made."
-                            },
-                        ) { Text("Done") }
-                    }
-                }
-            }
+        NewEpisodeDialog(show, accent, onDismiss = { askingEpisode = false }) { message ->
+            askingEpisode = false
+            note = message
         }
     }
 
@@ -821,7 +818,10 @@ private fun PlayerBar(state: PodcastPlayer.State, accent: Color, onOpen: () -> U
     val episode = show.episodes.firstOrNull { it.id == state.episodeId } ?: return
     Surface(color = colors.surface, border = BorderStroke(1.dp, colors.divider)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.clickableRow(onOpen)) { Cover(show, Modifier.size(44.dp), radius = 6) }
+            Box(Modifier.clickableRow(onOpen)) {
+                if (talkingPortraits() && show.cast.isNotEmpty()) PodcastPortrait(show.id, Modifier.size(44.dp), radius = 6)
+                else Cover(show, Modifier.size(44.dp), radius = 6)
+            }
             Column(Modifier.width(240.dp).padding(start = 10.dp).clickableRow(onOpen)) {
                 Text(episode.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(show.title, fontSize = 11.sp, color = colors.faint, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -876,4 +876,183 @@ private fun clock(ms: Long): String {
     val total = ms / 1000
     return if (total >= 3600) "%d:%02d:%02d".format(total / 3600, (total / 60) % 60, total % 60)
     else "%d:%02d".format(total / 60, total % 60)
+}
+
+/**
+ * The New Episode dialog: a title and a topic for an episode Prism researches and writes, or -- with
+ * "Custom script" -- the user's own script, recorded as written with no text model. With more than
+ * one host, "Script split" swaps the one script for a list of turns, each a character and their lines.
+ */
+@Composable
+private fun NewEpisodeDialog(show: Podcast, accent: Color, onDismiss: () -> Unit, onQueued: (String) -> Unit) {
+    val colors = LocalPrismColors.current
+    val names = remember(show.id) { show.cast.map { it.name }.ifEmpty { listOf("Host") } }
+    var episodeTitle by remember { mutableStateOf("") }
+    var topic by remember { mutableStateOf("") }
+    var custom by remember { mutableStateOf(false) }
+    var split by remember { mutableStateOf(false) }
+    var script by remember { mutableStateOf("") }
+    val parts = remember { androidx.compose.runtime.mutableStateListOf<PodcastScript.Part>() }
+    var editing by remember { mutableStateOf<Int?>(null) }
+    var adding by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf("") }
+    val splitting = custom && split && names.size > 1
+
+    fun voiceOf(name: String): String {
+        val member = show.cast.firstOrNull { it.name == name } ?: return "default voice"
+        val id = com.prism.launcher.speech.VoiceChoices.resolve(member.voice)
+        return com.prism.launcher.speech.VoiceCatalog.find(id)?.label ?: com.prism.launcher.speech.VoiceChoices.labelOf(id)
+    }
+    val fieldColors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = accent, focusedLabelColor = accent, cursorColor = accent,
+        unfocusedBorderColor = colors.divider, unfocusedLabelColor = colors.muted,
+        focusedTextColor = colors.onSurface, unfocusedTextColor = colors.onSurface,
+    )
+    val boxColors = androidx.compose.material3.CheckboxDefaults.colors(checkedColor = accent, uncheckedColor = colors.muted, checkmarkColor = Color.White)
+
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        Surface(color = colors.surface, contentColor = colors.onSurface, shape = RoundedCornerShape(colors.cardRadius.coerceAtLeast(6.dp))) {
+            Column(Modifier.padding(20.dp).width(460.dp).heightIn(max = 640.dp).verticalScroll(rememberScrollState())) {
+                Text("New Episode", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = colors.onSurface)
+                Spacer(Modifier.height(12.dp))
+                androidx.compose.material3.OutlinedTextField(
+                    value = episodeTitle, onValueChange = { episodeTitle = it }, singleLine = true, colors = fieldColors,
+                    label = { Text("Episode title") }, modifier = Modifier.fillMaxWidth(),
+                )
+                if (!custom) {
+                    Spacer(Modifier.height(10.dp))
+                    androidx.compose.material3.OutlinedTextField(
+                        value = topic, onValueChange = { topic = it }, minLines = 2, colors = fieldColors,
+                        label = { Text("Topic — what this episode is about") }, modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        "Prism researches news, blog posts and social media about this topic, and the hosts discuss it.",
+                        fontSize = 11.sp, color = colors.faint, modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
+                Row(Modifier.padding(top = 8.dp).clickable { custom = !custom }, verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.material3.Checkbox(checked = custom, onCheckedChange = { custom = it }, colors = boxColors)
+                    Text("Custom script", fontSize = 13.sp, color = colors.onSurface)
+                }
+                if (custom && names.size > 1) {
+                    Row(Modifier.clickable { split = !split }, verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.Checkbox(checked = split, onCheckedChange = { split = it }, colors = boxColors)
+                        Text("Script split", fontSize = 13.sp, color = colors.onSurface)
+                    }
+                }
+                if (custom && !splitting) {
+                    androidx.compose.material3.OutlinedTextField(
+                        value = script, onValueChange = { script = it }, minLines = 6, colors = fieldColors,
+                        label = { Text(if (names.size > 1) "The script — start each line with a name, e.g. ${names[0]}: Hello!" else "The script, word for word") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (splitting) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(top = 4.dp)
+                            .border(1.dp, colors.divider, RoundedCornerShape(colors.fieldRadius.coerceAtLeast(4.dp))),
+                    ) {
+                        if (parts.isEmpty()) {
+                            Text("No scripts yet. Add one for each turn, in order.", fontSize = 12.sp, color = colors.faint, modifier = Modifier.padding(12.dp))
+                        }
+                        parts.forEachIndexed { i, part ->
+                            Column(Modifier.fillMaxWidth().clickable { editing = i }.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                                Text("${i + 1}.  ${part.speaker}  ·  ${voiceOf(part.speaker)}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = accent)
+                                Text(part.text, fontSize = 13.sp, color = colors.onSurface, maxLines = 4, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                            }
+                            if (i < parts.size - 1) androidx.compose.material3.HorizontalDivider(color = colors.divider)
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { adding = true }) { Text("+  Add script", color = accent, fontWeight = FontWeight.SemiBold) }
+                    }
+                }
+                if (custom && names.size > 1) {
+                    Text(
+                        "Marks: “--” cuts a line off, and the next script's --words-- interrupt it.  " +
+                            "“----” interrupts for a moment: the next script's ----words---- are said, then the line carries on.  " +
+                            "“**words**” are said together with the next scripts' **…**.",
+                        fontSize = 11.sp, color = colors.faint, modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
+                if (problem.isNotBlank()) Text(problem, fontSize = 12.sp, color = colors.destructive, modifier = Modifier.padding(top = 8.dp))
+                Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.End) {
+                    OutlinedButton(onClick = onDismiss) { Text("Cancel", color = colors.onSurface) }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        enabled = if (custom) (if (splitting) parts.isNotEmpty() else script.isNotBlank()) else topic.isNotBlank(),
+                        colors = ButtonDefaults.buttonColors(containerColor = accent),
+                        onClick = {
+                            val written = when {
+                                !custom -> null
+                                splitting -> PodcastScript(parts.toList())
+                                else -> PodcastScript.fromText(script, names)
+                            }
+                            val missing = PodcastStudio.missingRequirements(needsWriter = written == null)
+                            if (missing.isNotEmpty()) { problem = missing.joinToString("\n"); return@Button }
+                            val queued = PodcastStudio.nextEpisode(show.id, episodeTitle, topic.takeIf { written == null }, written)
+                            onQueued(when {
+                                !queued -> "An episode of this show is already being made."
+                                written != null -> "Recording your script."
+                                else -> "Making an episode about ${topic.trim()}."
+                            })
+                        },
+                    ) { Text("Done") }
+                }
+            }
+        }
+    }
+
+    val open = editing ?: if (adding) -1 else null
+    if (open != null) {
+        val existing = parts.getOrNull(open)
+        var who by remember(open) { mutableStateOf(existing?.speaker ?: names[0]) }
+        var lines by remember(open) { mutableStateOf(existing?.text.orEmpty()) }
+        var choosing by remember(open) { mutableStateOf(false) }
+        fun close() { editing = null; adding = false }
+        androidx.compose.ui.window.Dialog(onDismissRequest = { close() }) {
+            Surface(color = colors.surface, contentColor = colors.onSurface, shape = RoundedCornerShape(colors.cardRadius.coerceAtLeast(6.dp))) {
+                Column(Modifier.padding(20.dp).width(400.dp)) {
+                    Text(if (existing == null) "Add Script" else "Edit Script", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = colors.onSurface)
+                    Spacer(Modifier.height(12.dp))
+                    Text("Character", fontSize = 11.sp, color = colors.muted)
+                    Box {
+                        OutlinedButton(onClick = { choosing = true }, modifier = Modifier.fillMaxWidth()) {
+                            Text("$who  ·  ${voiceOf(who)}  ▾", color = colors.onSurface, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        }
+                        androidx.compose.material3.DropdownMenu(expanded = choosing, onDismissRequest = { choosing = false }, containerColor = colors.surfaceRaised) {
+                            names.forEach { name ->
+                                androidx.compose.material3.DropdownMenuItem(
+                                    text = { Text("$name  ·  ${voiceOf(name)}", color = if (name == who) accent else colors.onSurface) },
+                                    onClick = { who = name; choosing = false },
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    androidx.compose.material3.OutlinedTextField(
+                        value = lines, onValueChange = { lines = it }, minLines = 4, colors = fieldColors,
+                        label = { Text("What they say") }, modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.End) {
+                        if (existing != null) {
+                            TextButton(onClick = { parts.removeAt(open); close() }) { Text("Remove", color = colors.destructive) }
+                            Spacer(Modifier.weight(1f))
+                        }
+                        OutlinedButton(onClick = { close() }) { Text("Cancel", color = colors.onSurface) }
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            enabled = lines.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(containerColor = accent),
+                            onClick = {
+                                val part = PodcastScript.Part(who, lines.trim())
+                                if (existing == null) parts += part else parts[open] = part
+                                close()
+                            },
+                        ) { Text(if (existing == null) "Add" else "Save") }
+                    }
+                }
+            }
+        }
+    }
 }

@@ -306,19 +306,9 @@ fun ModelsPage() {
                 title = "SPEECH MODELS",
                 models = speechModels,
                 activePath = activeSpeech,
-                media = if (com.prism.launcher.speech.KokoroInstall.isModelInstalled()) {
-                    listOf(
-                        VideoCraftModels.Entry(
-                            id = VideoCraftModels.KOKORO_ID,
-                            displayName = "Kokoro-82M",
-                            kind = VideoCraftModels.Kind.SPEECH,
-                            detail = "Built-in speech engine · installed",
-                            thePath = "",
-                            builtIn = true,
-                        ),
-                    )
-                } else emptyList(),
-                emptyText = "No speech models imported yet. Kokoro can be installed from its settings page.",
+                // Kokoro and every other speech engine set up on its settings page.
+                media = VideoCraftModels.speechEngineEntries(),
+                emptyText = "No speech models yet. Kokoro, Qwen3-TTS, Kitten TTS, Piper and the rest are installed from their pages under Settings > Speech.",
                 onActivate = ::activate,
                 onDelete = { confirmDelete = it },
             )
@@ -1039,17 +1029,22 @@ private fun InstalledModelRow(
     }
 }
 
+/** Bumped whenever a media row is activated, so every row of the family re-reads its state. */
+private val mediaRevision = androidx.compose.runtime.mutableIntStateOf(0)
+
 @Composable
 private fun MediaModelRow(entry: VideoCraftModels.Entry) {
     val colors = LocalPrismColors.current
-    var active by remember(entry.kind, entry.id) {
-        mutableStateOf(VideoCraftModels.isActive(entry.kind, entry.id))
-    }
+    val revision = mediaRevision.intValue
+    val active = remember(entry.kind, entry.id, revision) { VideoCraftModels.isActive(entry.kind, entry.id) }
+    var refused by remember(entry.id) { mutableStateOf<String?>(null) }
     Row(
         Modifier.fillMaxWidth()
             .clickableRow {
-                VideoCraftModels.activate(entry.kind, entry)
-                active = VideoCraftModels.isActive(entry.kind, entry.id)
+                refused = if (VideoCraftModels.activate(entry.kind, entry)) null else
+                    com.prism.launcher.speech.engines.SpeechEngineCatalog.find(entry.id.removePrefix(VideoCraftModels.ENGINE_PREFIX))?.unavailable
+                        ?: "This one cannot be made active."
+                mediaRevision.intValue++
             }
             .padding(horizontal = 16.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1069,6 +1064,7 @@ private fun MediaModelRow(entry: VideoCraftModels.Entry) {
                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
             )
             Text(entry.detail, fontSize = 10.sp, color = colors.faint)
+            refused?.let { Text(it, fontSize = 10.sp, color = colors.faint) }
         }
         if (active) Text("active", fontSize = 11.sp, color = colors.accent)
     }

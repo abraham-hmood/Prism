@@ -95,7 +95,10 @@ object EmotionSteering {
         /** The profile the steering aims for: measured where the research measured it, derived otherwise. */
         val profile: Profile
             get() = measured ?: Profile(
-                pitch = 2.6 * arousal + 0.9 * valence,
+                // Capped at ±2.5 semitones. Past that a voice stops sounding excited and starts
+                // sounding like it breathed helium; real high-arousal speech carries its intensity in
+                // loudness, effort and pace far more than in raw pitch.
+                pitch = (1.8 * arousal + 0.7 * valence).coerceIn(-2.5, 2.5),
                 range = exp(0.33 * arousal + 0.22 * valence),
                 rate = exp(0.16 * arousal),
                 energy = 4.2 * arousal + 1.4 * dominance,
@@ -121,11 +124,11 @@ object EmotionSteering {
         e("aesthetic", "Aesthetic appreciation", 0.6, 0.1, 0.0, "Quiet, slow and breathy, savouring each word.", "Look at that light on the water. It is so beautiful it almost hurts.", listOf("aesthetic appreciation", "appreciation")),
         e("amusement", "Amusement", 0.75, 0.5, 0.25, "Bouncy, higher, wide melody, laughter in the voice.", "Ha! No way, you actually wore that to the meeting? That's hilarious!", listOf("amused", "laughing", "playful")),
         e("anger", "Anger", -0.65, 0.8, 0.6, "Loud, fast, high and harsh, with sharp stresses.", "I told you a hundred times not to touch it, and you did it anyway!", listOf("angry", "mad", "cross", "irate"),
-            measured = Profile(3.0, 1.35, 1.15, 6.0, 1.35)),
+            measured = Profile(1.8, 1.3, 1.12, 6.0, 1.4)),
         e("rage", "Rage", -0.85, 1.0, 0.9, "Yelling: as loud and high as the voice goes, fast, harsh and strained.",
             "Get out! Get out of my house right now! I never want to see you again!",
             listOf("furious", "enraged", "livid", "yelling", "shouting", "screaming", "yell", "shout", "fury"),
-            measured = Profile(6.0, 1.3, 1.12, 11.0, 1.9), yell = true),
+            measured = Profile(3.0, 1.25, 1.1, 10.0, 1.8), yell = true),
         e("anxiety", "Anxiety", -0.55, 0.6, -0.4, "Higher, quicker, tight and uneven, with hesitations.", "What if it doesn't work? What if everyone notices? I just, I can't stop thinking about it.", listOf("anxious", "nervous", "worried", "worry")),
         e("awe", "Awe", 0.5, 0.45, -0.3, "Hushed, slow, with a lifted, held pitch.", "Wow. The whole sky is full of stars. I have never seen anything like this.", listOf("awed", "wonder", "amazed")),
         e("awkwardness", "Awkwardness", -0.35, 0.25, -0.45, "Hesitant, quieter, uneven pace, falling off at the ends.", "Oh. Um. So, I think that was meant for someone else. Sorry. Awkward.", listOf("awkward", "embarrassed", "embarrassment")),
@@ -140,11 +143,11 @@ object EmotionSteering {
         e("entrancement", "Entrancement", 0.45, -0.2, -0.2, "Slow, soft, dreamy and drawn out.", "I could listen to this song forever. It is like floating somewhere far away.", listOf("entranced", "dreamy")),
         e("excitement", "Excitement", 0.8, 0.9, 0.4, "High, fast, loud and bright, with a wide melody.", "We got the tickets! We are actually going! This is the best day ever!", listOf("excited", "thrilled", "enthusiastic")),
         e("fear", "Fear", -0.75, 0.75, -0.6, "High, fast, tight and trembling, with narrow pitch.", "Did you hear that? Someone is in the house. Please, we have to get out now.", listOf("afraid", "scared", "terrified", "frightened"),
-            measured = Profile(4.0, 0.85, 1.15, 2.0, 1.15)),
+            measured = Profile(2.2, 0.85, 1.13, 2.0, 1.15)),
         e("horror", "Horror", -0.85, 0.7, -0.5, "Strained, breathy and shaken, rising then breaking.", "Oh my god. There is blood everywhere. What happened in here?", listOf("horrified")),
         e("interest", "Interest", 0.45, 0.35, 0.15, "Lively, attentive, gently rising.", "Really? Tell me more about that. How did you even figure it out?", listOf("interested", "curious", "curiosity")),
         e("joy", "Joy", 0.9, 0.6, 0.35, "Higher, bright, wide melody, slightly faster and louder.", "I passed! I actually passed the exam! I am so happy right now!", listOf("happy", "happiness", "joyful", "delighted", "cheerful"),
-            measured = Profile(3.0, 1.45, 1.08, 4.0, 1.2)),
+            measured = Profile(2.2, 1.4, 1.08, 4.0, 1.2)),
         e("nostalgia", "Nostalgia", 0.3, -0.3, -0.1, "Soft, slow, wistful, gently falling.", "Do you remember summers at grandma's house? I miss those days so much.", listOf("nostalgic", "wistful")),
         e("relief", "Relief", 0.6, -0.3, 0.15, "A falling, released voice, slower and softer.", "Oh, thank goodness. They are safe. I can finally breathe again.", listOf("relieved")),
         e("romance", "Romance", 0.75, 0.2, 0.0, "Low, soft, slow and intimate.", "Being here with you, right now, under these lights. There is nowhere else I would rather be.", listOf("romantic", "love", "loving", "affection")),
@@ -153,7 +156,7 @@ object EmotionSteering {
         e("satisfaction", "Satisfaction", 0.7, 0.05, 0.4, "Settled, warm, moderately low and even.", "There. Everything is finished and it all works. That feels really good.", listOf("satisfied", "content", "contentment")),
         e("desire", "Sexual desire", 0.6, 0.45, 0.2, "Low, slow, breathy and soft.", "Come a little closer. I like the way you look tonight.", listOf("sexual desire", "seductive", "flirtatious", "flirty")),
         e("surprise", "Surprise", 0.2, 0.75, 0.0, "A sudden high jump, wide melody, quick.", "What? You are here? I thought you were in another country!", listOf("surprised", "shocked", "astonished"),
-            measured = Profile(4.0, 1.6, 1.05, 3.0, 1.15)),
+            measured = Profile(2.5, 1.5, 1.05, 3.0, 1.15)),
         e("contempt", "Contempt", -0.6, 0.2, 0.7, "Low, slow, flat and clipped, sneering emphasis.", "Oh, you think you are an expert now? That is adorable.", listOf("contemptuous", "sarcastic", "sarcasm", "disdain", "scornful"),
             measured = Profile(-1.0, 1.0, 0.9, 1.0, 1.05)),
         e("pride", "Pride", 0.7, 0.4, 0.7, "Firm, full, steady and slightly louder.", "I built this whole thing myself, from nothing. And it works.", listOf("proud", "confident", "confidence"),
@@ -475,7 +478,7 @@ object EmotionSteering {
                     speedFactor = speedOf(best),
                     gainDb = (neutral.energy + profile.energy - achieved.energy).toFloat().coerceIn(-10f, 12f),
                     tilt = ln(profile.brightness * neutral.brightness / achieved.brightness).toFloat().coerceIn(-0.6f, 0.9f),
-                    pitchFix = (neutral.pitch + profile.pitch - achieved.pitch).toFloat().let { if (abs(it) < 0.6f) 0f else it.coerceIn(-3f, 3f) },
+                    pitchFix = 0f,
                     pitchDelta = (achieved.pitch - neutral.pitch).toFloat(),
                     yell = emotion.yell,
                 )
@@ -495,10 +498,7 @@ object EmotionSteering {
      * minute or more of solid synthesis, and on a warm phone that is what gets an app force-stopped
      * for overheating.
      */
-    private fun rest() {
-        val duty = com.prism.core.PrismSustain.dutyCycle()
-        if (duty.isDutyCycled) runCatching { Thread.sleep(duty.restMillis) }
-    }
+    private fun rest() = com.prism.core.ThermalPacer.pace(1_000)
 
     private const val GD_REFINE = 3
     private const val GD_TOTAL = 60
@@ -677,9 +677,11 @@ object EmotionSteering {
      * for a yelled emotion the strain of a voice at full force. Used after Kokoro speaks a steered line,
      * and after a cloned voice re-voices one.
      */
-    fun finish(samples: FloatArray, rate: Int, steer: Steer, applyPitch: Boolean = true): FloatArray {
+    fun finish(samples: FloatArray, rate: Int, steer: Steer): FloatArray {
+        // NO PITCH SHIFT HERE. A resampling shift moves the vocal tract's resonances with the pitch --
+        // that is the "helium" sound fear, anger and rage had. Pitch is left entirely to the model,
+        // which raises it the way a real voice does, formants and all.
         var out = samples
-        if (applyPitch && steer.pitchFix != 0f) out = VoicePitch.shift(out, rate, 2.0.pow(steer.pitchFix / 12.0).toFloat())
         if (abs(steer.tilt) > 0.02f) out = tilt(out, steer.tilt)
         if (steer.yell) return yell(out)
         return gain(out, steer.gainDb)
@@ -694,7 +696,8 @@ object EmotionSteering {
         if (emotion.id == "neutral") return samples
         val p = emotion.profile
         var out = samples
-        val pitch = p.pitch.coerceIn(-4.0, 6.0)
+        // At most a semitone: enough to colour the line, too little for the formant shift to be heard.
+        val pitch = p.pitch.coerceIn(-1.0, 1.0)
         if (abs(pitch) > 0.3) out = VoicePitch.shift(out, rate, 2.0.pow(pitch / 12.0).toFloat())
         if (abs(p.rate - 1.0) > 0.03) {
             // Faster without a pitch change: shift down by the rate, then resample back up.
@@ -752,7 +755,7 @@ object EmotionSteering {
     private fun store(): File = File(KokoroInstall.homeDir(), "emotion_steering.json")
 
     /** Bumped when the search changes, so steerings found by an older search are searched again. */
-    private const val VERSION = 3
+    private const val VERSION = 4
 
     private fun load(key: String): Pair<Steer, Int>? = runCatching {
         val root = JSONObject(store().readText())
@@ -920,47 +923,58 @@ internal object Spectra {
  * Breaths in the pauses, so a long reading sounds like someone speaking rather than a voice that
  * never needs air.
  *
- * A breath is shaped noise: an inhale is mostly 500 Hz-3 kHz turbulence through the open mouth, quiet
- * (about 26 dB below the speech around it), rising quickly and fading slowly. Kokoro's own pauses
- * are silent, so each one long enough to breathe in -- a sentence break, a comma held a beat -- gets
- * an inhale placed just before the next phrase, the way a speaker breathes in to start it.
+ * A breath is shaped noise, and the one used here is a gentle inhale through the nose -- what a
+ * relaxed speaker does between phrases. Air drawn through the nose is soft and dark: its turbulence
+ * sits mostly between about 200 Hz and 1.5 kHz (the nasal passages damp everything above), with a
+ * broad low resonance and none of the hiss of a mouth breath; it swells in and fades out without an
+ * edge; and it is quiet, about 36 dB under the speech around it. Kokoro's own pauses are silent, so
+ * each one long enough to breathe in -- a sentence break, a comma held a beat -- gets an inhale placed
+ * just before the next phrase, the way a speaker breathes in to start it.
  */
 object Breath {
 
-    /** One inhale of [ms] milliseconds at [level] (peak amplitude). */
+    /** One gentle nasal inhale of [ms] milliseconds at [level] (peak amplitude). */
     fun inhale(rate: Int, ms: Int, level: Float, seed: Long = 1L): FloatArray {
         val n = rate * ms / 1000
         val rng = java.util.Random(seed)
         val out = FloatArray(n)
-        // Band-passed noise: a high-pass and a low-pass one-pole pair, then a resonance near 1.6 kHz.
-        var hp = 0.0; var lpPrev = 0.0; var prev = 0.0
-        val aHp = exp(-2 * PI * 450.0 / rate)
-        val aLp = exp(-2 * PI * 3_000.0 / rate)
+        // Noise through a high-pass at 180 Hz, a four-pole low-pass at 1.4 kHz (the nose takes the
+        // hiss off), plus a little of a broad resonance near 500 Hz: the nasal cavity's warmth.
+        var hp = 0.0; var prev = 0.0
+        val aHp = exp(-2 * PI * 180.0 / rate)
+        val aLp = exp(-2 * PI * 1_400.0 / rate)
+        var l1 = 0.0; var l2 = 0.0; var l3 = 0.0; var l4 = 0.0
         var y1 = 0.0; var y2 = 0.0
-        val r = 0.97
-        val theta = 2 * PI * 1_600.0 / rate
+        val r = 0.92
+        val theta = 2 * PI * 500.0 / rate
+        // A slow, slight unevenness in the airflow, so it does not sound like a steady fan.
+        val flutterRate = 2 * PI * (3.0 + rng.nextDouble() * 2.0) / rate
         for (i in 0 until n) {
             val white = rng.nextGaussian()
             hp = aHp * (hp + white - prev); prev = white
-            lpPrev = (1 - aLp) * hp + aLp * lpPrev
-            val res = lpPrev + 2 * r * kotlin.math.cos(theta) * y1 - r * r * y2
+            l1 = (1 - aLp) * hp + aLp * l1
+            l2 = (1 - aLp) * l1 + aLp * l2
+            l3 = (1 - aLp) * l2 + aLp * l3
+            l4 = (1 - aLp) * l3 + aLp * l4
+            val res = l4 + 2 * r * kotlin.math.cos(theta) * y1 - r * r * y2
             y2 = y1; y1 = res
             val t = i.toDouble() / n
-            // Quick onset, slow release: air drawn in, then the mouth closing to speak.
-            val envelope = if (t < 0.3) (t / 0.3).pow(1.5) else exp(-(t - 0.3) * 3.2)
-            out[i] = (0.6 * lpPrev + 0.08 * res).toFloat() * envelope.toFloat()
+            // A smooth swell and fade with no edge: the flow builds over the first 45%, eases off after.
+            val envelope = kotlin.math.sin(PI * t.pow(0.8)).pow(1.6)
+            val flutter = 1.0 + 0.08 * kotlin.math.sin(flutterRate * i)
+            out[i] = ((0.85 * l4 + 0.06 * res) * envelope * flutter).toFloat()
         }
         val peak = out.maxOfOrNull { abs(it) }?.takeIf { it > 1e-9f } ?: return out
         for (i in out.indices) out[i] = out[i] / peak * level
         return out
     }
 
-    /** The breath level that suits [samples]: about 26 dB under their speech. */
+    /** The breath level that suits [samples]: about 36 dB under their speech, and never loud. */
     fun levelFor(samples: FloatArray): Float {
         val loud = samples.filter { abs(it) > 0.01f }
-        if (loud.isEmpty()) return 0.02f
+        if (loud.isEmpty()) return 0.008f
         val rms = sqrt(loud.sumOf { (it * it).toDouble() } / loud.size).toFloat()
-        return (rms * 10.0.pow(-26.0 / 20.0).toFloat() * 3f).coerceIn(0.004f, 0.05f)
+        return (rms * 10.0.pow(-36.0 / 20.0).toFloat() * 3f).coerceIn(0.002f, 0.018f)
     }
 
     /**
@@ -986,7 +1000,8 @@ object Breath {
                 val length = from - silentStart
                 // Not at the very start: nobody inhales before the first word of a clip mid-sentence.
                 if (length >= rate * 22 / 100 && silentStart > 0 && to < samples.size) {
-                    val ms = (length * 1000 / rate * 0.75).toInt().coerceIn(180, 480)
+                    // A nasal inhale is slower than a gasp through the mouth.
+                    val ms = (length * 1000 / rate * 0.8).toInt().coerceIn(260, 650)
                     val breath = inhale(rate, ms, level, seed = (silentStart + count).toLong())
                     val at = from - breath.size - rate * 3 / 100
                     if (at > silentStart) for (i in breath.indices) out[at + i] += breath[i]

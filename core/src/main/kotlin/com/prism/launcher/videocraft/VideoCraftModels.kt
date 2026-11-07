@@ -124,7 +124,11 @@ object VideoCraftModels {
         // TRAINED IN MODELCRAFT. A clip model made here writes its artifacts into its own dataset
         // folder rather than through an import, so without this the new family could list every
         // hand-imported checkpoint and still show nothing of the model the user actually trained.
-        val crafted = if (kind == Kind.VIDEO) craftedVideo() else emptyList()
+        val crafted = when (kind) {
+            Kind.VIDEO -> craftedVideo()
+            Kind.AUDIO_GEN -> musicEntries()
+            else -> emptyList()
+        }
 
         return (imported + crafted + builtIns + cloud).distinctBy { it.thePath }
     }
@@ -156,12 +160,52 @@ object VideoCraftModels {
 
     fun isActive(kind: Kind, id: String): Boolean {
         if (kind == Kind.SPEECH && id == KOKORO_ID) {
-            return PrismSettings.getLocalAudioModelPath().isEmpty() && KokoroInstall.isModelInstalled()
+            return PrismSettings.getLocalAudioModelPath().isEmpty() && KokoroInstall.isModelInstalled() &&
+                com.prism.launcher.speech.engines.SpeechEngineStore.active().id == "kokoro"
+        }
+        if (kind == Kind.SPEECH && id.startsWith(ENGINE_PREFIX)) {
+            return PrismSettings.getLocalAudioModelPath().isEmpty() &&
+                com.prism.launcher.speech.engines.SpeechEngineStore.active().id == id.removePrefix(ENGINE_PREFIX)
         }
         return activePath(kind) == id
     }
 
-    fun activate(kind: Kind, entry: Entry) {
+    /**
+     * Kokoro and every other speech engine the user has set up, as Models-page rows. An engine is
+     * listed once it is downloaded (or a mesh machine chosen for it); one this build cannot run says
+     * so in its detail line and refuses to become active.
+     */
+    fun speechEngineEntries(): List<Entry> {
+        val store = com.prism.launcher.speech.engines.SpeechEngineStore
+        val out = ArrayList<Entry>()
+        if (KokoroInstall.isModelInstalled()) {
+            out += Entry(KOKORO_ID, "Kokoro-82M", Kind.SPEECH, "Built-in speech engine · installed", "", builtIn = true)
+        }
+        com.prism.launcher.speech.engines.SpeechEngineCatalog.ADDITIONAL.forEach { engine ->
+            val installed = runCatching { store.installedVariant(engine) }.getOrNull()
+            val peer = runCatching { store.remotePeer(engine) }.getOrNull()
+            if (installed == null && peer == null) return@forEach
+            val detail = when {
+                peer != null -> "Speech engine · through ${peer.deviceName}"
+                engine.runnable -> "Speech engine · ${installed?.label} · installed"
+                else -> "Downloaded · ${installed?.label} · cannot speak in this build"
+            }
+            out += Entry(ENGINE_PREFIX + engine.id, engine.name, Kind.SPEECH, detail, "", builtIn = true, installed = engine.runnable || peer != null)
+        }
+        return out
+    }
+
+    /** Activates [entry]; false when it cannot be (a speech engine this build cannot run). */
+    fun activate(kind: Kind, entry: Entry): Boolean {
+        if (kind == Kind.SPEECH && (entry.id == KOKORO_ID || entry.id.startsWith(ENGINE_PREFIX))) {
+            val engine = com.prism.launcher.speech.engines.SpeechEngineCatalog.find(
+                if (entry.id == KOKORO_ID) "kokoro" else entry.id.removePrefix(ENGINE_PREFIX),
+            ) ?: return false
+            if (!com.prism.launcher.speech.engines.SpeechEngineStore.activate(engine)) return false
+            PrismSettings.setLocalAudioModelPath("")
+            com.prism.launcher.speech.PrismSpeaker.invalidate()
+            return true
+        }
         when (kind) {
             Kind.IMAGE -> PrismSettings.setLocalImageModelPath(entry.thePath)
             Kind.AUDIO_GEN -> PrismSettings.setLocalAudioGenModelPath(entry.thePath)
@@ -172,6 +216,7 @@ object VideoCraftModels {
             )
         }
         if (kind == Kind.SPEECH) com.prism.launcher.speech.PrismSpeaker.invalidate()
+        return true
     }
 
     fun clear(kind: Kind) {
@@ -200,6 +245,8 @@ object VideoCraftModels {
         Kind.AUDIO_GEN -> {
             val path = activePath(kind)
             when {
+                path.startsWith(com.prism.launcher.music.MusicModels.PREFIX) || path.startsWith(com.prism.launcher.music.MusicModels.CRAFT_PREFIX) ->
+                    com.prism.launcher.music.MusicModels.activeName() ?: "Not installed"
                 path == PrismSettings.BUILTIN_AUDIO_GEN -> "Prism Score"
                 path == PrismSettings.CLOUD_MODEL_SENTINEL -> "Cloud audio generator"
                 path.isNotEmpty() -> File(path).name
@@ -326,6 +373,20 @@ object VideoCraftModels {
             }
     }.getOrDefault(emptyList())
 
+    /**
+     * The music generators downloaded under Settings › Intelligence & Messaging and the music models
+     * trained in ModelCraft, as Audio Generation rows: whichever is active is what MusicCraft and
+     * VideoCraft's score use.
+     */
+    private fun musicEntries(): List<Entry> = runCatching {
+        val music = com.prism.launcher.music.MusicModels
+        music.ENGINES.filter { music.isInstalled(it) }.map { engine ->
+            Entry(engine.key, engine.name, Kind.AUDIO_GEN, "Music generator · ${engine.kind.label} · installed", engine.key, builtIn = true)
+        } + music.crafted().map { (id, name) ->
+            Entry(music.CRAFT_PREFIX + id, "$name (ModelCraft)", Kind.AUDIO_GEN, "Music model trained in ModelCraft", music.CRAFT_PREFIX + id, crafted = true)
+        }
+    }.getOrDefault(emptyList())
+
     private fun detailFor(kind: Kind, path: String): String {
         val file = File(path)
         // A SAFETENSORS PIPELINE IS A FOLDER, so "missing from disk" cannot be decided by isFile alone:
@@ -362,4 +423,7 @@ object VideoCraftModels {
     }
 
     const val KOKORO_ID = "builtin:kokoro"
+
+    /** Ids of the other speech engines' rows: "tts:" then the `SpeechEngineCatalog` id. */
+    const val ENGINE_PREFIX = "tts:"
 }

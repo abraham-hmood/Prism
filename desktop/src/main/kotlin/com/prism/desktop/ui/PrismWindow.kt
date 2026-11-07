@@ -424,6 +424,7 @@ private fun PageContent(
         PageId.VIDEOCRAFT -> VideoCraftPage()
         PageId.IMAGECRAFT -> ImageCraftPage()
         PageId.AUDIOCRAFT -> AudioCraftPage()
+        PageId.MUSICCRAFT -> MusicCraftPage()
         PageId.MODELCRAFT -> ModelCraftPage()
         PageId.DATASETCRAFT -> DatasetCraftPage()
         PageId.ASSETCRAFT -> AssetCraftPage()
@@ -451,6 +452,8 @@ private fun PageContent(
         PageId.STREMIO -> StremioPage()
         PageId.SPEECH -> SpeechPage()
         PageId.KOKORO -> KokoroSettingsPage(onNavigate)
+        PageId.SPEECH_ENGINE -> SpeechEnginePage(onNavigate)
+        PageId.LOCAL_MODEL -> LocalModelPage(onNavigate)
         PageId.VOICE_CLONING -> VoiceCloningPage(onNavigate)
         PageId.LANGUAGE -> LanguagePage()
         PageId.GAMES -> MinigamesPage()
@@ -505,6 +508,7 @@ private fun railSlot(page: PageId): SlotAssignment = when (page) {
     PageId.VIDEOCRAFT -> SlotAssignment.VideoCraft
     PageId.IMAGECRAFT -> SlotAssignment.ImageCraft
     PageId.AUDIOCRAFT -> SlotAssignment.AudioCraft
+    PageId.MUSICCRAFT -> SlotAssignment.MusicCraft
     PageId.EMAIL_SERVER -> SlotAssignment.EmailServer
     PageId.EMAIL_CLIENT -> SlotAssignment.EmailClient
     PageId.TIME_MACHINE -> SlotAssignment.TimeMachine
@@ -551,6 +555,7 @@ enum class PageId(
     VIDEOCRAFT("VideoCraft", Icons.Filled.Movie),
     IMAGECRAFT("ImageCraft", Icons.Filled.AutoFixHigh),
     AUDIOCRAFT("AudioCraft", Icons.Filled.LibraryMusic),
+    MUSICCRAFT("MusicCraft", Icons.Filled.MusicNote),
     MODELCRAFT("ModelCraft", Icons.Filled.Memory),
     DATASETCRAFT("DatasetCraft", Icons.Filled.Storage),
     ASSETCRAFT("AssetCraft", Icons.Filled.SportsEsports),
@@ -585,6 +590,9 @@ enum class PageId(
     SPEECH("Speech", Icons.Filled.RecordVoiceOver),
     // Kokoro's whole screen and the cloning studio it opens, the way the phone keeps them.
     KOKORO("Kokoro speech", Icons.Filled.Speaker),
+    // Qwen3-TTS, Kitten TTS, Piper and the rest: one page, showing whichever SpeechEngineNav names.
+    SPEECH_ENGINE("Speech engine", Icons.Filled.Speaker),
+    LOCAL_MODEL("Model", Icons.Filled.Memory),
     VOICE_CLONING("Clone a voice", Icons.Filled.Mic),
     LANGUAGE("Language", Icons.Filled.Translate),
     GAMES("Games", Icons.Filled.SportsEsports),

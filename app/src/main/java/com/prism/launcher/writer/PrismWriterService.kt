@@ -9,7 +9,6 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
-import android.speech.tts.TextToSpeech
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.LinearLayout
@@ -89,7 +88,6 @@ class PrismWriterService : InputMethodService() {
     private var backspaceRepeat: Runnable? = null
     private var suggestionThread: Thread? = null
 
-    private var tts: TextToSpeech? = null
     private var speechRecognizer: SpeechRecognizer? = null
 
     /**
@@ -105,7 +103,6 @@ class PrismWriterService : InputMethodService() {
     override fun onCreate() {
         super.onCreate()
         WriterDictionary.restoreUserWords(PrismSettings.getWriterLearnedWords())
-        tts = TextToSpeech(this) { }
         themeWatcher = com.prism.launcher.theme.PrismThemes.observe {
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 val root = container ?: return@post
@@ -216,7 +213,7 @@ class PrismWriterService : InputMethodService() {
         themeWatcher?.invoke()
         themeWatcher = null
         PrismSettings.setWriterLearnedWords(WriterDictionary.userWordList())
-        runCatching { tts?.shutdown() }
+        runCatching { com.prism.launcher.speech.PrismSpeaker.stop() }
         runCatching { speechRecognizer?.destroy() }
         super.onDestroy()
     }
@@ -902,14 +899,19 @@ class PrismWriterService : InputMethodService() {
      * and only the speech is skipped.
      */
     private fun speak(text: String, targetLanguage: String) {
-        val engine = tts ?: return
         val locale = localeFor(targetLanguage)
-        val supported = runCatching { engine.setLanguage(locale) }.getOrDefault(TextToSpeech.LANG_MISSING_DATA)
-        if (supported == TextToSpeech.LANG_MISSING_DATA || supported == TextToSpeech.LANG_NOT_SUPPORTED) {
-            PrismLogger.logWarning(TAG, "No installed voice for $targetLanguage; text typed but not spoken")
-            return
+        // Through Prism's speech: the active engine for English (in Sam's voice), a voice of that
+        // language from the merged catalogue otherwise, and the system engine when none speaks it.
+        val voice = if (locale.language == "en") {
+            com.prism.launcher.speech.PrismSpeaker.voiceFor(com.prism.launcher.PrismSettings.VOICE_SPEAKER_SAM)
+        } else {
+            val name = locale.getDisplayLanguage(Locale.ENGLISH)
+            runCatching { com.prism.launcher.speech.VoiceCatalog.all() }.getOrDefault(emptyList())
+                .firstOrNull { !it.cloned && it.language.contains(name, ignoreCase = true) }?.id
         }
-        engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "prism-writer")
+        com.prism.launcher.speech.PrismSpeaker.speakAs(text, voice, localeTag = locale.toLanguageTag()) { error ->
+            if (error != null) PrismLogger.logWarning(TAG, "No voice for $targetLanguage; text typed but not spoken ($error)")
+        }
     }
 
     /** Best-effort language name to locale. Falls back to the device's own. */

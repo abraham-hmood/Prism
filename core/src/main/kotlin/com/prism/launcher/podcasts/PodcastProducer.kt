@@ -71,13 +71,41 @@ interface PodcastVoices : AutoCloseable {
         /** Kokoro, or the imported Kokoro-format model, opened once for the whole episode. */
         fun active(): PodcastVoices? {
             val imported = PrismSettings.getLocalAudioModelPath().takeIf { it.isNotBlank() }
-            fun open(): Pair<KokoroEngine, Int>? {
+            val store = com.prism.launcher.speech.engines.SpeechEngineStore
+            val active = store.active()
+            // WILL IT FIT? A model larger than the memory the phone can spare is not loaded and then
+            // killed by Android part-way through (and resumed, and killed again): a trusted device with
+            // the same engine records the episode instead, or the job stops and says why.
+            val need = runCatching { store.residentBytes(active) }.getOrDefault(0L)
+            val free = com.prism.core.PrismSustain.availableBytes()
+            val tight = free != null && need > 0 && need * 2 > free
+            if (tight) {
+                com.prism.launcher.speech.KokoroMeshShare.withEngine(active.id).firstOrNull()?.let { peer ->
+                    PrismPlatform.log.info(TAG, "${active.name} is too large to record here; ${peer.peerIp} records it")
+                    return remote(peer.peerIp, active.id)
+                }
+                if (need * 1.15 > free!!) {
+                    val gb = { b: Long -> "%.1f GB".format(b / 1_073_741_824.0) }
+                    val size = store.installedVariant(active)?.label?.let { " $it" }.orEmpty()
+                    throw IllegalStateException(
+                        "${active.name}$size needs about ${gb((need * 1.15).toLong())} of free memory and this device has ${gb(free)} free. " +
+                            "Close other apps, choose a smaller size of ${active.name} (or Kokoro) in Speech settings, " +
+                            "or record on a trusted computer that has ${active.name}.",
+                    )
+                }
+            }
+            fun open(): Pair<com.prism.launcher.speech.PcmSpeech, Int>? {
                 val threads = KokoroEngine.threadBudget()
+                // Opened exactly as AudioCraft and the rest of Prism open it (ActiveSpeech): lean only
+                // when the system itself reports memory pressure.
                 val lean = com.prism.core.PrismSustain.memoryPressure >= 1
-                val engine = KokoroEngine.openOrNull(imported, threads, lean) ?: KokoroEngine.openOrNull(null, threads, lean) ?: return null
+                // The engine the user made Prism's voice; Kokoro when that one cannot open.
+                val engine = com.prism.launcher.speech.engines.SpeechEngineStore.open(active, threads, lean)
+                    ?: com.prism.launcher.speech.engines.SpeechEngineStore.open(com.prism.launcher.speech.engines.SpeechEngineCatalog.find("kokoro")!!, threads, lean)
+                    ?: KokoroEngine.openOrNull(imported, threads, lean) ?: return null
                 return engine to threads
             }
-            var current = open() ?: return null
+            var current: Pair<com.prism.launcher.speech.PcmSpeech, Int> = open() ?: return null
             return object : PodcastVoices {
                 private val ready = HashSet<String>()
 
@@ -85,20 +113,46 @@ interface PodcastVoices : AutoCloseable {
                     // A published voice is a download most users have never made; fetched the first
                     // time a host speaks rather than failing their first line.
                     if (ready.add(voiceId)) VoiceChoices.ensureInstalled(voiceId)
-                    // THE THREAD COUNT FOLLOWS THE HEAT. A session's threads are fixed when it opens, so
-                    // when the governor's budget falls (the phone heated up) the engine is reopened with
-                    // fewer -- the heat saving is immediate rather than at the next episode.
+                    // WARM? LET A COOLER MACHINE SPEAK. A trusted device on the meshnet sharing the same
+                    // engine renders the line instead, so the phone cools while the episode carries on.
+                    if (com.prism.core.ThermalPacer.preferOffload()) offload(text, voiceId, speed)?.let { return it }
+                    // A cheap engine (Kokoro) is reopened with fewer threads when the heat budget falls;
+                    // a large one is paced instead -- reopening Qwen3-TTS costs more than it saves.
                     val wanted = KokoroEngine.threadBudget()
-                    if (wanted < current.second) {
+                    if (wanted < current.second && current.first.engineId == "kokoro") {
                         current.first.release()
                         current = open() ?: return null
                     }
-                    return current.first.synthesizeToPcm(text, voiceId, speed)
+                    val started = System.currentTimeMillis()
+                    val restedBefore = com.prism.core.ThermalPacer.restedMillis()
+                    val clip = current.first.synthesizeToPcm(text, voiceId, speed)
+                    // Paced by the work alone: engines that already rested inside (every token) are not rested twice.
+                    val rested = com.prism.core.ThermalPacer.restedMillis() - restedBefore
+                    com.prism.core.ThermalPacer.pace(System.currentTimeMillis() - started - rested)
+                    return clip
+                }
+
+                /** The line rendered by a mesh peer that shares this engine, or null when none can. */
+                private fun offload(text: String, voiceId: String, speed: Float): SpeechMeshWire.Clip? {
+                    val engine = current.first.engineId
+                    val peer = com.prism.launcher.speech.KokoroMeshShare.withEngine(engine).firstOrNull() ?: return null
+                    return runCatching {
+                        com.prism.launcher.speech.KokoroMeshShare.synthesizeOn(peer.peerIp, text, voiceId, speed, engine = engine)
+                    }.getOrNull()?.takeIf { it.samples.isNotEmpty() }
                 }
 
                 override fun close() = current.first.release()
             }
         }
+
+        /** Every line rendered by the trusted device at [peerIp], which has [engine] loaded. */
+        private fun remote(peerIp: String, engine: String): PodcastVoices = object : PodcastVoices {
+            override fun say(text: String, voiceId: String, speed: Float): SpeechMeshWire.Clip? =
+                com.prism.launcher.speech.KokoroMeshShare.synthesizeOn(peerIp, text, voiceId, speed, engine = engine)
+                    ?.takeIf { it.samples.isNotEmpty() }
+        }
+
+        private const val TAG = "PrismPodcasts"
     }
 }
 
@@ -208,12 +262,15 @@ object PodcastProducer {
         research: (Podcast) -> List<PodcastResearch.Finding> = { p ->
             PodcastResearch.gather(p, coveredBefore(p, replacing), { progress(it, 0.05f) }, shouldContinue, topic)
         },
+        /** The user's own script: recorded as written, with no research and no text model. */
+        script: PodcastScript? = PodcastScript.parse(replacing?.script),
     ): Made {
         fun check() { if (!shouldContinue()) throw Cancelled() }
         val asked = topic?.trim()?.takeIf { it.isNotBlank() }
         val named = userTitle?.trim()?.takeIf { it.isNotBlank() }
         val number = replacing?.number ?: PodcastStore.nextNumber(podcast)
         val cast = podcast.cast.ifEmpty { listOf(CastMember(null, "Host", "A friendly, curious podcast host.", "")) }
+        if (script != null) return recordScript(podcast, cast, script, number, named, asked, progress, shouldContinue, voices)
 
         progress("Researching news, blogs and social media…", 0.02f)
         val findings = research(podcast)
@@ -272,7 +329,7 @@ object PodcastProducer {
         val audio = PodcastStore.audioOf(podcast.id, episodeId)
         audio.parentFile?.mkdirs()
         val timed = try {
-            record(podcast, cast, lines, audio, voices, { done -> progress("Recording voices… line $done of ${lines.size}", 0.57f + 0.41f * done / lines.size) }, shouldContinue) { stage ->
+            record(podcast, cast, lines.map { PodcastScript.Solo(it.speaker, it.text, it.emotion) }, audio, voices, { done -> progress("Recording voices… line $done of ${lines.size}", 0.57f + 0.41f * done / lines.size) }, shouldContinue) { stage ->
                 progress(stage, 0.57f)
             }
         } catch (t: Throwable) {
@@ -292,6 +349,41 @@ object PodcastProducer {
             titledByUser = named != null,
         )
         return Made(episode, timed.first, sources)
+    }
+
+    /** An episode from the user's own [script]: straight to the microphone. */
+    private fun recordScript(
+        podcast: Podcast, cast: List<CastMember>, script: PodcastScript, number: Int, named: String?, asked: String?,
+        progress: (String, Float) -> Unit, shouldContinue: () -> Boolean, voices: () -> PodcastVoices?,
+    ): Made {
+        val beats = script.beats(cast.map { it.name })
+        if (beats.isEmpty()) throw IllegalStateException("The script has nothing to say.")
+        val episodeId = PodcastStore.newEpisodeId()
+        val audio = PodcastStore.audioOf(podcast.id, episodeId)
+        audio.parentFile?.mkdirs()
+        progress("Recording your script…", 0.02f)
+        val timed = try {
+            record(podcast, cast, beats, audio, voices, { done -> progress("Recording your script… part $done of ${beats.size}", 0.02f + 0.96f * done / beats.size) }, shouldContinue) { stage ->
+                progress(stage, 0.02f)
+            }
+        } catch (t: Throwable) {
+            audio.delete()
+            throw t
+        }
+        val opening = timed.first.firstOrNull()?.text.orEmpty()
+        val episode = Episode(
+            id = episodeId,
+            number = number,
+            title = named ?: "Episode $number",
+            summary = if (opening.length > 200) opening.take(197).trimEnd() + "…" else opening,
+            createdAt = System.currentTimeMillis(),
+            durationMs = timed.second,
+            madeBy = runCatching { com.prism.launcher.trusted.TrustedDevices.localName.invoke() }.getOrDefault(""),
+            topic = asked.orEmpty(),
+            titledByUser = named != null,
+            script = script.toJson(),
+        )
+        return Made(episode, timed.first, emptyList())
     }
 
     /** URLs the last few episodes drew on, so the next one finds something new. */
@@ -674,7 +766,7 @@ object PodcastProducer {
     private fun record(
         podcast: Podcast,
         cast: List<CastMember>,
-        lines: List<ScriptLine>,
+        lines: List<PodcastScript.Beat>,
         target: File,
         voices: () -> PodcastVoices?,
         onLine: (Int) -> Unit,
@@ -693,21 +785,38 @@ object PodcastProducer {
                 if (podcast.toggle("jingle")) { wav.write(chime(rising = true)); wav.silence(400) }
                 var spoken = 0
                 var previous: String? = null
-                lines.forEachIndexed { index, line ->
-                    if (!shouldContinue()) throw Cancelled()
-                    val started = System.currentTimeMillis()
+                var interrupted = false
+                fun voice(line: PodcastScript.Solo, index: Int): FloatArray? {
                     // The marked emotion travels as an indicator, which Kokoro steers towards.
                     val words = if (line.emotion.isNotBlank()) "[${line.emotion}] ${line.text}" else line.text
                     val clip = runCatching { engine.say(words, voiceOf[line.speaker] ?: VoiceChoices.resolve(""), speed) }
                         .onFailure { PrismPlatform.log.warn(TAG, "Line ${index + 1} could not be spoken: ${it.message}") }
-                        .getOrNull()
-                    if (clip != null && clip.samples.isNotEmpty()) {
-                        // A short breath between speakers, a shorter one when the same host carries on.
-                        if (spoken > 0) {
+                        .getOrNull() ?: return null
+                    if (clip.samples.isEmpty()) return null
+                    val samples = resample(trimSilence(clip.samples), clip.sampleRate, SAMPLE_RATE)
+                    return if (line.cutOff) cutOff(samples) else samples
+                }
+                lines.forEachIndexed { index, beat ->
+                    if (!shouldContinue()) throw Cancelled()
+                    val started = System.currentTimeMillis()
+                    val together = (beat as? PodcastScript.Together)?.voices ?: listOf(beat as PodcastScript.Solo)
+                    val clips = together.mapNotNull { solo -> voice(solo, index)?.let { solo to it } }
+                    val line = clips.firstOrNull()?.first
+                    val audioOut = when {
+                        clips.isEmpty() -> null
+                        clips.size == 1 -> clips[0].second
+                        else -> mixTogether(clips.map { it.second })
+                    }
+                    if (line != null && audioOut != null) {
+                        // A short breath between speakers, a shorter one when the same host carries on;
+                        // none at all when the last one was cut off -- the next voice barges straight in.
+                        if (spoken > 0 && interrupted) {
+                            wav.silence(30)
+                        } else if (spoken > 0) {
                             val pause = if (previous == line.speaker) 180 else 320
                             // A new speaker draws breath before talking, when breathing is on.
                             if (breathing && previous != line.speaker) {
-                                val breath = com.prism.launcher.speech.Breath.inhale(SAMPLE_RATE, 260, 0.018f, seed = index.toLong())
+                                val breath = com.prism.launcher.speech.Breath.inhale(SAMPLE_RATE, 420, 0.008f, seed = index.toLong())
                                 wav.silence(pause - 260 - 40)
                                 wav.write(breath)
                                 wav.silence(40)
@@ -715,10 +824,14 @@ object PodcastProducer {
                                 wav.silence(pause)
                             }
                         }
-                        timed += line.copy(startMs = wav.lengthMs())
-                        wav.write(resample(trimSilence(clip.samples), clip.sampleRate, SAMPLE_RATE))
+                        val at = wav.lengthMs()
+                        clips.forEachIndexed { k, (solo, _) ->
+                            timed += ScriptLine(solo.speaker, solo.text, at + k * TOGETHER_STAGGER_MS, solo.emotion)
+                        }
+                        wav.write(audioOut)
                         spoken++
                         previous = line.speaker
+                        interrupted = clips.any { it.first.cutOff }
                     }
                     onLine(index + 1)
                     // Every line is a burst of full-CPU synthesis; on a hot phone the rest between
@@ -744,27 +857,56 @@ object PodcastProducer {
      * the progress line rather than spent silently).
      */
     internal fun pace(stage: (String) -> Unit, shouldContinue: () -> Boolean, workedMillis: Long = 1_000) {
+        // HEAT NO LONGER STOPS THE JOB. The work itself is paced to a power the phone can hold
+        // ([com.prism.core.ThermalPacer], every step); here a burst of work just gets its share of
+        // rest. Only memory that has run out stops it, briefly -- a model that cannot load cannot be paced.
+        // ONCE, BRIEFLY. With a model loaded, the memory it holds does not free up by waiting; a
+        // wait before every line was a job that sat at "Waiting for memory" for most of an hour.
         var waited = 0L
-        while ((com.prism.core.PrismPower.thermalStatus >= com.prism.core.PrismSustain.THERMAL_CRITICAL ||
-                com.prism.core.PrismSustain.memoryPressure >= 3) && waited < 600_000L) {
+        val now = System.currentTimeMillis()
+        val mayWait = now - lastMemoryWait.get() > 10 * 60_000L
+        if (mayWait && com.prism.core.PrismSustain.memoryPressure >= 3) lastMemoryWait.set(now)
+        while (mayWait && com.prism.core.PrismSustain.memoryPressure >= 3 && waited < 30_000L) {
             if (!shouldContinue()) throw Cancelled()
-            if (waited == 0L) {
-                PodcastDiagnostics.record("paused", "", "cooling", "Paused to let the phone recover")
-                PodcastDiagnostics.stage("Paused: the phone is too hot or out of memory")
-            }
-            stage(if (com.prism.core.PrismSustain.memoryPressure >= 3) "Waiting for memory to free up…" else "Letting the phone cool down…")
-            Thread.sleep(5_000)
-            waited += 5_000
+            if (waited == 0L) PodcastDiagnostics.record("paused", "", "memory", "Paused for memory to free up")
+            stage("Waiting for memory to free up…")
+            System.gc()
+            Thread.sleep(3_000)
+            waited += 3_000
         }
-        val duty = com.prism.core.PrismSustain.dutyCycle()
-        if (duty.isDutyCycled) {
-            val rest = (duty.restMillis * (workedMillis.toDouble() / duty.workMillis).coerceIn(0.5, 4.0)).toLong()
-            Thread.sleep(rest)
-        }
+        val budget = com.prism.core.ThermalPacer.budget()
+        if (budget < 0.999) stage("Keeping the phone cool (${(budget * 100).toInt()}% speed)…")
+        com.prism.core.ThermalPacer.pace(workedMillis)
         if (com.prism.core.PrismSustain.memoryPressure >= 2) System.gc()
     }
 
     const val SAMPLE_RATE = 24_000
+    private val lastMemoryWait = ThreadLocal.withInitial { 0L }
+    private const val TOGETHER_STAGGER_MS = 110L
+
+    /**
+     * A line stopped dead: the last of its final word is taken off and the rest ends in a few
+     * milliseconds, not the falling close of a finished sentence.
+     */
+    internal fun cutOff(samples: FloatArray): FloatArray {
+        val drop = minOf(SAMPLE_RATE * 150 / 1000, samples.size / 6)
+        val out = samples.copyOf(samples.size - drop)
+        val fade = minOf(SAMPLE_RATE * 12 / 1000, out.size)
+        for (i in 0 until fade) out[out.size - fade + i] *= 1f - (i + 1).toFloat() / fade
+        return out
+    }
+
+    /** Voices speaking at once: each a beat behind the last, summed, and kept below clipping. */
+    internal fun mixTogether(voices: List<FloatArray>): FloatArray {
+        val stagger = (SAMPLE_RATE * TOGETHER_STAGGER_MS / 1000).toInt()
+        val length = voices.withIndex().maxOf { (k, v) -> k * stagger + v.size }
+        val out = FloatArray(length)
+        val gain = 1f / kotlin.math.sqrt(voices.size.toFloat())
+        voices.forEachIndexed { k, v -> for (i in v.indices) out[k * stagger + i] += v[i] * gain }
+        val peak = out.maxOfOrNull { kotlin.math.abs(it) } ?: 0f
+        if (peak > 0.97f) for (i in out.indices) out[i] *= 0.97f / peak
+        return out
+    }
 
     private fun resample(samples: FloatArray, from: Int, to: Int): FloatArray {
         if (from == to || from <= 0) return samples
