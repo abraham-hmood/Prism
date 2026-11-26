@@ -1091,6 +1091,7 @@ class EmailClientPageView(context: Context) : FrameLayout(context) {
         activeSheet = dialog
         dialog.setOnDismissListener { if (activeSheet === dialog) activeSheet = null }
         dialog.show()
+        com.prism.launcher.PrismDirection.apply(dialog)
     }
 
     private fun sheetLabel(value: String) = TextView(context).apply {

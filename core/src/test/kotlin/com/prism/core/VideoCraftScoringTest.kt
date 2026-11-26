@@ -158,16 +158,17 @@ class VideoCraftScoringTest {
 
     @Test
     fun `the music bed describes which generator will write it`() {
-        // Nothing selected: the built-in score, and the description says so rather than naming a model.
+        // There is no built-in score any more. The old Prism Score choice must report that nothing
+        // will render the bed, rather than naming a synth that would have written it.
         PrismSettings.setLocalAudioGenModelPath(PrismSettings.BUILTIN_AUDIO_GEN)
         val builtIn = VideoCraftAudioModel.describeSelection()
-        assertTrue(builtIn.startsWith("Prism Score"), "got '$builtIn'")
+        assertTrue(builtIn.contains("No audio generator selected"), "got '$builtIn'")
 
         // A selected model that cannot be called must say so in the same breath as naming it.
         val missing = File(dir, "music.onnx")
         PrismSettings.setLocalAudioGenModelPath(missing.absolutePath)
         val selected = VideoCraftAudioModel.describeSelection()
         assertTrue(selected.contains("music.onnx"), "the selected model should be named: '$selected'")
-        assertTrue(selected.contains("Prism Score"), "the fallback should be named: '$selected'")
+        assertTrue(selected.contains("no audio model is installed"), "the missing model should be named: '$selected'")
     }
 }

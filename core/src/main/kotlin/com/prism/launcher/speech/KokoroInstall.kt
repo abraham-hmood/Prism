@@ -83,6 +83,19 @@ object KokoroInstall {
 
     fun voiceFile(voiceId: String): File = File(voicesDir(), "$voiceId.bin")
 
+    /**
+     * The level to apply after downloading, or "NONE" to use the published build as it is.
+     *
+     * Kept in the same generic download-quantisation setting the other model pages use, so a
+     * level chosen here is remembered exactly like one chosen for a video or face model.
+     */
+    fun quantLevel(): String =
+        PrismSettings.getDownloadQuant("kokoro:quant").ifBlank { com.prism.launcher.models.DownloadVariants.NONE }
+
+    fun setQuantLevel(level: String) {
+        if (level.isNotBlank()) PrismSettings.setDownloadQuant("kokoro:quant", level)
+    }
+
     /** Published size of each quantisation, so the picker can say what a choice costs. */
     fun variantSizeMb(variant: String): Int = when (variant) {
         PrismSettings.KOKORO_VARIANT_Q8F16 -> 86
@@ -162,6 +175,8 @@ object KokoroInstall {
     fun downloadModel(
         variant: String = PrismSettings.getKokoroVariant(),
         onProgress: (copied: Long, total: Long) -> Unit = { _, _ -> },
+        quantLevel: String = quantLevel(),
+        onLayer: (com.prism.launcher.quant.QuantProgress) -> Unit = {},
     ): String? {
         homeDir().mkdirs()
         val tokenizer = tokenizerFile()
@@ -176,10 +191,21 @@ object KokoroInstall {
         }
 
         val target = modelFile(variant)
-        if (target.isFile && target.length() > 0) return null
-
-        return fetch(resolve("onnx/$variant.onnx"), target, onProgress)
-            ?.let { "Could not fetch Kokoro ($variant): $it" }
+        if (!target.isFile || target.length() == 0L) {
+            val error = fetch(resolve("onnx/$variant.onnx"), target, onProgress)
+                ?.let { "Could not fetch Kokoro ($variant): $it" }
+            if (error != null) return error
+        }
+        // A level the repository does not publish is applied here, in place, with the same layer
+        // reporting every other download path uses.
+        if (quantLevel != com.prism.launcher.models.DownloadVariants.NONE &&
+            quantLevel != com.prism.launcher.models.DownloadVariants.FULL &&
+            !quantLevel.equals(variant, ignoreCase = true)
+        ) {
+            return com.prism.launcher.models.ModelDownloads.quantizeFile(target, quantLevel, onLayer)
+                ?.let { "Could not quantise Kokoro to $quantLevel: $it" }
+        }
+        return null
     }
 
     /**

@@ -39,6 +39,14 @@ const char * llama_ftype_name(llama_ftype ftype) {
         case LLAMA_FTYPE_MOSTLY_Q1_0:      name = LLAMA_FTYPE_PREFIX "Q1_0"; break;
         case LLAMA_FTYPE_MOSTLY_Q2_0:      name = LLAMA_FTYPE_PREFIX "Q2_0"; break;
         case LLAMA_FTYPE_MOSTLY_Q5_Q0:     name = LLAMA_FTYPE_PREFIX "Q5_Q0"; break;
+        case LLAMA_FTYPE_MOSTLY_KC3:       name = LLAMA_FTYPE_PREFIX "KC3 (Kolmogorov-coded)"; break;
+        case LLAMA_FTYPE_MOSTLY_KC4:       name = LLAMA_FTYPE_PREFIX "KC4 (Kolmogorov-coded)"; break;
+        case LLAMA_FTYPE_MOSTLY_KC5:       name = LLAMA_FTYPE_PREFIX "KC5 (Kolmogorov-coded)"; break;
+        case LLAMA_FTYPE_MOSTLY_KC_AUTO:   name = LLAMA_FTYPE_PREFIX "KC (Kolmogorov-coded, searched)"; break;
+        case LLAMA_FTYPE_MOSTLY_TH3:       name = LLAMA_FTYPE_PREFIX "TH3 (thermodynamic)"; break;
+        case LLAMA_FTYPE_MOSTLY_TH4:       name = LLAMA_FTYPE_PREFIX "TH4 (thermodynamic)"; break;
+        case LLAMA_FTYPE_MOSTLY_LITTLEBIT: name = LLAMA_FTYPE_PREFIX "LittleBit"; break;
+        case LLAMA_FTYPE_MOSTLY_LITTLEBIT2: name = LLAMA_FTYPE_PREFIX "LittleBit-2"; break;
         case LLAMA_FTYPE_MOSTLY_Q4_0:      name = LLAMA_FTYPE_PREFIX "Q4_0"; break;
         case LLAMA_FTYPE_MOSTLY_Q4_1:      name = LLAMA_FTYPE_PREFIX "Q4_1"; break;
         case LLAMA_FTYPE_MOSTLY_Q5_0:      name = LLAMA_FTYPE_PREFIX "Q5_0"; break;
@@ -705,6 +713,18 @@ llama_model_loader::llama_model_loader(
         llm_kv = LLM_KV(llm_arch_from_string(arch_name));
     }
 
+    // LittleBit layers keep their factors beside a stub weight; the architecture never asks for them by name.
+    for (auto it = weights_map.begin(); it != weights_map.end(); ) {
+        if (it->first.find(".lb0.") != std::string::npos || it->first.find(".lb1.") != std::string::npos) {
+            n_elements -= ggml_nelements(it->second.tensor);
+            n_bytes    -= ggml_nbytes(it->second.tensor);
+            lb_weights.emplace(it->first, it->second);
+            it = weights_map.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
     n_kv      = gguf_get_n_kv(metadata);
     n_tensors = weights_map.size();
 
@@ -771,6 +791,12 @@ llama_model_loader::llama_model_loader(
             case GGML_TYPE_Q1_0:    ftype = LLAMA_FTYPE_MOSTLY_Q1_0;    break;
             case GGML_TYPE_Q2_0:    ftype = LLAMA_FTYPE_MOSTLY_Q2_0;    break;
             case GGML_TYPE_Q5_Q0:   ftype = LLAMA_FTYPE_MOSTLY_Q5_Q0;   break;
+            case GGML_TYPE_KC3:     ftype = LLAMA_FTYPE_MOSTLY_KC3;     break;
+            case GGML_TYPE_KC4:     ftype = LLAMA_FTYPE_MOSTLY_KC4;     break;
+            case GGML_TYPE_KC5:     ftype = LLAMA_FTYPE_MOSTLY_KC5;     break;
+            case GGML_TYPE_TH3:     ftype = LLAMA_FTYPE_MOSTLY_TH3;     break;
+            case GGML_TYPE_TH4:     ftype = LLAMA_FTYPE_MOSTLY_TH4;     break;
+            case GGML_TYPE_LB:      ftype = LLAMA_FTYPE_MOSTLY_LITTLEBIT; break;
             default:
                 {
                     LLAMA_LOG_WARN("%s: unknown type %s\n", __func__, ggml_type_name(type_max));

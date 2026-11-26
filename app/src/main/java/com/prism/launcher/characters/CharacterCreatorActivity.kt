@@ -123,7 +123,7 @@ class CharacterCreatorActivity : PrismBaseActivity() {
         // ── Voice ──────────────────────────────────────────────────────────
         root.addView(IosUi.sectionHeader(this, "VOICE"))
         val voiceCard = IosUi.card(this)
-        voiceSpinner = Spinner(this).apply {
+        voiceSpinner = com.prism.launcher.PrismSpinner(this).apply {
             adapter = ArrayAdapter(
                 this@CharacterCreatorActivity,
                 android.R.layout.simple_spinner_dropdown_item,
@@ -152,7 +152,7 @@ class CharacterCreatorActivity : PrismBaseActivity() {
         // ── Backend ────────────────────────────────────────────────────────
         root.addView(IosUi.sectionHeader(this, "ANSWERED BY"))
         val backendCard = IosUi.card(this)
-        backendSpinner = Spinner(this).apply {
+        backendSpinner = com.prism.launcher.PrismSpinner(this).apply {
             adapter = ArrayAdapter(
                 this@CharacterCreatorActivity,
                 android.R.layout.simple_spinner_dropdown_item,

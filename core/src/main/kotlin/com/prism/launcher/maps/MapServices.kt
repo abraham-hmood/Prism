@@ -95,7 +95,13 @@ object MapServices {
      * query is deliberately bounded to the visible box -- the map page debounces it -- and the
      * response is capped so a pan across a capital cannot pull down a hundred thousand nodes.
      */
-    fun placesOfInterest(bounds: MapBounds, limit: Int = 250): Result<List<MapPoi>> = runCatching {
+    fun placesOfInterest(
+        bounds: MapBounds,
+        limit: Int = 250,
+        mirrors: Int = Int.MAX_VALUE,
+        /** When set, only these amenities (an Overpass regex, e.g. "fire_station|police|hospital"). */
+        onlyAmenities: String? = null,
+    ): Result<List<MapPoi>> = runCatching {
         if (!bounds.valid) return@runCatching emptyList()
         val south = bounds.south.coerceIn(-MapGeo.MAX_LATITUDE, MapGeo.MAX_LATITUDE)
         val north = bounds.north.coerceIn(-MapGeo.MAX_LATITUDE, MapGeo.MAX_LATITUDE)
@@ -106,7 +112,13 @@ object MapServices {
             Locale.US, "%.6f,%.6f,%.6f,%.6f",
             south, west, north, east,
         )
-        val query = """
+        val query = if (onlyAmenities != null) """
+            [out:json][timeout:25];
+            (
+              nwr["amenity"~"$onlyAmenities"]($box);
+            );
+            out center $limit;
+        """.trimIndent() else """
             [out:json][timeout:25];
             (
               nwr["amenity"~"restaurant|cafe|fast_food|food_court|bar|pub|biergarten|ice_cream|hospital|clinic|doctors|dentist|pharmacy|veterinary|police|fire_station|school|college|university|kindergarten|library|bank|atm|bureau_de_change|post_office|fuel|charging_station|parking|parking_entrance|place_of_worship|monastery|theatre|cinema|arts_centre|community_centre|bus_station|ferry_terminal|marketplace"]($box);
@@ -120,7 +132,7 @@ object MapServices {
             );
             out center $limit;
         """.trimIndent()
-        val body = OVERPASS_ENDPOINTS.firstNotNullOfOrNull { endpoint -> overpass(endpoint, query) }
+        val body = OVERPASS_ENDPOINTS.take(mirrors).firstNotNullOfOrNull { endpoint -> overpass(endpoint, query) }
             ?: error("No POI service response")
         val root = JSONObject(body)
         val elements = root.optJSONArray("elements") ?: return@runCatching emptyList()
@@ -253,6 +265,93 @@ object MapServices {
     private fun distanceTime(distance: Double, duration: Double): String =
         "${if (distance < 1000) "${distance.toInt()} m" else "%.1f km".format(distance / 1000)} · " +
             durationText(duration)
+
+    /**
+     * Places matching [query] inside [bounds] only, from Nominatim. A word like "hospital" or "park"
+     * finds places of that kind, which makes this the fallback for browsing when Overpass is down:
+     * slower (Nominatim allows one request a second), but it answers.
+     */
+    fun searchWithin(query: String, bounds: MapBounds, limit: Int = 20): List<MapPoi> {
+        if (!bounds.valid || query.isBlank()) return emptyList()
+        val url = String.format(
+            Locale.US,
+            "%s?format=jsonv2&limit=%d&bounded=1&viewbox=%.5f,%.5f,%.5f,%.5f&q=%s",
+            NOMINATIM, limit, bounds.west, bounds.north, bounds.east, bounds.south, URLEncoder.encode(query.trim(), "UTF-8"),
+        )
+        val body = get(url) ?: return emptyList()
+        val array = runCatching { JSONArray(body) }.getOrNull() ?: return emptyList()
+        return (0 until array.length()).mapNotNull { index ->
+            val item = array.optJSONObject(index) ?: return@mapNotNull null
+            val lat = item.optString("lat").toDoubleOrNull() ?: return@mapNotNull null
+            val lon = item.optString("lon").toDoubleOrNull() ?: return@mapNotNull null
+            val name = item.optString("name").ifBlank { item.optString("display_name").substringBefore(',') }
+            if (name.isBlank()) return@mapNotNull null
+            val category = PoiTags.category(mapOf(item.optString("category") to item.optString("type")))
+            MapPoi("${item.optString("osm_type")}:${item.optString("osm_id")}", name, item.optString("display_name"), lat, lon, category)
+        }
+    }
+
+    /** The first-level administrative area (a state, province or region) around a point. */
+    data class Region(val name: String, val country: String, val bounds: MapBounds)
+
+    /**
+     * The state or province a position is in, with its bounding box, from Nominatim's reverse
+     * geocoder at administrative zoom 5. Returns null offline or when the point is at sea.
+     */
+    fun region(lat: Double, lon: Double): Region? {
+        val url = String.format(
+            Locale.US,
+            "https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=5&addressdetails=1&lat=%.6f&lon=%.6f",
+            lat, lon,
+        )
+        val body = get(url) ?: return null
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return null
+        val box = root.optJSONArray("boundingbox") ?: return null
+        if (box.length() < 4) return null
+        val south = box.optString(0).toDoubleOrNull() ?: return null
+        val north = box.optString(1).toDoubleOrNull() ?: return null
+        val west = box.optString(2).toDoubleOrNull() ?: return null
+        val east = box.optString(3).toDoubleOrNull() ?: return null
+        val address = root.optJSONObject("address")
+        val name = root.optString("name").ifBlank {
+            address?.optString("state").orEmpty().ifBlank { address?.optString("province").orEmpty() }
+        }.ifBlank { root.optString("display_name").substringBefore(',') }
+        val bounds = MapBounds(south, west, north, east)
+        if (!bounds.valid) return null
+        return Region(name, address?.optString("country").orEmpty(), bounds)
+    }
+
+    /**
+     * Cities and towns inside [bounds], largest first, from Overpass. Used where a whole settlement
+     * is the place something happens: a hurricane makes landfall on a town, not on a café.
+     */
+    fun settlements(bounds: MapBounds, limit: Int = 80, mirrors: Int = Int.MAX_VALUE): Result<List<MapPoi>> = runCatching {
+        if (!bounds.valid) return@runCatching emptyList()
+        val box = String.format(Locale.US, "%.5f,%.5f,%.5f,%.5f", bounds.south, bounds.west, bounds.north, bounds.east)
+        val query = """
+            [out:json][timeout:25];
+            node["place"~"^(city|town)$"]["name"]($box);
+            out $limit;
+        """.trimIndent()
+        val body = OVERPASS_ENDPOINTS.take(mirrors).firstNotNullOfOrNull { endpoint -> overpass(endpoint, query) }
+            ?: error("No settlement service response")
+        val elements = JSONObject(body).optJSONArray("elements") ?: return@runCatching emptyList()
+        val found = ArrayList<Pair<MapPoi, Long>>(elements.length())
+        for (index in 0 until elements.length()) {
+            val element = elements.optJSONObject(index) ?: continue
+            val tags = element.optJSONObject("tags") ?: continue
+            val lat = element.optDouble("lat", Double.NaN)
+            val lon = element.optDouble("lon", Double.NaN)
+            if (lat.isNaN() || lon.isNaN()) continue
+            val name = tags.optString("name")
+            if (name.isBlank()) continue
+            val population = tags.optString("population").filter { it.isDigit() }.toLongOrNull() ?: 0L
+            val kind = tags.optString("place")
+            found += MapPoi("osm:node:${element.optString("id")}", name, kind.replaceFirstChar { it.uppercase() }, lat, lon, PoiCategory.OTHER) to
+                (population + if (kind == "city") 1_000_000L else 0L)
+        }
+        found.sortedByDescending { it.second }.map { it.first }
+    }
 
     private fun durationText(seconds: Double): String {
         val minutes = (seconds / 60).toInt().coerceAtLeast(1)

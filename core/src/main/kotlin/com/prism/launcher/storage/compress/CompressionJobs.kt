@@ -185,6 +185,9 @@ object CompressionJobs {
         changedSince: Long = 0,
         quiet: Boolean = false,
     ): String? {
+        // Phase 7: a drive pass can run for hours, so it asks before it starts. Saying no here is
+        // better than a pass that starts, heats the device and is cut short at 40%.
+        com.prism.core.LongJobGate.refusal("A drive compression")?.let { return it }
         val offered = TrustedDrives.offered(fresh = true).firstOrNull { it.drive.id == driveId }
             ?: return "That drive is not connected right now."
         val name = offered.drive.name

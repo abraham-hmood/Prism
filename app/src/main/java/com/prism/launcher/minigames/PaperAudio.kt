@@ -133,6 +133,70 @@ object PaperAudio {
     /** Something refused. */
     fun refuse() = playSimple("refuse", 0.4f) { refusePcm() }
 
+    /**
+     * A theme's material being touched: the `vr` block's named synthesis presets.
+     *
+     * These are pages rather than weapons, so the shapes are much shorter and much quieter: a press
+     * is a touch, not an event. What separates them is what separates the materials themselves --
+     * paper is noise that crackles, felt is noise that does not, wood and metal are resonances at
+     * different pitches, and glass is a resonance with almost no body under it.
+     */
+    fun material(preset: String, volume: Float = 0.5f) =
+        play("mat:" + preset, volume.coerceIn(0f, 1f)) { materialPcm(preset) }
+
+    private fun materialPcm(preset: String): ByteArray {
+        val length = when (preset) {
+            "felt-thud" -> RATE / 14
+            "wood-knock", "metal-click" -> RATE / 18
+            "glass-tap" -> RATE / 9
+            else -> RATE / 12
+        }
+        val pcm = ShortArray(length)
+        val rng = Rng(Rng.seedOf("material", preset))
+        var a = 0.0
+        var b = 0.0
+        var lowpass = 0.0
+        for (i in 0 until length) {
+            val t = i.toDouble() / length
+            val noise = rng.nextDouble() * 2 - 1
+            val value = when (preset) {
+                // Paper: broadband noise with a fine crinkle over it, gone quickly.
+                "paper-rustle" -> {
+                    lowpass += (noise - lowpass) * 0.6
+                    lowpass * exp(-11.0 * t) * (0.7 + 0.3 * sin(t * 140.0))
+                }
+                // Felt: the same noise, heavily damped, with no high end at all.
+                "felt-thud" -> {
+                    lowpass += (noise - lowpass) * 0.08
+                    lowpass * exp(-9.0 * t)
+                }
+                // Wood: a hollow knock, two resonances an octave and a fifth apart.
+                "wood-knock" -> {
+                    a += 2 * PI * 190 / RATE
+                    b += 2 * PI * 470 / RATE
+                    (sin(a) * 0.7 + sin(b) * 0.3) * exp(-16.0 * t) + noise * 0.06 * exp(-40.0 * t)
+                }
+                // Metal: a bright discrete click with a fast decay.
+                "metal-click" -> {
+                    a += 2 * PI * 2400 / RATE
+                    b += 2 * PI * 3600 / RATE
+                    (sin(a) * 0.5 + sin(b) * 0.5) * exp(-26.0 * t) + noise * 0.08 * exp(-60.0 * t)
+                }
+                // Glass: one clean high tone, little else, which is what makes it read as glass.
+                "glass-tap" -> {
+                    a += 2 * PI * 1760 / RATE
+                    sin(a) * exp(-13.0 * t)
+                }
+                else -> {
+                    lowpass += (noise - lowpass) * 0.3
+                    lowpass * exp(-22.0 * t)
+                }
+            }
+            pcm[i] = (value * 6_500).toInt().coerceIn(-32_000, 32_000).toShort()
+        }
+        return toBytes(pcm)
+    }
+
     private fun playSimple(key: String, volume: Float, make: () -> ByteArray) =
         play(key, volume, make)
 

@@ -2,6 +2,7 @@ package com.prism.launcher.training
 
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.documentfile.provider.DocumentFile
 import com.prism.launcher.PrismLogger
 import java.io.File
@@ -101,6 +102,56 @@ object DatasetImport {
         }.getOrElse {
             PrismLogger.logError(TAG, "Dataset import failed", it)
             Result(files, bytes, skipped, "Import failed: ${it.message}")
+        }
+    }
+
+    /**
+     * Copies a multi-file selection into [destination], keeping only dataset formats.
+     *
+     * The picker for LittleBit training is a multi-select rather than a tree: a corpus is often a
+     * handful of files from different folders, and asking the user to gather them into one directory
+     * first is work the picker can do. Extensions Prism's dataset importer does not know are skipped
+     * and counted, so "nothing imported" has a reason attached to it.
+     */
+    fun copyFiles(context: Context, uris: List<Uri>, destination: File): Result {
+        destination.mkdirs()
+        var files = 0
+        var bytes = 0L
+        var skipped = 0
+
+        for (uri in uris) {
+            val display = runCatching {
+                context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                    val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (index >= 0 && cursor.moveToFirst()) cursor.getString(index) else null
+                }
+            }.getOrNull() ?: uri.lastPathSegment ?: "dataset"
+            val name = sanitize(display.substringAfterLast('/'))
+            val extension = name.substringAfterLast('.', "").lowercase()
+            if (extension !in com.prism.launcher.quant.LittleBitTraining.DATASET_EXTENSIONS) {
+                skipped++
+                PrismLogger.logWarning(TAG, "Skipping $name: not a dataset format Prism trains on")
+                continue
+            }
+            val target = File(destination, name)
+            val copied = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    target.outputStream().use { output -> input.copyTo(output) }
+                }
+            }.getOrNull()
+            if (copied == null) {
+                skipped++
+                PrismLogger.logWarning(TAG, "Could not copy $name")
+            } else {
+                files++
+                bytes += runCatching { target.length() }.getOrDefault(0L)
+            }
+        }
+
+        return if (files == 0 && skipped > 0) {
+            Result(0, 0, skipped, "Nothing imported: no file had a dataset format Prism trains on.")
+        } else {
+            Result(files, bytes, skipped)
         }
     }
 

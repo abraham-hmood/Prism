@@ -7,6 +7,7 @@ import android.graphics.drawable.GradientDrawable
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
+import android.view.MotionEvent
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -29,11 +30,31 @@ import com.prism.launcher.nora.IosUi
  */
 object AndroidThemeRenderer {
 
+    /**
+     * Whether `material` / `depth` / `press` on a primitive become shading.
+     *
+     * False everywhere a person is holding a phone, because those attributes describe physical
+     * things and a phone screen has no thickness to describe. A VR panel sets it for the duration
+     * of building its page, so the same layout file is flat on a phone and bevelled on a slate in
+     * the headset without either side needing its own copy of the layout.
+     */
+    @Volatile
+    var vrMaterials: Boolean = false
+
+    /**
+     * Pixels per metre in the headset, for turning a primitive's millimetres into its pixels.
+     *
+     * Set for the duration of a panel's build, like [vrMaterials], and read by [applyMaterial].
+     */
+    @Volatile
+    var vrPixelsPerMetre: Float = 0f
+
     fun render(context: Context, xml: String, mode: ThemeModeSpec): View {
         val root = ThemeXml.parse(xml).getOrElse { error ->
             return errorView(context, mode, error.message ?: "The layout could not be read.")
         }
         val view = build(context, root, mode)
+        applyMaterial(context, view, root, mode)
         (view as? ViewGroup)?.let { group ->
             group.clipToPadding = false
             group.layoutParams = ViewGroup.LayoutParams(
@@ -44,8 +65,53 @@ object AndroidThemeRenderer {
         return view
     }
 
-    fun renderNode(context: Context, node: ThemeNode, mode: ThemeModeSpec): View =
-        build(context, node, mode)
+    fun renderNode(context: Context, node: ThemeNode, mode: ThemeModeSpec): View {
+        val view = build(context, node, mode)
+        applyMaterial(context, view, node, mode)
+        return view
+    }
+
+    /**
+     * Turns a primitive's own material attributes into a bevel, on a panel only.
+     *
+     * The depth comes from the node when it gives one and from the finish when it does not, so
+     * `material="felt"` alone is already a 3 mm edge and `depth="1"` alone is already felt's
+     * shadow. Neither is read on a phone: the check happens here rather than in the layout.
+     */
+    private fun applyMaterial(context: Context, view: View, node: ThemeNode, mode: ThemeModeSpec) {
+        if (!vrMaterials) return
+        val named = node.material
+        if (named != null) {
+            val material = VrMaterial(named)
+            val depth = node.depthMm ?: VrFinishes.of(named).thicknessMm
+            // Phase 9: the panel's own pixels-per-metre when the builder has it, so a 1.2 mm edge
+            // is 1.2 mm on the glass rather than 1.2 mm at the phone's density. The density is the
+            // fallback for a layout rendered outside a panel (the editor's preview).
+            val perMetre = vrPixelsPerMetre
+            view.foreground = VrBevelDrawable(
+                material = material,
+                depthPx = if (perMetre > 0.01f) depth / 1000f * perMetre else 0f,
+                depthDp = depth,
+                density = context.resources.displayMetrics.density,
+            )
+        }
+        // The `press` attribute names the sound this primitive makes. It was parsed and never
+        // played before: a card that says press="felt-thud" was a card with a silent edge.
+        val press = node.pressSound
+        if (press != null) {
+            view.setOnTouchListener { touched, event ->
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                    ThemeVrSounds.playPreset(press, 0.32f)
+                    touched.alpha = 0.97f
+                } else if (event.actionMasked == MotionEvent.ACTION_UP ||
+                    event.actionMasked == MotionEvent.ACTION_CANCEL
+                ) {
+                    touched.alpha = 1f
+                }
+                false
+            }
+        }
+    }
 
     private fun errorView(context: Context, mode: ThemeModeSpec, message: String): View {
         return TextView(context).apply {

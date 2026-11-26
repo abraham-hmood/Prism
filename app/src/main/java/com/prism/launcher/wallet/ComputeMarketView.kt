@@ -171,8 +171,10 @@ class ComputeMarketView(context: Context) : LinearLayout(context) {
             }
             setPadding(0, IosUi.dp(context, 6f), 0, IosUi.dp(context, 6f))
         }
+        val scroll = ScrollView(context).apply { addView(content) }
+        com.prism.launcher.PrismDirection.apply(scroll)
         val popup = PopupWindow(
-            ScrollView(context).apply { addView(content) },
+            scroll,
             IosUi.dp(context, 230f), LayoutParams.WRAP_CONTENT, true
         ).apply {
             elevation = IosUi.dp(context, 8f).toFloat()

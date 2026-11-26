@@ -1,20 +1,17 @@
 package com.prism.launcher.editor
 
 import android.content.Context
-import androidx.appcompat.app.AlertDialog
+import android.net.Uri
+import android.provider.DocumentsContract
 import java.io.File
 
 /**
- * Picks a real file or folder.
+ * Picks a real file, or a save-as destination.
  *
- * ## Why not the system document picker
- *
- * The Storage Access Framework hands back a `content://` tree URI, not a path. Everything downstream
- * here needs a real one: the shell has to `cd` into the folder, the completion index walks it with
- * `File.walkTopDown`, and the tree lists it. A SAF URI would mean either copying the project into
- * app storage to work on it, or reimplementing all three against `DocumentFile`, which cannot be
- * handed to a child process at all. Prism already holds all-files access for the agentic file tools,
- * so a plain browser over real paths is both simpler and the only thing that actually works.
+ * Folder opening goes through Android's own tree picker (see [EditorPageView]) and
+ * [resolveTreePath] turns its tree URI into the real path the rest of the editor needs. This
+ * browser remains for choosing a file and for save-as, where a real path is required by the shell,
+ * the completion index and the file tree.
  */
 object FileChooser {
 
@@ -31,6 +28,37 @@ object FileChooser {
         onChosen: (File) -> Unit,
     ) {
         show(context, if (startAt.isDirectory) startAt else startAt.parentFile ?: roots(context).first(), directories, onChosen)
+    }
+
+    /**
+     * Turns a Storage Access Framework tree URI into a real path.
+     *
+     * `primary:` is the device's shared storage and a UUID volume is a physical SD card. A cloud
+     * document provider has no filesystem path at all, and guessing one produces a File that
+     * silently refers to nothing -- returning null lets the caller say so instead.
+     */
+    fun resolveTreePath(uri: Uri): File? {
+        val docId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
+            ?: return null
+        val parts = docId.split(":", limit = 2)
+        if (parts.size < 2) return null
+        val root = when {
+            parts[0].equals("primary", true) -> android.os.Environment.getExternalStorageDirectory()
+            else -> File("/storage", parts[0])
+        }
+        if (!root.isDirectory) return null
+        val relative = parts[1]
+        val file = if (relative.isEmpty()) root else File(root, relative)
+        val canonicalRoot = runCatching { root.canonicalFile }.getOrNull() ?: return null
+        val canonicalFile = runCatching { file.canonicalFile }.getOrNull() ?: return null
+        if (canonicalFile != canonicalRoot &&
+            !canonicalFile.path.startsWith(
+                canonicalRoot.path.trimEnd(File.separatorChar) + File.separator
+            )
+        ) {
+            return null
+        }
+        return canonicalFile.takeIf { it.isDirectory }
     }
 
     private fun show(context: Context, folder: File, directories: Boolean, onChosen: (File) -> Unit) {

@@ -87,6 +87,317 @@ data class ThemeDensity(
     val icons: Float = 1f,
 )
 
+/**
+ * The system surfaces a theme owns beyond its app layouts: volume, shade, quick controls and the
+ * navigation bar.
+ *
+ * These are deliberately small, validated vocabularies rather than free-form XML: the desktop
+ * renderer and the Android kiosk host both have to understand them, and an unknown style has to
+ * fall back instead of leaving the user without a volume control. Colours are derived from the
+ * mode palette unless [accentFromWallpaper] is on, in which case the host samples the user's
+ * wallpaper and keeps the surfaces in step with it.
+ */
+data class ThemeSystemUiSpec(
+    /** capsule | bar | terminal | segment | chunky */
+    val volumeStyle: String = "capsule",
+    /** start | end */
+    val volumeSide: String = "start",
+    /** glass | cards | tiles | terminal | paper | grid | clay */
+    val shadeStyle: String = "glass",
+    /** grouped | tiles | circles | terminal | clay | grid */
+    val quickStyle: String = "grouped",
+    val quickColumns: Int = 4,
+    /** Percentage of the surface colour retained behind the panels. */
+    val surfaceOpacity: Int = 86,
+    /** 0 means "use the theme's own card radius". */
+    val corner: Int = 0,
+    val accentFromWallpaper: Boolean = true,
+    /** top | bottom | none */
+    val shadeEdge: String = "top",
+    /** top | bottom | none */
+    val quickEdge: String = "bottom",
+    /** Draws a narrow grabber at the active edges. */
+    val showHandle: Boolean = false,
+    val haptic: Boolean = true,
+    /** The navigation icon language: one bespoke glyph set per built-in theme. */
+    val navStyle: String = "xos",
+    /** text | accent | accentAlt — what the three navigation glyphs are drawn in. */
+    val navTint: String = "text",
+    /** Percentage of the surface colour retained behind the navigation bar. */
+    val navOpacity: Int = 92,
+    /** Adds a soft theme-coloured bloom behind the active navigation glyph. */
+    val navGlow: Boolean = false,
+)
+
+/**
+ * How Prism Writer draws itself for one appearance of a theme.
+ *
+ * A keyboard is a place, not a floating panel: it needs its own surface language even when the
+ * rest of the theme is card-based. [style] picks that language, while the explicit knobs below
+ * let a theme builder make a Writer that is genuinely theirs instead of choosing one of ten
+ * presets. Colours set to zero are derived from the mode palette, so a theme that only wants to
+ * change the key shape does not have to restate its palette.
+ */
+data class ThemeWriterSpec(
+    /** auto | ios | flat | glass | terminal | paper | neon | clay */
+    val style: String = WRITER_STYLE_AUTO,
+    /** auto | rounded | pill | square */
+    val keyShape: String = WRITER_KEY_AUTO,
+    /** How much of the panel colour survives over the theme background, 20..100. */
+    val panelOpacity: Int = 100,
+    /** How much of the key colour survives over the panel, 20..100. */
+    val keyOpacity: Int = 100,
+    /** Hairline around each key in dp; 0 leaves the style's own choice. */
+    val keyBorder: Int = 0,
+    val keyGlow: Boolean = false,
+    val keyShadow: Boolean = true,
+    /** ARGB tints; 0 means "derive from this appearance's palette". */
+    val panelColor: Long = 0L,
+    val keyColor: Long = 0L,
+    val textColor: Long = 0L,
+    val accentColor: Long = 0L,
+)
+
+const val WRITER_STYLE_AUTO = "auto"
+const val WRITER_STYLE_IOS = "ios"
+const val WRITER_STYLE_FLAT = "flat"
+const val WRITER_STYLE_GLASS = "glass"
+const val WRITER_STYLE_TERMINAL = "terminal"
+const val WRITER_STYLE_PAPER = "paper"
+const val WRITER_STYLE_NEON = "neon"
+const val WRITER_STYLE_CLAY = "clay"
+const val WRITER_KEY_AUTO = "auto"
+const val WRITER_KEY_ROUNDED = "rounded"
+const val WRITER_KEY_PILL = "pill"
+const val WRITER_KEY_SQUARE = "square"
+
+val WRITER_UI_STYLES = setOf(
+    WRITER_STYLE_AUTO, WRITER_STYLE_IOS, WRITER_STYLE_FLAT, WRITER_STYLE_GLASS,
+    WRITER_STYLE_TERMINAL, WRITER_STYLE_PAPER, WRITER_STYLE_NEON, WRITER_STYLE_CLAY,
+)
+val WRITER_KEY_SHAPES = setOf(
+    WRITER_KEY_AUTO, WRITER_KEY_ROUNDED, WRITER_KEY_PILL, WRITER_KEY_SQUARE,
+)
+
+/**
+ * The built-in keyboard face for each theme.
+ *
+ * These are defaults, not a closed set: a user theme with `style = auto` gets the same treatment
+ * derived from its own palette, and the editor can override every field. xOS is deliberately the
+ * one literal Apple-like face -- grey tray, white keys, blue search/return -- because that is the
+ * reference its name promises. The others use their own material: Metro is paper-flat, Terminal is
+ * a console, Paper is ink on stock, and the glass/neon themes glow.
+ */
+object WriterPresets {
+
+    /** The material a theme id implies, before a WriterSpec override. */
+    fun styleFor(themeId: String): String = when (themeId) {
+        "xos" -> WRITER_STYLE_IOS
+        "metro" -> WRITER_STYLE_FLAT
+        "symbie", "aurora", "fusion" -> WRITER_STYLE_GLASS
+        "terminal" -> WRITER_STYLE_TERMINAL
+        "paper" -> WRITER_STYLE_PAPER
+        "neongrid", "spark" -> WRITER_STYLE_NEON
+        "clay" -> WRITER_STYLE_CLAY
+        else -> WRITER_STYLE_AUTO
+    }
+
+    fun forTheme(themeId: String, dark: Boolean): ThemeWriterSpec {
+        val style = styleFor(themeId)
+        return normalize(
+            when (themeId) {
+                "xos" -> ThemeWriterSpec(
+                    style = style, keyShape = WRITER_KEY_ROUNDED,
+                    panelOpacity = 100, keyOpacity = 100, keyBorder = 0,
+                    keyGlow = false, keyShadow = true,
+                )
+                "metro" -> ThemeWriterSpec(
+                    style = style, keyShape = WRITER_KEY_SQUARE,
+                    panelOpacity = 100, keyOpacity = 100, keyBorder = 1,
+                    keyGlow = false, keyShadow = false,
+                )
+                "symbie" -> ThemeWriterSpec(
+                    style = style, keyShape = WRITER_KEY_PILL,
+                    panelOpacity = 90, keyOpacity = 86, keyBorder = 0,
+                    keyGlow = true, keyShadow = true,
+                )
+                "aurora" -> ThemeWriterSpec(
+                    style = style, keyShape = WRITER_KEY_PILL,
+                    panelOpacity = 88, keyOpacity = 82, keyBorder = 0,
+                    keyGlow = true, keyShadow = true,
+                )
+                "terminal" -> ThemeWriterSpec(
+                    style = style, keyShape = WRITER_KEY_SQUARE,
+                    panelOpacity = 100, keyOpacity = 100, keyBorder = 1,
+                    keyGlow = false, keyShadow = false,
+                )
+                "paper" -> ThemeWriterSpec(
+                    style = style, keyShape = WRITER_KEY_ROUNDED,
+                    panelOpacity = 100, keyOpacity = 100, keyBorder = 1,
+                    keyGlow = false, keyShadow = false,
+                )
+                "neongrid" -> ThemeWriterSpec(
+                    style = style, keyShape = WRITER_KEY_ROUNDED,
+                    panelOpacity = 92, keyOpacity = 86, keyBorder = 1,
+                    keyGlow = true, keyShadow = false,
+                )
+                "clay" -> ThemeWriterSpec(
+                    style = style, keyShape = WRITER_KEY_ROUNDED,
+                    panelOpacity = 100, keyOpacity = 100, keyBorder = 0,
+                    keyGlow = false, keyShadow = true,
+                )
+                "fusion" -> ThemeWriterSpec(
+                    style = style, keyShape = WRITER_KEY_ROUNDED,
+                    panelOpacity = 84, keyOpacity = 78, keyBorder = 0,
+                    keyGlow = true, keyShadow = true,
+                )
+                "spark" -> ThemeWriterSpec(
+                    style = style, keyShape = WRITER_KEY_PILL,
+                    panelOpacity = 86, keyOpacity = 80, keyBorder = 1,
+                    keyGlow = true, keyShadow = false,
+                )
+                else -> ThemeWriterSpec(
+                    style = WRITER_STYLE_AUTO,
+                    panelOpacity = if (dark) 94 else 100,
+                    keyOpacity = 100,
+                    keyShadow = true,
+                )
+            }
+        )
+    }
+
+    fun normalize(spec: ThemeWriterSpec): ThemeWriterSpec = spec.copy(
+        style = spec.style.trim().lowercase().takeIf { it in WRITER_UI_STYLES }
+            ?: WRITER_STYLE_AUTO,
+        keyShape = spec.keyShape.trim().lowercase().takeIf { it in WRITER_KEY_SHAPES }
+            ?: WRITER_KEY_AUTO,
+        panelOpacity = spec.panelOpacity.coerceIn(20, 100),
+        keyOpacity = spec.keyOpacity.coerceIn(20, 100),
+        keyBorder = spec.keyBorder.coerceIn(0, 4),
+    )
+}
+
+val VOLUME_UI_STYLES = setOf("ios", "capsule", "bar", "terminal", "segment", "chunky")
+val SHADE_UI_STYLES = setOf("glass", "cards", "tiles", "terminal", "paper", "grid", "clay")
+val QUICK_UI_STYLES = setOf("grouped", "tiles", "circles", "terminal", "clay", "grid")
+val SYSTEM_UI_EDGES = setOf("top", "bottom", "none")
+val SYSTEM_UI_SIDES = setOf("start", "end")
+val NAV_UI_STYLES = setOf(
+    "xos", "metro", "symbie", "aurora", "terminal",
+    "paper", "neongrid", "clay", "fusion", "spark",
+)
+val NAV_UI_TINTS = setOf("text", "accent", "accentAlt")
+
+/** Built-in vocabularies, plus the fallback used by imported themes that predate system surfaces. */
+object SystemUiPresets {
+
+    fun forTheme(themeId: String, palette: ThemePalette, shape: ThemeShape): ThemeSystemUiSpec {
+        val base = when (themeId) {
+            "xos" -> ThemeSystemUiSpec(
+                volumeStyle = "ios", volumeSide = "start",
+                shadeStyle = "glass", quickStyle = "grouped",
+                quickColumns = 4, surfaceOpacity = 76, corner = 0,
+                accentFromWallpaper = true, shadeEdge = "top", quickEdge = "bottom",
+                navStyle = "xos", navTint = "text", navOpacity = 78, navGlow = true,
+            )
+            "metro" -> ThemeSystemUiSpec(
+                volumeStyle = "bar", volumeSide = "end",
+                shadeStyle = "tiles", quickStyle = "tiles",
+                quickColumns = 4, surfaceOpacity = 100, corner = 0,
+                accentFromWallpaper = false, shadeEdge = "bottom", quickEdge = "top",
+                navStyle = "metro", navTint = "accent", navOpacity = 100, navGlow = false,
+            )
+            "symbie" -> ThemeSystemUiSpec(
+                volumeStyle = "capsule", volumeSide = "start",
+                shadeStyle = "cards", quickStyle = "grouped",
+                surfaceOpacity = 82, corner = 22, accentFromWallpaper = true,
+                shadeEdge = "top", quickEdge = "bottom",
+                navStyle = "symbie", navTint = "accent", navOpacity = 84, navGlow = true,
+            )
+            "aurora" -> ThemeSystemUiSpec(
+                volumeStyle = "capsule", volumeSide = "start",
+                shadeStyle = "glass", quickStyle = "circles",
+                surfaceOpacity = 78, corner = 24, accentFromWallpaper = true,
+                shadeEdge = "bottom", quickEdge = "top",
+                navStyle = "aurora", navTint = "accentAlt", navOpacity = 70, navGlow = true,
+            )
+            "terminal" -> ThemeSystemUiSpec(
+                volumeStyle = "terminal", volumeSide = "start",
+                shadeStyle = "terminal", quickStyle = "terminal",
+                quickColumns = 4, surfaceOpacity = 92, corner = 2,
+                accentFromWallpaper = false, shadeEdge = "top", quickEdge = "bottom",
+                navStyle = "terminal", navTint = "accent", navOpacity = 94, navGlow = false,
+            )
+            "paper" -> ThemeSystemUiSpec(
+                volumeStyle = "bar", volumeSide = "end",
+                shadeStyle = "paper", quickStyle = "grouped",
+                quickColumns = 4, surfaceOpacity = 96, corner = 6,
+                accentFromWallpaper = false, shadeEdge = "bottom", quickEdge = "top",
+                navStyle = "paper", navTint = "text", navOpacity = 98, navGlow = false,
+            )
+            "neongrid" -> ThemeSystemUiSpec(
+                volumeStyle = "segment", volumeSide = "start",
+                shadeStyle = "grid", quickStyle = "grid",
+                surfaceOpacity = 90, corner = 4, accentFromWallpaper = true,
+                shadeEdge = "top", quickEdge = "bottom",
+                navStyle = "neongrid", navTint = "accent", navOpacity = 88, navGlow = true,
+            )
+            "clay" -> ThemeSystemUiSpec(
+                volumeStyle = "chunky", volumeSide = "start",
+                shadeStyle = "clay", quickStyle = "grouped",
+                quickColumns = 3, surfaceOpacity = 90, corner = 26,
+                accentFromWallpaper = true, shadeEdge = "bottom", quickEdge = "top",
+                navStyle = "clay", navTint = "text", navOpacity = 92, navGlow = false,
+            )
+            "fusion" -> ThemeSystemUiSpec(
+                volumeStyle = "capsule", volumeSide = "start",
+                shadeStyle = "cards", quickStyle = "tiles",
+                surfaceOpacity = 72, corner = 22, accentFromWallpaper = true,
+                shadeEdge = "top", quickEdge = "bottom", showHandle = true,
+                navStyle = "fusion", navTint = "text", navOpacity = 72, navGlow = true,
+            )
+            "spark" -> ThemeSystemUiSpec(
+                volumeStyle = "segment", volumeSide = "end",
+                shadeStyle = "glass", quickStyle = "tiles",
+                surfaceOpacity = 80, corner = 10, accentFromWallpaper = true,
+                shadeEdge = "bottom", quickEdge = "top",
+                navStyle = "spark", navTint = "accentAlt", navOpacity = 82, navGlow = true,
+            )
+            else -> adaptive(palette, shape)
+        }
+        return normalize(base)
+    }
+
+    fun adaptive(palette: ThemePalette, shape: ThemeShape): ThemeSystemUiSpec = normalize(
+        ThemeSystemUiSpec(corner = if (shape.card >= 18) 18 else 0)
+    )
+
+    fun normalize(spec: ThemeSystemUiSpec): ThemeSystemUiSpec {
+        val normalized = spec.copy(
+            volumeStyle = spec.volumeStyle.takeIf { it in VOLUME_UI_STYLES } ?: "capsule",
+            volumeSide = spec.volumeSide.takeIf { it in SYSTEM_UI_SIDES } ?: "start",
+            shadeStyle = spec.shadeStyle.takeIf { it in SHADE_UI_STYLES } ?: "glass",
+            quickStyle = spec.quickStyle.takeIf { it in QUICK_UI_STYLES } ?: "grouped",
+            quickColumns = spec.quickColumns.coerceIn(3, 5),
+            surfaceOpacity = spec.surfaceOpacity.coerceIn(30, 100),
+            corner = spec.corner.coerceIn(0, 40),
+            shadeEdge = spec.shadeEdge.takeIf { it in SYSTEM_UI_EDGES } ?: "top",
+            quickEdge = spec.quickEdge.takeIf { it in SYSTEM_UI_EDGES } ?: "bottom",
+            navStyle = spec.navStyle.takeIf { it in NAV_UI_STYLES } ?: "xos",
+            navTint = spec.navTint.takeIf { it in NAV_UI_TINTS } ?: "text",
+            navOpacity = spec.navOpacity.coerceIn(30, 100),
+        )
+        // One edge can only host one surface: refreshEdges() draws the shade first and would
+        // otherwise silently make quick controls unreachable. Moving the quick surface to the
+        // opposite edge keeps both gestures available without changing the shade's choice.
+        return if (normalized.shadeEdge == normalized.quickEdge && normalized.shadeEdge != "none") {
+            normalized.copy(quickEdge = if (normalized.shadeEdge == "top") "bottom" else "top")
+        } else {
+            normalized
+        }
+    }
+}
+
 data class ThemeModeSpec(
     val palette: ThemePalette,
     val typography: ThemeTypography = ThemeTypography(),
@@ -94,6 +405,10 @@ data class ThemeModeSpec(
     val density: ThemeDensity = ThemeDensity(),
     /** Layout name -> XML. Names are stable so a theme can omit a layout and inherit the default. */
     val layouts: Map<String, String> = emptyMap(),
+    /** Volume, shade and quick-control appearance for this appearance. */
+    val systemUi: ThemeSystemUiSpec = SystemUiPresets.adaptive(palette, shape),
+    /** Prism Writer's face for this appearance. */
+    val writer: ThemeWriterSpec = ThemeWriterSpec(),
 ) {
     fun color(value: String, fallback: Long = palette.text): Long {
         if (value.startsWith("#")) return parseHex(value) ?: fallback
@@ -166,6 +481,22 @@ data class PrismThemeSpec(
      * not a bitmap.
      */
     val backdrop: String = BACKDROP_NONE,
+    /**
+     * Whether the lock screen puts the wallpaper's subject in front of the clock.
+     *
+     * This is a theme-level choice rather than a mode-level one: the wallpaper is the same in
+     * light and dark, so toggling it for one appearance but not the other would produce a lock
+     * screen that changes depth when the system switches modes.
+     */
+    val lockScreenDepth: Boolean = false,
+    /**
+     * What this theme's panels are made of, for the headset.
+     *
+     * Null is the honest answer for a theme that never described itself, and it is what every
+     * theme written before this block existed says. The VR renderer then draws Prism's neutral
+     * flat slates, which is the choice those themes made by omission. See [ThemeVrSpec].
+     */
+    val vr: ThemeVrSpec? = null,
 )
 
 /** A soft halo: the glass and neon themes. */
@@ -187,6 +518,7 @@ object BuiltInThemes {
 
     fun all(): List<PrismThemeSpec> = listOf(
         xos(), metro(), symbie(), aurora(), terminal(), paper(), neongrid(), clay(), fusion(), spark(),
+        workshop(),
     )
 
     /**
@@ -256,6 +588,7 @@ object BuiltInThemes {
         dark: ThemeModeSpec,
         edgeEffect: String = EDGE_GLOW,
         backdrop: String = BACKDROP_NONE,
+        vr: ThemeVrSpec? = null,
     ): PrismThemeSpec {
         val lightLayouts = ThemeLayouts.forTheme(light, flavor, light = true)
         val darkLayouts = ThemeLayouts.forTheme(dark, flavor, light = false)
@@ -265,8 +598,16 @@ object BuiltInThemes {
             description = description,
             author = "Prism",
             builtIn = true,
-            light = light.copy(layouts = lightLayouts),
-            dark = dark.copy(layouts = darkLayouts),
+            light = light.copy(
+                layouts = lightLayouts,
+                systemUi = SystemUiPresets.forTheme(id, light.palette, light.shape),
+                writer = WriterPresets.forTheme(id, dark = false),
+            ),
+            dark = dark.copy(
+                layouts = darkLayouts,
+                systemUi = SystemUiPresets.forTheme(id, dark.palette, dark.shape),
+                writer = WriterPresets.forTheme(id, dark = true),
+            ),
             // A theme whose preview is a flat canvas gets a flat canvas in the launcher too.
             // The glass themes keep the wallpaper: their translucency is the point.
             // GLASS THEMES KEEP THE WALLPAPER TOO. Fusion's nebula and Spark's current used to
@@ -277,6 +618,10 @@ object BuiltInThemes {
             showWallpaper = id !in setOf("metro", "terminal", "paper", "neongrid"),
             edgeEffect = edgeEffect,
             backdrop = backdrop,
+            // xOS ships the iOS-style depth treatment. Every other theme keeps a flat lock
+            // wallpaper until the user asks for the effect in the theme builder.
+            lockScreenDepth = id == "xos",
+            vr = vr,
         )
     }
 
@@ -611,6 +956,91 @@ object BuiltInThemes {
         ),
         edgeEffect = EDGE_ELECTRIC,
     )
+
+    /**
+     * Phase 10: Workshop, the default VR theme.
+     *
+     * A calm maker's bench rather than a computer interface: matte card stock for pages, a felt
+     * workbench, brushed aluminium for every control, a window's daylight on the wall, and paper
+     * sounds under a metal click. Its `vr` block is the whole description, so the room, the panel
+     * material, the sound and the control style all come from this one file and a user can copy it.
+     *
+     * ## Why the accent is a parameter
+     *
+     * The phase asks for a palette taken from the user's chosen accent, so the stage builds this
+     * theme with the accent of whichever theme the user actually selected: a cyan Prism gets cyan
+     * keys on a walnut desk, an amber one gets brass. Nothing else changes, because the material
+     * language is the theme's, not the palette's. [accent] and [accentAlt] are ARGB longs; the
+     * defaults are Workshop's own brass.
+     */
+    fun workshop(accent: Long = 0xFFB4763AL, accentAlt: Long = 0xFF7F8C6BL): PrismThemeSpec {
+        val spec = theme(
+            "workshop", "Workshop",
+            "A maker's bench: card stock pages, a felt desk and brushed aluminium keys, lit by a " +
+                "window. The VR stage's default theme.",
+            Flavor.PAPER,
+            ThemeModeSpec(
+                palette = palette(
+                    0xFFEDE8DEL, surface = 0xFFF6F2E9L, raised = 0x1F6B5F4AL,
+                    card = 0xFFFFFCF5L, text = 0xFF2B2721L, muted = 0xFF6E6558L,
+                    faint = 0xFF9C9285L, divider = 0xFFD9D1C3L, accent = accent,
+                    accentAlt = accentAlt, onAccent = 0xFFFFFFFFL,
+                    destructive = 0xFFB4453BL, overlay = 0x66000000L,
+                ),
+                typography = ThemeTypography(family = "sans", titleWeight = 600, uppercaseHeaders = false),
+                shape = ThemeShape(card = 10, button = 8, field = 7, border = 1, elevation = 1),
+                density = ThemeDensity(scale = 1f, gap = 10, page = 20, row = 9),
+            ),
+            ThemeModeSpec(
+                palette = palette(
+                    0xFF191713L, surface = 0xFF221F1AL, raised = 0x26FFFFFFL,
+                    card = 0xFF2A2621L, text = 0xFFF2ECDFL, muted = 0xFFAFA391L,
+                    faint = 0xFF7C7265L, divider = 0xFF3B352CL, accent = accent,
+                    accentAlt = accentAlt, onAccent = 0xFF171410L,
+                    destructive = 0xFFFF6B5EL, overlay = 0x99000000L,
+                ),
+                typography = ThemeTypography(family = "sans", titleWeight = 600, uppercaseHeaders = false),
+                shape = ThemeShape(card = 10, button = 8, field = 7, border = 1, elevation = 1),
+                density = ThemeDensity(scale = 1f, gap = 10, page = 20, row = 9),
+            ),
+            edgeEffect = EDGE_NONE,
+        )
+        return spec.copy(
+            // A bench is its own ground, not a photograph with a theme over it.
+            showWallpaper = false,
+            vr = ThemeVrSpec(
+                materials = mapOf(
+                    VR_ROLE_SURFACE to VrMaterial(VR_FINISH_CARD_STOCK, roughness = 0.86f, tint = 0xFFE9DFCCL),
+                    VR_ROLE_CARD to VrMaterial(VR_FINISH_CARD_STOCK, roughness = 0.82f, tint = 0xFFF3ECDDL),
+                    VR_ROLE_BUTTON to VrMaterial(VR_FINISH_BRUSHED_METAL, roughness = 0.34f, tint = 0xFFC9CFD4L),
+                    VR_ROLE_FIELD to VrMaterial(VR_FINISH_PAPER, roughness = 0.90f, tint = 0xFFFBF6EAL),
+                    VR_ROLE_CHROME to VrMaterial(VR_FINISH_BRUSHED_METAL, roughness = 0.30f, tint = 0xFFBFC6CCL),
+                    VR_ROLE_DESK to VrMaterial(VR_FINISH_FELT, roughness = 0.97f, tint = 0xFF4F6B58L),
+                ),
+                thickness = mapOf(
+                    VR_ROLE_SURFACE to 1.8f,
+                    VR_ROLE_CARD to 1.2f,
+                    // A key stands 2 mm proud of the panel it is set into: that is its travel.
+                    VR_ROLE_BUTTON to 2.0f,
+                    VR_ROLE_FIELD to 0.6f,
+                    VR_ROLE_CHROME to 2.4f,
+                    VR_ROLE_DESK to 3.0f,
+                ),
+                bevelMm = 0.9f,
+                contactShadow = 0.6f,
+                sounds = mapOf(
+                    VR_SOUND_PRESS to VR_SOUND_METAL,
+                    VR_SOUND_RELEASE to VR_SOUND_SOFT,
+                    VR_SOUND_DROP to VR_SOUND_FELT,
+                    VR_SOUND_OPEN to VR_SOUND_SOFT,
+                    VR_SOUND_CLOSE to VR_SOUND_SOFT,
+                ),
+                environment = VR_ENV_WORKSHOP,
+                lighting = VR_LIGHT_MORNING,
+                controls = VR_CONTROLS_WORKSHOP,
+            ).normalized(),
+        )
+    }
 }
 
 internal enum class Flavor { CARDS, TILES, GLASS, TERMINAL, PAPER, GRID }
@@ -1169,6 +1599,45 @@ object PrismThemes {
     fun active(): PrismThemeSpec =
         find(PrismSettings.getThemeId()) ?: builtIns.first()
 
+    /** Phase 10's "follow my theme" answer: the stage uses whichever theme the app is using. */
+    const val VR_THEME_FOLLOW = "follow"
+
+    /** The id Workshop is known by, so the stage can tint it without a second table. */
+    const val WORKSHOP_ID = "workshop"
+
+    /**
+     * The theme the VR stage draws with.
+     *
+     * Phase 10: a headset starts on Workshop, and picking a theme in Prism applies to the stage as
+     * well -- so switching to Fusion is Fusion in VR without restarting anything. Choosing Workshop
+     * explicitly in Settings keeps it there while the phone uses something else.
+     *
+     * Workshop is rebuilt here rather than taken from the built-in list because its palette must
+     * take the user's chosen accent: the stage's brass becomes their cyan or amber. Every other
+     * theme is returned exactly as the app has it.
+     */
+    fun stageTheme(): PrismThemeSpec {
+        val chosen = PrismSettings.getVrThemeId()
+        if (chosen.isBlank() || chosen == VR_THEME_FOLLOW) return active()
+        val found = find(chosen) ?: return active()
+        if (found.id != WORKSHOP_ID) return found
+        val mode = active().dark
+        return BuiltInThemes.workshop(mode.palette.accent, mode.palette.accentAlt)
+    }
+
+    /**
+     * Selects the stage's theme without touching the app's own.
+     *
+     * Bumps the revision so a stage that is already open notices on its next tick; nothing else
+     * needs rebuilding, because the stage resolves its own theme from this id every time.
+     */
+    fun setStageTheme(id: String): Boolean {
+        if (id != VR_THEME_FOLLOW && find(id) == null) return false
+        PrismSettings.setVrThemeId(id)
+        PrismSettings.bumpThemeRevision()
+        return true
+    }
+
     fun mode(light: Boolean): ThemeModeSpec {
         val theme = active()
         return if (light) theme.light else theme.dark
@@ -1179,6 +1648,9 @@ object PrismThemes {
     fun select(id: String): Boolean {
         val theme = find(id) ?: return false
         PrismSettings.setThemeId(theme.id)
+        // Phase 10: the stage follows the theme the user just picked, so switching to Fusion in
+        // Themes is Fusion in the headset too. Settings' VR theme row can point it back at Workshop.
+        PrismSettings.setVrThemeId(theme.id)
         PrismSettings.bumpThemeRevision()
         changed()
         return true
@@ -1213,6 +1685,7 @@ object PrismThemes {
         if (builtIns.any { it.id == id }) return false
         if (user.remove(id) == null) return false
         runCatching { root?.let { File(it, id + ".json").delete() } }
+        if (PrismSettings.getVrThemeId() == id) PrismSettings.setVrThemeId(WORKSHOP_ID)
         if (PrismSettings.getThemeId() == id) {
             PrismSettings.setThemeId(DEFAULT_ID)
             PrismSettings.bumpThemeRevision()
@@ -1302,7 +1775,7 @@ object PrismThemes {
         }
 
     private fun specToJson(theme: PrismThemeSpec): JSONObject = JSONObject()
-        .put("format", 1)
+        .put("format", 2)
         .put("id", theme.id)
         .put("name", theme.name)
         .put("description", theme.description)
@@ -1311,6 +1784,10 @@ object PrismThemes {
         .put("showWallpaper", theme.showWallpaper)
         .put("edgeEffect", theme.edgeEffect)
         .put("backdrop", theme.backdrop)
+        .put("lockScreenDepth", theme.lockScreenDepth)
+        // Absent rather than an empty block, so a flat theme's file stays byte-identical to what a
+        // pre-Phase-9 build wrote and nothing re-saves it as "described, but blank".
+        .apply { theme.vr?.let { put("vr", it.toJson()) } }
         .put("updatedAt", theme.updatedAt)
         .put("light", modeToJson(theme.light))
         .put("dark", modeToJson(theme.dark))
@@ -1354,7 +1831,77 @@ object PrismThemes {
                 .put("row", mode.density.row)
                 .put("icons", mode.density.icons))
             .put("layouts", layouts)
+            .put("systemUi", systemUiToJson(mode.systemUi))
+            .put("writer", writerToJson(mode.writer))
     }
+
+    private fun writerToJson(writer: ThemeWriterSpec): JSONObject = JSONObject()
+        .put("style", writer.style)
+        .put("keyShape", writer.keyShape)
+        .put("panelOpacity", writer.panelOpacity)
+        .put("keyOpacity", writer.keyOpacity)
+        .put("keyBorder", writer.keyBorder)
+        .put("keyGlow", writer.keyGlow)
+        .put("keyShadow", writer.keyShadow)
+        .put("panelColor", writer.panelColor)
+        .put("keyColor", writer.keyColor)
+        .put("textColor", writer.textColor)
+        .put("accentColor", writer.accentColor)
+
+    private fun writerFromJson(json: JSONObject): ThemeWriterSpec = WriterPresets.normalize(
+        ThemeWriterSpec(
+            style = json.optString("style", WRITER_STYLE_AUTO),
+            keyShape = json.optString("keyShape", WRITER_KEY_AUTO),
+            panelOpacity = json.optInt("panelOpacity", 100),
+            keyOpacity = json.optInt("keyOpacity", 100),
+            keyBorder = json.optInt("keyBorder", 0),
+            keyGlow = json.optBoolean("keyGlow", false),
+            keyShadow = json.optBoolean("keyShadow", true),
+            panelColor = json.optLong("panelColor", 0L),
+            keyColor = json.optLong("keyColor", 0L),
+            textColor = json.optLong("textColor", 0L),
+            accentColor = json.optLong("accentColor", 0L),
+        )
+    )
+
+    private fun systemUiToJson(ui: ThemeSystemUiSpec): JSONObject = JSONObject()
+        .put("volumeStyle", ui.volumeStyle)
+        .put("volumeSide", ui.volumeSide)
+        .put("shadeStyle", ui.shadeStyle)
+        .put("quickStyle", ui.quickStyle)
+        .put("quickColumns", ui.quickColumns)
+        .put("surfaceOpacity", ui.surfaceOpacity)
+        .put("corner", ui.corner)
+        .put("accentFromWallpaper", ui.accentFromWallpaper)
+        .put("shadeEdge", ui.shadeEdge)
+        .put("quickEdge", ui.quickEdge)
+        .put("showHandle", ui.showHandle)
+        .put("haptic", ui.haptic)
+        .put("navStyle", ui.navStyle)
+        .put("navTint", ui.navTint)
+        .put("navOpacity", ui.navOpacity)
+        .put("navGlow", ui.navGlow)
+
+    private fun systemUiFromJson(json: JSONObject): ThemeSystemUiSpec = SystemUiPresets.normalize(
+        ThemeSystemUiSpec(
+            volumeStyle = json.optString("volumeStyle", "capsule"),
+            volumeSide = json.optString("volumeSide", "start"),
+            shadeStyle = json.optString("shadeStyle", "glass"),
+            quickStyle = json.optString("quickStyle", "grouped"),
+            quickColumns = json.optInt("quickColumns", 4),
+            surfaceOpacity = json.optInt("surfaceOpacity", 86),
+            corner = json.optInt("corner", 0),
+            accentFromWallpaper = json.optBoolean("accentFromWallpaper", true),
+            shadeEdge = json.optString("shadeEdge", "top"),
+            quickEdge = json.optString("quickEdge", "bottom"),
+            showHandle = json.optBoolean("showHandle", false),
+            haptic = json.optBoolean("haptic", true),
+            navStyle = json.optString("navStyle", "xos"),
+            navTint = json.optString("navTint", "text"),
+            navOpacity = json.optInt("navOpacity", 92),
+            navGlow = json.optBoolean("navGlow", false),
+        )
+    )
 
     private fun specFromJson(json: JSONObject, fallbackId: String): PrismThemeSpec {
         val fallback = builtIns.first()
@@ -1371,12 +1918,14 @@ object PrismThemes {
             light = light,
             dark = dark,
             showWallpaper = json.optBoolean("showWallpaper", true),
+            lockScreenDepth = json.optBoolean("lockScreenDepth", false),
             // An unknown value from a newer build falls back rather than breaks: a theme that
             // asks for an effect this renderer has never heard of should still open.
             edgeEffect = json.optString("edgeEffect", EDGE_GLOW)
                 .trim().lowercase().takeIf { it in EDGE_EFFECTS } ?: EDGE_GLOW,
             backdrop = json.optString("backdrop", BACKDROP_NONE)
                 .trim().lowercase().takeIf { it in BACKDROPS } ?: BACKDROP_NONE,
+            vr = ThemeVrSpec.fromJson(json.optJSONObject("vr")),
             updatedAt = json.optLong("updatedAt", 0L),
         )
     }
@@ -1440,7 +1989,11 @@ object PrismThemes {
         val merged = LinkedHashMap<String, String>()
         merged.putAll(ThemeLayouts.forTheme(ThemeModeSpec(palette, typography, shape, density), Flavor.CARDS, !dark))
         merged.putAll(layouts)
-        return ThemeModeSpec(palette, typography, shape, density, merged)
+        val systemUi = json.optJSONObject("systemUi")?.let { systemUiFromJson(it) }
+            ?: SystemUiPresets.adaptive(palette, shape)
+        val writer = json.optJSONObject("writer")?.let { writerFromJson(it) }
+            ?: ThemeWriterSpec()
+        return ThemeModeSpec(palette, typography, shape, density, merged, systemUi, writer)
     }
 }
 

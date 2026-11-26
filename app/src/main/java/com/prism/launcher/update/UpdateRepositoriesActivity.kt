@@ -166,7 +166,7 @@ class UpdateRepositoriesActivity : PrismBaseActivity() {
     }
 
     private fun showAddMenu(anchor: android.view.View) {
-        val popup = PopupMenu(this, anchor)
+        val popup = PopupMenu(com.prism.launcher.PrismDirection.wrap(this), anchor)
         popup.menu.add(0, 1, 0, "Add a repository")
         popup.menu.add(0, 2, 1, "Find public forks of upstream")
         popup.setOnMenuItemClickListener { item ->

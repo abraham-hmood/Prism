@@ -1,9 +1,14 @@
 package com.prism.core
 
 import com.prism.core.json.JSONObject
+import com.prism.launcher.AppDatabase
+import com.prism.launcher.JvmDatabase
 import com.prism.launcher.PrismSettings
 import com.prism.launcher.agentic.AgenticBuiltinTools
+import com.prism.launcher.agentic.toDefinition
 import com.prism.launcher.theme.PrismThemes
+import com.prism.launcher.theme.ThemeKotlin
+import com.prism.launcher.theme.ThemeNode
 import com.prism.launcher.theme.ThemeXml
 import kotlinx.coroutines.runBlocking
 import kotlin.test.AfterTest
@@ -28,6 +33,7 @@ class AgenticThemeToolsTest {
     private val root = java.nio.file.Files.createTempDirectory("prism-theme-tools").toFile()
     private var previousHost: PlatformHost? = null
     private var previousTheme: String = "xos"
+    private lateinit var db: AppDatabase
 
     @BeforeTest
     fun setUp() {
@@ -35,12 +41,17 @@ class AgenticThemeToolsTest {
         PrismPlatform.host = JvmHost(rootOverride = root)
         PrismThemes.install(java.io.File(root, "themes"))
         previousTheme = PrismSettings.getThemeId()
+        db = JvmDatabase.open(java.io.File(root, "agentic-tools.db"))
+        AppDatabase.resetForTesting()
+        AppDatabase.opener = { db }
     }
 
     @AfterTest
     fun tearDown() {
         PrismSettings.setThemeId(previousTheme)
         PrismThemes.install(java.io.File(root, "themes-after"))
+        AppDatabase.resetForTesting()
+        AppDatabase.opener = null
         previousHost?.let { PrismPlatform.host = it }
         root.deleteRecursively()
     }
@@ -219,6 +230,105 @@ class AgenticThemeToolsTest {
 
         val missing = run(AgenticBuiltinTools.ID_GET_THEME, """{"theme":"no such theme"}""")
         assertTrue(missing.startsWith("Error"), missing)
+    }
+
+    @Test
+    fun `layout tools list names and save both XML and Kotlin layouts`() {
+        run(
+            AgenticBuiltinTools.ID_CREATE_THEME,
+            """{"name":"Layout tools","select":false}""",
+        )
+
+        val listed = run(
+            AgenticBuiltinTools.ID_LIST_LAYOUTS,
+            """{"theme":"Layout tools"}""",
+        )
+        assertTrue(listed.contains("launcher.desktop"), listed)
+        assertTrue(listed.contains("themed") || listed.contains("default recipe"), listed)
+        assertTrue(listed.contains("agentic.page"), listed)
+
+        val xml = """
+            <layout name="ignored">
+              <column gap="8">
+                <text text="XML made" color="@text" />
+              </column>
+            </layout>
+        """.trimIndent()
+        val savedXml = run(
+            AgenticBuiltinTools.ID_CHANGE_LAYOUT_XML,
+            JSONObject().apply {
+                put("theme", "Layout tools")
+                put("layout", "launcher.desktop")
+                put("xml", xml)
+                put("mode", "both")
+            }.toString(),
+        )
+        assertTrue(savedXml.contains("launcher.desktop"), savedXml)
+
+        val code = ThemeKotlin.expression(
+            ThemeNode(
+                "layout",
+                linkedMapOf("name" to "launcher.desktop"),
+                mutableListOf(
+                    ThemeNode(
+                        "column",
+                        linkedMapOf("gap" to "8"),
+                        mutableListOf(
+                            ThemeNode("text", linkedMapOf("text" to "Kotlin made", "color" to "@text")),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val savedKotlin = run(
+            AgenticBuiltinTools.ID_CHANGE_LAYOUT_KOTLIN,
+            JSONObject().apply {
+                put("theme", "Layout tools")
+                put("layout", "launcher.desktop")
+                put("code", code)
+                put("mode", "both")
+            }.toString(),
+        )
+        assertTrue(savedKotlin.contains("launcher.desktop"), savedKotlin)
+        assertTrue(savedKotlin.contains("Kotlin ThemeNode code"), savedKotlin)
+
+        val theme = assertNotNull(PrismThemes.all().firstOrNull { it.name == "Layout tools" })
+        val saved = assertNotNull(theme.light.layouts["launcher.desktop"])
+        assertTrue(saved.contains("Kotlin made"), saved)
+        assertEquals("launcher.desktop", ThemeXml.parse(saved).getOrThrow().attr("name"))
+    }
+
+    @Test
+    fun `make_agentic_tool stores an enabled tool the engine can offer`() = runBlocking {
+        val args = JSONObject().apply {
+            put("name", "get_weather_tool")
+            put("description", "Get the current weather for a city.")
+            put("url", "https://example.com/weather?city={city}")
+            put(
+                "parameters",
+                JSONObject("""{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}"""),
+            )
+        }
+        val created = AgenticBuiltinTools.execute(
+            AgenticBuiltinTools.ID_MAKE_AGENTIC_TOOL,
+            args.toString(),
+        )
+        assertTrue(created.startsWith("Created agentic tool"), created)
+
+        val tool = assertNotNull(
+            AppDatabase.get().agenticDao().getAllTools().firstOrNull { it.name == "get_weather_tool" },
+        )
+        assertTrue(tool.enabled)
+        assertEquals("GET", tool.httpMethod)
+        assertEquals("https://example.com/weather?city={city}", tool.httpUrl)
+        assertEquals("get_weather_tool", tool.toDefinition().name)
+
+        val duplicate = AgenticBuiltinTools.execute(
+            AgenticBuiltinTools.ID_MAKE_AGENTIC_TOOL,
+            args.toString(),
+        )
+        assertTrue(duplicate.startsWith("Error"), duplicate)
+        assertEquals(1, AppDatabase.get().agenticDao().getAllTools().size)
     }
 
     @Test

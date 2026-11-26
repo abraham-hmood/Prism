@@ -58,6 +58,26 @@
     </style>
 
     <!--
+      The floating Sam and app-drawer windows. A floating Activity is used instead of freeform:
+      freeform is unavailable on many phones and brings its own caption bar. This theme is
+      deliberately transparent and non-dimming so the app underneath stays visible.
+    -->
+    <style name="Theme.Prism.Popup" parent="Theme.PrismSettings">
+        <item name="android:windowIsFloating">true</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:colorBackgroundCacheHint">@null</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:backgroundDimAmount">0</item>
+        <item name="android:windowCloseOnTouchOutside">true</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowSoftInputMode">adjustResize</item>
+    </style>
+
+    <!--
       iOS-style alerts, applied centrally.
 
       WHY A THEME RATHER THAN SEVENTY EDITS. Prism has roughly seventy AlertDialog.Builder call

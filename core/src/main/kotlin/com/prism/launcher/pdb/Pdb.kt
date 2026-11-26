@@ -770,6 +770,28 @@ object Pdb {
         return if (file.isAbsolute) file else File(workDir(), expanded)
     }
 
+    /**
+     * The exit code and output of one command on THIS device.
+     *
+     * PDB is a shell on a trusted machine; the machine it is most often useful on is the one you are
+     * holding. A headset has no adb and no wireless debugging, so the commands a bridge would run
+     * there — `ime enable`, `ime set`, `settings get` — otherwise have no route to a shell at all.
+     * This is that route, and it runs exactly what [executeText] runs for a remote target: the
+     * platform's own shell, as this app, with the result reported rather than thrown.
+     */
+    data class ShellResult(val code: Int, val out: String, val err: String) {
+        val ok: Boolean get() = code == 0
+    }
+
+    fun runLocal(command: String): ShellResult {
+        val out = StringBuilder()
+        val err = StringBuilder()
+        val code = executeText(command) { stream, text ->
+            if (stream == "out") out.append(text) else err.append(text)
+        }
+        return ShellResult(code, out.toString(), err.toString())
+    }
+
     private fun executeText(command: String, emit: (stream: String, text: String) -> Unit): Int {
         PdbRemote.reply(command)?.let { reply ->
             if (reply.out.isNotEmpty()) emit("out", reply.out)

@@ -203,7 +203,11 @@ class MeshvoicePageView(context: Context) : FrameLayout(context) {
         view.onClose = { closeGreeting() }
         greeting = view
         addView(view, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        view.translationX = width.takeIf { it > 0 }?.toFloat() ?: resources.displayMetrics.widthPixels.toFloat()
+        val widthPx = width.takeIf { it > 0 }?.toFloat() ?: resources.displayMetrics.widthPixels.toFloat()
+        // The greeting joins the page, so it comes in from the page's start: the right normally,
+        // the left in RTL. A hard-coded left-to-right slide looks like a glitch when mirrored.
+        val fromStart = if (layoutDirection == android.view.View.LAYOUT_DIRECTION_RTL) -widthPx else widthPx
+        view.translationX = fromStart
         view.animate().translationX(0f).setDuration(240).start()
     }
 
@@ -212,7 +216,9 @@ class MeshvoicePageView(context: Context) : FrameLayout(context) {
         val view = greeting ?: return false
         greeting = null
         view.release()
-        view.animate().translationX(width.toFloat()).setDuration(200)
+        val widthPx = width.toFloat()
+        val toStart = if (layoutDirection == android.view.View.LAYOUT_DIRECTION_RTL) -widthPx else widthPx
+        view.animate().translationX(toStart).setDuration(200)
             .withEndAction { removeView(view) }
             .start()
         renderGreetingRow()

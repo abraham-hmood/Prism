@@ -34,6 +34,7 @@ import com.prism.core.PrismPlatform
 import com.prism.desktop.videocraft.AviPlayback
 import com.prism.desktop.videocraft.DesktopVideoCraftRuns
 import com.prism.launcher.PrismSettings
+import com.prism.launcher.videocraft.VideoCraftComfy
 import com.prism.launcher.videocraft.VideoCraftModels
 import com.prism.launcher.videocraft.VideoCraftProject
 import com.prism.launcher.videocraft.VideoCraftStore
@@ -449,6 +450,19 @@ private fun VideoCraftCreator(
         status = null
     }
 
+    fun exportComfy() {
+        if (running) return
+        val exportProject = VideoCraftProject.fromJson(initial.toJson())
+        draft.applyTo(exportProject, remember = false)
+        if (clip) exportProject.noDialogue = true
+        val export = VideoCraftComfy.build(exportProject, mode, draft.characterInjection)
+        val chosen = chooseComfyFile(export.fileName) ?: return
+        status = runCatching {
+            chosen.writeText(export.json)
+            "Saved ${chosen.name}"
+        }.getOrElse { "Could not save the script: ${it.message}" }
+    }
+
     Column(Modifier.fillMaxSize().padding(horizontal = 28.dp)) {
         Row(
             Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 12.dp),
@@ -470,17 +484,23 @@ private fun VideoCraftCreator(
                     fontSize = 12.sp, color = if (running) colors.accent else colors.faint,
                 )
             }
-            Button(onClick = { start() }, enabled = !running && blocker == null) {
-                Icon(WandIcon, null, modifier = Modifier.size(17.dp))
-                Spacer(Modifier.width(7.dp))
-                Text(if (running) "Rendering…" else "Create")
+            Column(horizontalAlignment = Alignment.End) {
+                OutlinedButton(onClick = { exportComfy() }, enabled = !running) {
+                    Text("Export ComfyUI")
+                }
+                Spacer(Modifier.height(6.dp))
+                Button(onClick = { start() }, enabled = !running && blocker == null) {
+                    Icon(WandIcon, null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(7.dp))
+                    Text(if (running) "Rendering…" else "Create")
+                }
             }
         }
         if (status != null || blocker != null) {
             Text(
                 status ?: blocker.orEmpty(),
                 fontSize = 12.sp,
-                color = colors.destructive,
+                color = if (status?.startsWith("Saved ") == true) colors.accent else colors.destructive,
                 modifier = Modifier.padding(bottom = 8.dp),
             )
         }
@@ -1200,7 +1220,7 @@ private data class Draft(
     val characterInjection: Boolean = false,
     val voices: List<String> = emptyList(),
 ) {
-    fun applyTo(project: VideoCraftProject) {
+    fun applyTo(project: VideoCraftProject, remember: Boolean = true) {
         project.prompt = prompt.trim()
         project.style = style.trim()
         project.durationSeconds = duration.toFloatOrNull()?.coerceIn(2f, 600f) ?: project.durationSeconds
@@ -1226,28 +1246,30 @@ private data class Draft(
         project.audioScope = audioScope
         project.noDialogue = noDialogue
         project.autoVoices = autoVoices
-        PrismSettings.setVideoCraftCharacterInjection(characterInjection)
+        if (remember) PrismSettings.setVideoCraftCharacterInjection(characterInjection)
         project.voiceIds.clear()
         project.voiceIds.addAll(voices)
         project.dialogueVolume = dialogue
         project.musicVolume = music
         project.ambienceVolume = ambience
 
-        PrismSettings.setVideoCraftWidth(project.width)
-        PrismSettings.setVideoCraftHeight(project.height)
-        PrismSettings.setVideoCraftDurationSeconds(project.durationSeconds.roundToInt())
-        PrismSettings.setVideoCraftFps(project.fps)
-        PrismSettings.setVideoCraftKeyframesPerSecond(project.keyframesPerSecond)
-        PrismSettings.setVideoCraftDenoise(project.denoise)
-        PrismSettings.setVideoCraftClipThreshold(project.clipThreshold)
-        PrismSettings.setVideoCraftAdaptive(project.adaptive)
-        PrismSettings.setVideoCraftManualKeyframes(project.manualKeyframesPerClip)
-        PrismSettings.setVideoCraftManualClips(project.manualClipsPerScene)
-        PrismSettings.setVideoCraftAudioScope(project.audioScope)
-        PrismSettings.setVideoCraftSeed(project.seed)
-        PrismSettings.setVideoCraftInterpolationQuality(project.interpolationQuality)
-        PrismSettings.setVideoCraftTemperature(project.temperature)
-        PrismSettings.setVideoCraftMaxScenes(project.maxScenes)
+        if (remember) {
+            PrismSettings.setVideoCraftWidth(project.width)
+            PrismSettings.setVideoCraftHeight(project.height)
+            PrismSettings.setVideoCraftDurationSeconds(project.durationSeconds.roundToInt())
+            PrismSettings.setVideoCraftFps(project.fps)
+            PrismSettings.setVideoCraftKeyframesPerSecond(project.keyframesPerSecond)
+            PrismSettings.setVideoCraftDenoise(project.denoise)
+            PrismSettings.setVideoCraftClipThreshold(project.clipThreshold)
+            PrismSettings.setVideoCraftAdaptive(project.adaptive)
+            PrismSettings.setVideoCraftManualKeyframes(project.manualKeyframesPerClip)
+            PrismSettings.setVideoCraftManualClips(project.manualClipsPerScene)
+            PrismSettings.setVideoCraftAudioScope(project.audioScope)
+            PrismSettings.setVideoCraftSeed(project.seed)
+            PrismSettings.setVideoCraftInterpolationQuality(project.interpolationQuality)
+            PrismSettings.setVideoCraftTemperature(project.temperature)
+            PrismSettings.setVideoCraftMaxScenes(project.maxScenes)
+        }
     }
 
     companion object {
@@ -1280,4 +1302,17 @@ private data class Draft(
             voices = project.voiceIds.toList(),
         )
     }
+}
+
+private fun chooseComfyFile(suggestion: String): File? {
+    val dialog = java.awt.FileDialog(
+        null as java.awt.Frame?,
+        "Save the ComfyUI script",
+        java.awt.FileDialog.SAVE,
+    )
+    dialog.file = suggestion
+    dialog.isVisible = true
+    val directory = dialog.directory ?: return null
+    val name = dialog.file ?: return null
+    return File(directory, if (name.endsWith(".json", true)) name else "$name.json")
 }

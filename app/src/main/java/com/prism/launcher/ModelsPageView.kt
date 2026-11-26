@@ -32,6 +32,7 @@ import com.prism.launcher.messaging.ModelLoadProgressDialog
 import com.prism.launcher.messaging.OllamaDiscoveryService
 import com.prism.launcher.messaging.OllamaGgufDownloads
 import com.prism.launcher.nora.IosUi
+import com.prism.launcher.theme.PrismDialogs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -39,6 +40,19 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.io.File
+
+private data class ModelMenuAction(
+    val label: String,
+    val detail: String,
+    val tint: Int,
+    val run: () -> Unit,
+)
+
+private data class ModelMenuSpec(
+    val title: String,
+    val subtitle: String,
+    val actions: List<ModelMenuAction>,
+)
 
 /**
  * Custom desktop page listing every AI model available to this device -- local imports, saved
@@ -53,8 +67,9 @@ class ModelsPageView @JvmOverloads constructor(
 
     private val binding = PageModelsBinding.inflate(LayoutInflater.from(context), this, true)
     private val adapter = ModelsAdapter(
-        this::setActive, this::confirmDelete, this::setActiveCloud, this::setActiveOllama,
-        this::setActiveCakeChat, this::setActiveMesh, this::setActiveMedia, this::showOllamaMenu,
+        { model -> setActive(model) }, this::confirmDelete, this::setActiveCloud, this::setActiveOllama,
+        this::setActiveCakeChat, this::setActiveMesh, this::setActiveMedia, this::setActiveCatalog,
+        this::showRowMenu,
     )
 
     /** Null when this page is previewed outside the launcher; only the export action needs it. */
@@ -71,15 +86,21 @@ class ModelsPageView @JvmOverloads constructor(
      * build its radio buttons -- work with no purpose on a page the user is swiping past.
      */
     private var quantView: com.prism.launcher.quant.QuantizationView? = null
-    private var showingQuant = false
+    private var compressionView: com.prism.launcher.compression.CompressionView? = null
+
+    /** Which accordion body owns the page. */
+    private var section = Section.MODELS
+
+    private enum class Section { MODELS, QUANT, COMPRESSION }
 
     init {
         binding.modelsRecycler.layoutManager = LinearLayoutManager(context)
         binding.modelsRecycler.adapter = adapter
         // Section headers behave like a VS Code sidebar: tap one to open it, which closes the
         // other. See the layout for why it is an accordion rather than independent toggles.
-        binding.sectionModelsHeader.setOnClickListener { showSection(quant = false) }
-        binding.sectionQuantHeader.setOnClickListener { showSection(quant = true) }
+        binding.sectionModelsHeader.setOnClickListener { showSection(Section.MODELS) }
+        binding.sectionQuantHeader.setOnClickListener { showSection(Section.QUANT) }
+        binding.sectionCompressionHeader.setOnClickListener { showSection(Section.COMPRESSION) }
         refreshList()
 
         // Mirrors the service's state into the section whenever it changes. Collected by the page
@@ -203,6 +224,7 @@ class ModelsPageView @JvmOverloads constructor(
         // Never wider than the screen it has to fit on: a 320dp phone with a 304dp menu anchored
         // near the edge would otherwise lose the ends of its own text.
         val menuWidth = minOf(dp(304), resources.displayMetrics.widthPixels - dp(32))
+        com.prism.launcher.PrismDirection.apply(card)
         val popup = PopupWindow(card, menuWidth, ViewGroup.LayoutParams.WRAP_CONTENT, true)
         popup.isOutsideTouchable = true
         popup.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
@@ -251,6 +273,7 @@ class ModelsPageView @JvmOverloads constructor(
         refreshList()
         scanOllama()
         quantView?.refreshModels()
+        compressionView?.refreshTargets()
     }
 
     override fun onDetachedFromWindow() {
@@ -261,17 +284,28 @@ class ModelsPageView @JvmOverloads constructor(
 
     /** Switches between the model list and quantisation. Public so the notification can land here. */
     fun showSection(quant: Boolean) {
-        showingQuant = quant
+        showSection(if (quant) Section.QUANT else Section.MODELS)
+    }
+
+    /** Opens one accordion body and closes the other two. */
+    private fun showSection(next: Section) {
+        section = next
+        val quant = next == Section.QUANT
+        val compression = next == Section.COMPRESSION
 
         if (quant) {
             val view = quantView ?: com.prism.launcher.quant.QuantizationView(context).also { built ->
                 built.onExportRequested = { file -> host?.exportQuantisedModel(file) }
+                built.onImportDatasetRequested = { host?.importLittleBitDataset() }
                 // The same reconciled list the Models section shows, so the two cannot disagree
-                // about which models exist. Text models only -- a diffusion checkpoint is not
-                // something llama.cpp's quantiser can read.
-                built.modelSource = {
-                    loadModels().filter { it.type == PrismSettings.MODEL_TYPE_TEXT }
-                }
+                // about which models exist. EVERY type is offered here -- text, image, speech,
+                // music, interpolation and video -- because the list is filtered by what the file
+                // actually contains (GGUF magic or a safetensors header), not by the role the
+                // user imported it for. A text-only filter hid quantisable image and video
+                // checkpoints that the quant section can read perfectly well.
+                // EVERY download, not just the imports: a video model set active on its own
+                // settings page is a model this device has, and it was invisible here.
+                built.modelSource = { com.prism.launcher.models.InstalledModels.quantGroups() }
                 built.render(com.prism.launcher.quant.QuantizationService.state.value)
                 quantView = built
                 binding.modelsQuantContainer.addView(
@@ -286,16 +320,34 @@ class ModelsPageView @JvmOverloads constructor(
             view.render(com.prism.launcher.quant.QuantizationService.state.value)
         }
 
+        if (compression) {
+            val view = compressionView ?: com.prism.launcher.compression.CompressionView(context).also { built ->
+                built.targetSource = { com.prism.launcher.compression.CompressionTargets.active() }
+                compressionView = built
+                binding.modelsCompressionContainer.addView(
+                    built,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                    ),
+                )
+            }
+            view.refreshTargets()
+        }
+
         binding.modelsQuantContainer.visibility = if (quant) View.VISIBLE else View.GONE
+        binding.modelsCompressionContainer.visibility = if (compression) View.VISIBLE else View.GONE
         binding.modelsRecycler.visibility =
-            if (quant) View.GONE else if (adapter.itemCount == 0) View.GONE else View.VISIBLE
+            if (next != Section.MODELS) View.GONE else if (adapter.itemCount == 0) View.GONE else View.VISIBLE
         binding.modelsEmptyState.visibility =
-            if (!quant && adapter.itemCount == 0) View.VISIBLE else View.GONE
+            if (next == Section.MODELS && adapter.itemCount == 0) View.VISIBLE else View.GONE
 
         // The chevrons say which way each section is facing, the way a sidebar does.
-        binding.chevronModels.text = if (quant) "\u25b8" else "\u25be"
+        binding.chevronModels.text = if (next == Section.MODELS) "\u25be" else "\u25b8"
         binding.chevronQuant.text = if (quant) "\u25be" else "\u25b8"
-        binding.modelsCount.text = if (adapter.itemCount > 0) adapter.itemCount.toString() else ""
+        binding.chevronCompression.text = if (compression) "\u25be" else "\u25b8"
+        binding.modelsCount.text =
+            if (next == Section.MODELS && adapter.itemCount > 0) adapter.itemCount.toString() else ""
     }
 
     private fun scanOllama() {
@@ -336,6 +388,7 @@ class ModelsPageView @JvmOverloads constructor(
         val audioGenModels = models.filter { it.type == PrismSettings.MODEL_TYPE_AUDIO_GEN }
         val speechModels = models.filter { it.type == PrismSettings.MODEL_TYPE_AUDIO }
         val interpolationModels = models.filter { it.type == PrismSettings.MODEL_TYPE_INTERPOLATION }
+        val gameModels = models.filter { it.type == PrismSettings.MODEL_TYPE_GAME }
 
         val cloudModels = PrismSettings.getCloudModels()
         // Per kind, because that is how they are selected now: a text endpoint and an image
@@ -347,6 +400,12 @@ class ModelsPageView @JvmOverloads constructor(
         val activeOllama = PrismSettings.getSelectedOllamaEndpoint()
 
         val items = mutableListOf<ModelListItem>()
+        // Downloads that are not imports. Imported models are already in `models`, so anything
+        // whose path is in that list is skipped rather than shown a second time.
+        val catalog = com.prism.launcher.models.InstalledModels.catalog()
+        val listedPaths = models.map { it.path }.toSet()
+        fun extras(kind: com.prism.launcher.models.InstalledModels.Kind) =
+            catalog.filter { it.kind == kind && it.path !in listedPaths }
         if (textModels.isNotEmpty()) {
             items.add(ModelListItem.Header("Text / Chat Models"))
             textModels.forEach {
@@ -407,6 +466,10 @@ class ModelsPageView @JvmOverloads constructor(
         }
 
         items.add(ModelListItem.Header("Image Generation Models"))
+        // The catalogue's own downloads, so a checkpoint installed from the Image Models settings
+        // pages is listed here too -- it used to exist only in the registry the importer writes.
+        extras(com.prism.launcher.models.InstalledModels.Kind.IMAGE)
+            .forEach { items.add(ModelListItem.Catalog(it)) }
         imageModels.forEach { items.add(ModelListItem.Model(it, it.path == activeImage)) }
         com.prism.launcher.videocraft.VideoCraftModels
             .entries(com.prism.launcher.videocraft.VideoCraftModels.Kind.IMAGE)
@@ -414,6 +477,8 @@ class ModelsPageView @JvmOverloads constructor(
             .forEach { items.add(ModelListItem.Media(it)) }
 
         items.add(ModelListItem.Header("Audio Generation Models"))
+        extras(com.prism.launcher.models.InstalledModels.Kind.MUSIC)
+            .forEach { items.add(ModelListItem.Catalog(it)) }
         audioGenModels.forEach { items.add(ModelListItem.Model(it, it.path == PrismSettings.getLocalAudioGenModelPath())) }
         com.prism.launcher.videocraft.VideoCraftModels
             .entries(com.prism.launcher.videocraft.VideoCraftModels.Kind.AUDIO_GEN)
@@ -431,6 +496,8 @@ class ModelsPageView @JvmOverloads constructor(
         // becomes active on this platform, and the family was missing from it entirely, so a video
         // model -- trained or imported -- could not be chosen at all.
         items.add(ModelListItem.Header("Video Generation Models"))
+        extras(com.prism.launcher.models.InstalledModels.Kind.VIDEO)
+            .forEach { items.add(ModelListItem.Catalog(it)) }
         PrismSettings.getImportedModels()
             .filter { it.type == PrismSettings.MODEL_TYPE_VIDEO }
             .forEach {
@@ -441,7 +508,21 @@ class ModelsPageView @JvmOverloads constructor(
             .filter { it.cloud || it.crafted }
             .forEach { items.add(ModelListItem.Media(it)) }
 
+        if (gameModels.isNotEmpty()) {
+            items.add(ModelListItem.Header("Game Mesh Models"))
+            val activeGamePath = activeGameModelPath()
+            gameModels.forEach { items.add(ModelListItem.Model(it, it.path == activeGamePath)) }
+        }
+
+        val faceModels = extras(com.prism.launcher.models.InstalledModels.Kind.FACE)
+        if (faceModels.isNotEmpty()) {
+            items.add(ModelListItem.Header("Face Models"))
+            faceModels.forEach { items.add(ModelListItem.Catalog(it)) }
+        }
+
         items.add(ModelListItem.Header("Speech Models"))
+        extras(com.prism.launcher.models.InstalledModels.Kind.SPEECH)
+            .forEach { items.add(ModelListItem.Catalog(it)) }
         speechModels.forEach { items.add(ModelListItem.Model(it, it.path == PrismSettings.getLocalAudioModelPath())) }
         // Kokoro and every other speech engine set up on its settings page: Qwen3-TTS, Kitten, Piper...
         com.prism.launcher.videocraft.VideoCraftModels.speechEngineEntries().forEach { items.add(ModelListItem.Media(it)) }
@@ -450,15 +531,45 @@ class ModelsPageView @JvmOverloads constructor(
         val allEmpty = adapter.itemCount == 0
         // The quantisation section owns the page while it is showing: letting the list's own
         // empty-state logic run here would pop the "no models imported" message over the top of it.
-        if (!showingQuant) {
+        if (section == Section.MODELS) {
             binding.modelsEmptyState.visibility = if (allEmpty) View.VISIBLE else View.GONE
             binding.modelsRecycler.visibility = if (allEmpty) View.GONE else View.VISIBLE
         }
     }
 
-    private fun setActive(model: PrismSettings.ImportedModel) {
+    /** Activates one of the feature models, which its own settings page used to be the only route to. */
+    private fun setActiveCatalog(entry: com.prism.launcher.models.InstalledModels.Entry) {
+        val activate = entry.activate
+        if (activate == null) {
+            Toast.makeText(
+                context,
+                "Choose ${entry.displayName} on the page that owns it",
+                Toast.LENGTH_SHORT,
+            ).show()
+            return
+        }
+        if (!activate()) {
+            Toast.makeText(context, "${entry.displayName} is not installed", Toast.LENGTH_SHORT).show()
+            return
+        }
+        refreshList()
+    }
+
+    private fun setActive(model: PrismSettings.ImportedModel, preload: Boolean = true) {
         when (model.type) {
             PrismSettings.MODEL_TYPE_IMAGE -> {
+                // A CONVERTED OR PRISM-QUANTISED CHECKPOINT CANNOT GO ACTIVE. Both carry a tensor
+                // layout stable-diffusion.cpp has no reader for, so selecting one only produced a
+                // load failure on the next render. Say why here instead.
+                if (!com.prism.launcher.image.ImageModels.isCompatible(File(model.path))) {
+                    Toast.makeText(
+                        context,
+                        "${model.displayName} is a Prism export, not a checkpoint " +
+                            "stable-diffusion.cpp can load.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    return
+                }
                 PrismSettings.setLocalImageModelPath(model.path)
                 // The model decides the route, and the Image page's engine picker has to say the same
                 // thing rather than naming whatever was selected before.
@@ -473,6 +584,19 @@ class ModelsPageView @JvmOverloads constructor(
                 PrismSettings.setLocalAudioModelPath(model.path)
                 com.prism.launcher.speech.PrismSpeaker.invalidate()
             }
+            PrismSettings.MODEL_TYPE_GAME -> {
+                val choice = runCatching {
+                    com.prism.launcher.assetcraft.AssetCraft.gameChoices()
+                }.getOrDefault(emptyList()).firstOrNull {
+                    it.path == model.path || it.id == "file:${model.path}"
+                } ?: com.prism.launcher.assetcraft.AssetCraft.Choice(
+                    id = "file:${model.path}",
+                    name = model.displayName,
+                    detail = "Imported game mesh model",
+                    path = model.path,
+                )
+                com.prism.launcher.assetcraft.AssetCraft.setActiveGame(choice)
+            }
             else -> {
                 PrismSettings.setLocalAiModelPath(model.path)
                 PrismSettings.setAiMode(PrismSettings.AI_MODE_LOCAL)
@@ -485,10 +609,12 @@ class ModelsPageView @JvmOverloads constructor(
             }
         }
         refreshList()
+        if (!preload) return
         if (model.type == PrismSettings.MODEL_TYPE_AUDIO ||
             model.type == PrismSettings.MODEL_TYPE_AUDIO_GEN ||
             model.type == PrismSettings.MODEL_TYPE_INTERPOLATION ||
-            model.type == PrismSettings.MODEL_TYPE_VIDEO
+            model.type == PrismSettings.MODEL_TYPE_VIDEO ||
+            model.type == PrismSettings.MODEL_TYPE_GAME
         ) {
             Toast.makeText(context, "${model.displayName} is now active", Toast.LENGTH_SHORT).show()
             return
@@ -577,6 +703,13 @@ class ModelsPageView @JvmOverloads constructor(
         }.also { slowHintHandler.postDelayed(it, LOAD_ABANDON_MS) }
 
         if (model.type == PrismSettings.MODEL_TYPE_IMAGE) {
+            // ONLY A MEDIAPIPE BUNDLE WARMS UP THROUGH MEDIAPIPE. A diffusion checkpoint is loaded
+            // by stable-diffusion.cpp on its first render, and handing its path to
+            // ImageGenerator is the native SIGSEGV this page used to trigger on activation.
+            if (!model.path.endsWith(".task", ignoreCase = true)) {
+                finish(null)
+                return
+            }
             viewScope.launch(Dispatchers.IO) {
                 var error: String? = null
                 try {
@@ -719,12 +852,364 @@ class ModelsPageView @JvmOverloads constructor(
         )
     }
 
+    /**
+     * The long-press action sheet for an imported model.
+     *
+     * Quantize and Compress both make the model active first: opening a tool for some other model
+     * would be a surprising result of tapping a row. Neither warms up the weights -- the point is
+     * to reach the tool, not to wait for a load -- so [setActive] is called with `preload = false`.
+     */
+    private fun showModelMenu(anchor: View, model: PrismSettings.ImportedModel) {
+        anchor.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        var dialog: androidx.appcompat.app.AlertDialog? = null
+        val column = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(
+                IosUi.dp(context, 18f),
+                IosUi.dp(context, 6f),
+                IosUi.dp(context, 18f),
+                IosUi.dp(context, 4f),
+            )
+        }
+        column.addView(TextView(context).apply {
+            text = model.displayName
+            textSize = 18f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(IosUi.label(context))
+        })
+        column.addView(TextView(context).apply {
+            text = "Set it active or remove it from storage."
+            textSize = 12f
+            setTextColor(IosUi.secondaryLabel(context))
+            setPadding(0, IosUi.dp(context, 3f), 0, IosUi.dp(context, 8f))
+        })
+
+        fun action(label: String, detail: String, tint: Int, run: () -> Unit) {
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(
+                    IosUi.dp(context, 14f), IosUi.dp(context, 11f),
+                    IosUi.dp(context, 14f), IosUi.dp(context, 11f),
+                )
+                background = GradientDrawable().apply {
+                    setColor(IosUi.fill(context))
+                    cornerRadius = IosUi.dp(context, 10f).toFloat()
+                }
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    dialog?.dismiss()
+                    run()
+                }
+            }
+            row.addView(TextView(context).apply {
+                text = label
+                textSize = 15f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(tint)
+            })
+            row.addView(TextView(context).apply {
+                text = detail
+                textSize = 11f
+                setTextColor(IosUi.secondaryLabel(context))
+                setPadding(0, IosUi.dp(context, 2f), 0, 0)
+            })
+            column.addView(row, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = IosUi.dp(context, 7f) })
+        }
+
+        action("Quantize", "Set active and open the Quant section", IosUi.accent(context)) {
+            setActive(model, preload = false)
+            showSection(Section.QUANT)
+        }
+        action("Compress", "Set active and open Compress & MoE", IosUi.accent(context)) {
+            setActive(model, preload = false)
+            showSection(Section.COMPRESSION)
+        }
+        action("Delete", "Erase this model from device storage", IosUi.destructive(context)) {
+            deleteModel(model)
+        }
+
+        dialog = PrismDialogs.Builder(context)
+            .setView(column)
+            .setNegativeButton("Cancel", null)
+            .create()
+        dialog?.show()
+    }
+
+    /** Opens the action sheet for whichever kind of row the finger landed on. */
+    private fun showRowMenu(anchor: View, item: ModelListItem) {
+        when (item) {
+            is ModelListItem.Model -> showActionSheet(anchor, modelMenu(item.model))
+            is ModelListItem.Catalog -> showActionSheet(anchor, catalogMenu(item.entry))
+            is ModelListItem.Media -> showActionSheet(anchor, mediaMenu(item.entry))
+            is ModelListItem.CloudModel -> showActionSheet(
+                anchor,
+                remoteMenu(item.model.modelId, "Cloud model · " + item.model.baseUrl) {
+                    setActiveCloud(item.model)
+                },
+            )
+            is ModelListItem.OllamaModel -> showOllamaMenu(anchor, item.modelName)
+            is ModelListItem.MeshModel -> showActionSheet(
+                anchor,
+                remoteMenu(item.modelName, "Meshnet model · " + item.peerIp) {
+                    setActiveMesh(item.peerIp, item.modelName)
+                },
+            )
+            is ModelListItem.CakeChat -> showActionSheet(
+                anchor,
+                remoteMenu("CakeChat", "Trained on this device") { setActiveCakeChat() },
+            )
+            is ModelListItem.Header -> Unit
+        }
+    }
+
+    private fun modelMenu(model: PrismSettings.ImportedModel): ModelMenuSpec = ModelMenuSpec(
+        title = model.displayName,
+        subtitle = "Local model · set it active or manage its storage",
+        actions = listOf(
+            ModelMenuAction("Quantize", "Set active and open the Quant section", IosUi.accent(context)) {
+                setActive(model, preload = false)
+                showSection(Section.QUANT)
+            },
+            ModelMenuAction("Compress", "Set active and open Compress & MoE", IosUi.accent(context)) {
+                setActive(model, preload = false)
+                showSection(Section.COMPRESSION)
+            },
+            ModelMenuAction("Delete", "Erase this model from device storage", IosUi.destructive(context)) {
+                deleteModel(model)
+            },
+        ),
+    )
+
+    private fun catalogMenu(entry: com.prism.launcher.models.InstalledModels.Entry): ModelMenuSpec {
+        val actions = mutableListOf<ModelMenuAction>()
+        if (entry.activate != null) {
+            actions += ModelMenuAction("Set active", "Use ${entry.displayName} in Prism", IosUi.accent(context)) {
+                setActiveCatalog(entry)
+            }
+        }
+        actions += ModelMenuAction("Quantize", "Set active and open the Quant section", IosUi.accent(context)) {
+            setActiveCatalog(entry)
+            showSection(Section.QUANT)
+        }
+        actions += ModelMenuAction("Compress", "Set active and open Compress & MoE", IosUi.accent(context)) {
+            setActiveCatalog(entry)
+            showSection(Section.COMPRESSION)
+        }
+        actions += ModelMenuAction("Delete", "Erase this model from device storage", IosUi.destructive(context)) {
+            deleteCatalogEntry(entry)
+        }
+        return ModelMenuSpec(entry.displayName, entry.subtitle, actions)
+    }
+
+    private fun mediaMenu(entry: com.prism.launcher.videocraft.VideoCraftModels.Entry): ModelMenuSpec {
+        val actions = mutableListOf<ModelMenuAction>()
+        actions += ModelMenuAction("Set active", entry.detail, IosUi.accent(context)) {
+            setActiveMedia(entry)
+        }
+        val local = !entry.builtIn && !entry.cloud && entry.thePath.isNotBlank() &&
+            entry.thePath != PrismSettings.CLOUD_MODEL_SENTINEL
+        if (local) {
+            actions += ModelMenuAction("Quantize", "Set active and open the Quant section", IosUi.accent(context)) {
+                setActiveMedia(entry)
+                showSection(Section.QUANT)
+            }
+            actions += ModelMenuAction("Compress", "Set active and open Compress & MoE", IosUi.accent(context)) {
+                setActiveMedia(entry)
+                showSection(Section.COMPRESSION)
+            }
+            actions += ModelMenuAction("Delete", "Erase this model from device storage", IosUi.destructive(context)) {
+                deleteMediaEntry(entry)
+            }
+        }
+        return ModelMenuSpec(entry.displayName, entry.detail, actions)
+    }
+
+    private fun remoteMenu(title: String, subtitle: String, activate: () -> Unit): ModelMenuSpec =
+        ModelMenuSpec(
+            title = title,
+            subtitle = subtitle,
+            actions = listOf(
+                ModelMenuAction("Set active", "Route Prism through this model", IosUi.accent(context), activate),
+            ),
+        )
+
+    /** A row menu anchored to its card. Unlike a dialog, it leaves the rest of the list visible. */
+    private fun showActionSheet(anchor: View, spec: ModelMenuSpec) {
+        if (spec.actions.isEmpty()) return
+        anchor.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        val theme = IosUi.mode(context)
+        val density = resources.displayMetrics.density
+        fun dp(value: Int) = (value * density).toInt()
+        var dialog: androidx.appcompat.app.AlertDialog? = null
+
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(8))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(theme.shape.card).toFloat()
+                setColor(IosUi.cardBackground(context))
+                if (theme.shape.border > 0) {
+                    setStroke(maxOf(1, dp(theme.shape.border)), IosUi.separator(context))
+                }
+            }
+            isClickable = true
+        }
+        card.addView(TextView(context).apply {
+            text = spec.title
+            textSize = 16f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(IosUi.label(context))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        card.addView(TextView(context).apply {
+            text = spec.subtitle
+            textSize = 11f
+            setTextColor(IosUi.tertiaryLabel(context))
+            setPadding(0, dp(2), 0, dp(8))
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        })
+
+        spec.actions.forEach { action ->
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(13), dp(9), dp(13), dp(9))
+                background = GradientDrawable().apply {
+                    setColor(IosUi.fill(context))
+                    cornerRadius = dp(10).toFloat()
+                }
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    dialog?.dismiss()
+                    action.run()
+                }
+            }
+            row.addView(TextView(context).apply {
+                text = action.label
+                textSize = 14.5f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(action.tint)
+            })
+            row.addView(TextView(context).apply {
+                text = action.detail
+                textSize = 10.5f
+                setTextColor(IosUi.tertiaryLabel(context))
+                setPadding(0, dp(2), 0, 0)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            card.addView(row, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(6) })
+        }
+
+        dialog = PrismDialogs.Builder(context)
+            .setView(card)
+            .setNegativeButton("Cancel", null)
+            .create()
+        dialog?.show()
+    }
+
+    private fun deleteCatalogEntry(entry: com.prism.launcher.models.InstalledModels.Entry) {
+        val path = File(entry.path)
+        val target = when {
+            path.isDirectory -> path
+            entry.kind in setOf(
+                // An image catalog download is one file inside a per-model folder whose
+                // installed.json marker is what records it as installed; deleting only the file
+                // would leave that marker behind.
+                com.prism.launcher.models.InstalledModels.Kind.IMAGE,
+                com.prism.launcher.models.InstalledModels.Kind.VIDEO,
+                com.prism.launcher.models.InstalledModels.Kind.MUSIC,
+                com.prism.launcher.models.InstalledModels.Kind.FACE,
+                com.prism.launcher.models.InstalledModels.Kind.INTERPOLATION,
+            ) -> path.parentFile ?: path
+            else -> path
+        }
+        if (!target.exists()) {
+            Toast.makeText(context, "${entry.displayName} has no local files to delete", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val removed = if (target.isDirectory) target.deleteRecursively() else target.delete()
+        if (!removed) {
+            Toast.makeText(context, "Could not delete ${entry.displayName}", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (entry.active) clearActiveCatalog(entry.kind)
+        PrismSettings.removeImportedModel(entry.path)
+        PrismSettings.removeImportedModel(target.absolutePath)
+        Toast.makeText(context, "Deleted ${entry.displayName}", Toast.LENGTH_SHORT).show()
+        refreshList()
+    }
+
+    private fun deleteMediaEntry(entry: com.prism.launcher.videocraft.VideoCraftModels.Entry) {
+        if (entry.builtIn || entry.cloud) return
+        val target = File(entry.thePath)
+        if (!target.exists()) {
+            Toast.makeText(context, "${entry.displayName} has no local files to delete", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val removed = if (target.isDirectory) target.deleteRecursively() else target.delete()
+        if (!removed) {
+            Toast.makeText(context, "Could not delete ${entry.displayName}", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (com.prism.launcher.videocraft.VideoCraftModels.activePath(entry.kind) == entry.thePath) {
+            com.prism.launcher.videocraft.VideoCraftModels.clear(entry.kind)
+        }
+        PrismSettings.removeImportedModel(entry.thePath)
+        Toast.makeText(context, "Deleted ${entry.displayName}", Toast.LENGTH_SHORT).show()
+        refreshList()
+    }
+
+    private fun clearActiveCatalog(kind: com.prism.launcher.models.InstalledModels.Kind) {
+        when (kind) {
+            com.prism.launcher.models.InstalledModels.Kind.TEXT -> PrismSettings.setLocalAiModelPath("")
+            com.prism.launcher.models.InstalledModels.Kind.IMAGE,
+            com.prism.launcher.models.InstalledModels.Kind.FACE -> PrismSettings.setLocalImageModelPath("")
+            com.prism.launcher.models.InstalledModels.Kind.VIDEO -> PrismSettings.setLocalVideoModelPath("")
+            com.prism.launcher.models.InstalledModels.Kind.MUSIC -> PrismSettings.setLocalAudioGenModelPath("")
+            com.prism.launcher.models.InstalledModels.Kind.SPEECH -> {
+                PrismSettings.setLocalAudioModelPath("")
+                com.prism.launcher.speech.PrismSpeaker.invalidate()
+            }
+            com.prism.launcher.models.InstalledModels.Kind.INTERPOLATION ->
+                PrismSettings.setLocalInterpolationModelPath("")
+        }
+    }
+
+    private fun activeGameModelPath(): String? {
+        val choice = runCatching { com.prism.launcher.assetcraft.AssetCraft.activeGame() }.getOrNull()
+            ?: return null
+        return choice.path ?: choice.modelcraftId?.let {
+            runCatching { com.prism.launcher.modelcraft.ModelCraft.Store.datasetDir(it).absolutePath }.getOrNull()
+        }
+    }
+
     private fun deleteModel(model: PrismSettings.ImportedModel) {
         // Free the native context first if this GGUF model is the one currently loaded,
         // so we don't leave a dangling handle over a file that no longer exists on disk.
         GgufInferenceService.unload(model.path)
 
-        File(model.path).delete()
+        val file = File(model.path)
+        if (model.type == PrismSettings.MODEL_TYPE_GAME) {
+            val active = runCatching {
+                com.prism.launcher.assetcraft.AssetCraft.activeGame()
+            }.getOrNull()
+            if (active?.path == model.path) {
+                com.prism.launcher.assetcraft.AssetCraft.setActiveGame(null)
+            }
+            if (file.isDirectory) file.deleteRecursively() else file.delete()
+        } else {
+            file.delete()
+        }
         PrismSettings.removeImportedModel(model.path)
 
         if (model.type == PrismSettings.MODEL_TYPE_IMAGE && PrismSettings.getLocalImageModelPath() == model.path) {
@@ -735,6 +1220,9 @@ class ModelsPageView @JvmOverloads constructor(
         }
         if (model.type == PrismSettings.MODEL_TYPE_INTERPOLATION && PrismSettings.getLocalInterpolationModelPath() == model.path) {
             PrismSettings.setLocalInterpolationModelPath("")
+        }
+        if (model.type == PrismSettings.MODEL_TYPE_VIDEO && PrismSettings.getLocalVideoModelPath() == model.path) {
+            PrismSettings.setLocalVideoModelPath("")
         }
         if (model.type == PrismSettings.MODEL_TYPE_AUDIO && PrismSettings.getLocalAudioModelPath() == model.path) {
             PrismSettings.setLocalAudioModelPath("")
@@ -775,6 +1263,13 @@ sealed class ModelListItem {
 
     /** A built-in or cloud media model, selected without a file to delete. */
     data class Media(val entry: com.prism.launcher.videocraft.VideoCraftModels.Entry) : ModelListItem()
+
+    /**
+     * A model Prism downloaded for a feature -- a clip model, a music engine, a portrait rig, a
+     * speech engine. It is listed here so the page that says what this device has is telling the
+     * truth: these used to exist only on the settings page that owned them.
+     */
+    data class Catalog(val entry: com.prism.launcher.models.InstalledModels.Entry) : ModelListItem()
 }
 
 class ModelsAdapter(
@@ -785,7 +1280,8 @@ class ModelsAdapter(
     private val onCakeChatClick: () -> Unit,
     private val onMeshClick: (String, String) -> Unit,
     private val onMediaClick: (com.prism.launcher.videocraft.VideoCraftModels.Entry) -> Unit,
-    private val onOllamaLongClick: (View, String) -> Unit,
+    private val onCatalogClick: (com.prism.launcher.models.InstalledModels.Entry) -> Unit,
+    private val onRowLongClick: (View, ModelListItem) -> Unit,
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     private var items: List<ModelListItem> = emptyList()
@@ -819,6 +1315,8 @@ class ModelsAdapter(
         notifyDataSetChanged()
     }
 
+    fun itemAt(position: Int): ModelListItem? = items.getOrNull(position)
+
     override fun getItemCount() = items.size
 
     override fun getItemViewType(position: Int) = when (items[position]) {
@@ -829,6 +1327,7 @@ class ModelsAdapter(
         is ModelListItem.CakeChat -> TYPE_CAKECHAT
         is ModelListItem.MeshModel -> TYPE_MESH
         is ModelListItem.Media -> TYPE_CLOUD
+        is ModelListItem.Catalog -> TYPE_CLOUD
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
@@ -849,12 +1348,21 @@ class ModelsAdapter(
             is ModelListItem.CakeChat -> bindCakeChat(holder as SelectableVH, item)
             is ModelListItem.MeshModel -> bindMesh(holder as SelectableVH, item)
             is ModelListItem.Media -> bindMedia(holder as SelectableVH, item)
+            is ModelListItem.Catalog -> bindCatalog(holder as SelectableVH, item)
+        }
+    }
+
+    private fun bindLongPress(root: View, item: ModelListItem) {
+        root.setOnLongClickListener {
+            onRowLongClick(it, item)
+            true
         }
     }
 
     private fun bindModel(holder: ModelVH, item: ModelListItem.Model) {
         val b = holder.binding
         val model = item.model
+        bindLongPress(b.root, item)
         b.modelName.text = model.displayName
 
         val sizeBytes = File(model.path).let { if (it.exists()) it.length() else 0L }
@@ -864,6 +1372,7 @@ class ModelsAdapter(
             PrismSettings.MODEL_TYPE_AUDIO_GEN -> "Audio Generation"
             PrismSettings.MODEL_TYPE_INTERPOLATION -> "Frame Interpolation"
             PrismSettings.MODEL_TYPE_AUDIO -> "Speech"
+            PrismSettings.MODEL_TYPE_GAME -> "Game Mesh"
             else -> "Text / Chat"
         }
         b.modelSubtitle.text = "$typeLabel • ${formatSize(sizeBytes)}"
@@ -874,6 +1383,7 @@ class ModelsAdapter(
             PrismSettings.MODEL_TYPE_AUDIO_GEN -> "AUDIO"
             PrismSettings.MODEL_TYPE_INTERPOLATION -> "FRAMES"
             PrismSettings.MODEL_TYPE_AUDIO -> "SPEECH"
+            PrismSettings.MODEL_TYPE_GAME -> "GAME"
             else -> "TEXT"
         }
         b.modelTypeTag.setTextColor(androidx.core.content.ContextCompat.getColor(ctx, if (isImage) R.color.model_tag_image_fg else R.color.model_tag_text_fg))
@@ -904,6 +1414,7 @@ class ModelsAdapter(
         b.cloudModelBaseUrl.text = "On-device · emotion-conditioned"
         b.cloudModelActivePill.visibility = if (item.isActive) View.VISIBLE else View.GONE
         b.cloudModelRoot.setOnClickListener { onCakeChatClick() }
+        bindLongPress(b.cloudModelRoot, item)
     }
 
     private fun bindCloud(holder: SelectableVH, item: ModelListItem.CloudModel) {
@@ -912,6 +1423,7 @@ class ModelsAdapter(
         b.cloudModelBaseUrl.text = item.model.baseUrl
         b.cloudModelActivePill.visibility = if (item.isActive) View.VISIBLE else View.GONE
         b.cloudModelRoot.setOnClickListener { onCloudClick(item.model) }
+        bindLongPress(b.cloudModelRoot, item)
     }
 
     private fun bindOllama(holder: SelectableVH, item: ModelListItem.OllamaModel) {
@@ -927,12 +1439,7 @@ class ModelsAdapter(
         }
         b.cloudModelActivePill.visibility = if (item.isActive) View.VISIBLE else View.GONE
         b.cloudModelRoot.setOnClickListener { onOllamaClick(item.host, item.port, item.modelName) }
-        // Behind the tap, not instead of it: choosing the model still routes Prism at that server,
-        // and holding it asks the different question of whether the weights can live here.
-        b.cloudModelRoot.setOnLongClickListener {
-            onOllamaLongClick(it, item.modelName)
-            true
-        }
+        bindLongPress(b.cloudModelRoot, item)
     }
 
     private fun bindMedia(holder: SelectableVH, item: ModelListItem.Media) {
@@ -943,6 +1450,17 @@ class ModelsAdapter(
             if (com.prism.launcher.videocraft.VideoCraftModels.isActive(item.entry.kind, item.entry.id))
                 View.VISIBLE else View.GONE
         b.cloudModelRoot.setOnClickListener { onMediaClick(item.entry) }
+        bindLongPress(b.cloudModelRoot, item)
+    }
+
+    /** A model Prism downloaded for one of its own features rather than through the importer. */
+    private fun bindCatalog(holder: SelectableVH, item: ModelListItem.Catalog) {
+        val b = holder.binding
+        b.cloudModelId.text = item.entry.displayName
+        b.cloudModelBaseUrl.text = item.entry.subtitle
+        b.cloudModelActivePill.visibility = if (item.entry.active) View.VISIBLE else View.GONE
+        b.cloudModelRoot.setOnClickListener { onCatalogClick(item.entry) }
+        bindLongPress(b.cloudModelRoot, item)
     }
 
     private fun bindMesh(holder: SelectableVH, item: ModelListItem.MeshModel) {
@@ -951,6 +1469,7 @@ class ModelsAdapter(
         b.cloudModelBaseUrl.text = item.peerIp + " · stays on that device"
         b.cloudModelActivePill.visibility = if (item.isActive) View.VISIBLE else View.GONE
         b.cloudModelRoot.setOnClickListener { onMeshClick(item.peerIp, item.modelName) }
+        bindLongPress(b.cloudModelRoot, item)
     }
 
     private fun formatSize(bytes: Long): String {

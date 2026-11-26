@@ -47,6 +47,38 @@ class ImageCraftTest {
         }
     }
 
+    /** A step-aware engine: the ImageCraft fields must arrive here, not merely be saved. */
+    private class FakeStepImage : ImageGenerator, StepImageGenerator {
+        override val id = "fake-step-image"
+        override val label = "Fake step"
+        override val description = "fake"
+        var steps: Int? = null
+            private set
+        var size: ImageSize? = null
+            private set
+
+        override fun availability() = ImageGenerator.Availability.Ready
+
+        override fun generate(
+            prompt: String,
+            onStage: ((String) -> Unit)?,
+            onProgress: ((Float) -> Unit)?,
+            size: ImageSize?,
+        ): PrismImage? = null
+
+        override fun generateWithSteps(
+            prompt: String,
+            onStage: ((String) -> Unit)?,
+            onProgress: ((Float) -> Unit)?,
+            size: ImageSize?,
+            steps: Int?,
+        ): PrismImage {
+            this.steps = steps
+            this.size = size
+            return PrismImage.blank(8, 8, 0xFF3366FF.toInt())
+        }
+    }
+
     /** An image engine that echoes what it was asked to draw. */
     private class FakeImage : ImageGenerator {
         override val id = "fake-image"
@@ -100,8 +132,13 @@ class ImageCraftTest {
     }
 
     /** Runs a start and waits for the engine to finish, which is asynchronous by design. */
-    private fun awaitRun(prompt: String, timeoutMs: Long = 10_000): ImageCraft.State {
-        assertTrue(ImageCraft.start(prompt), "the run should have started")
+    private fun awaitRun(
+        prompt: String,
+        timeoutMs: Long = 10_000,
+        size: ImageSize? = null,
+        steps: Int? = null,
+    ): ImageCraft.State {
+        assertTrue(ImageCraft.start(prompt, size, steps), "the run should have started")
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             val state = ImageCraft.state.value
@@ -196,6 +233,18 @@ class ImageCraftTest {
     }
 
     // ── Size, saving, and the running state ────────────────────────────────
+
+    @Test
+    fun `the ImageCraft width height and step fields reach a step-aware engine`() {
+        ImageGeneration.register(FakeStepImage())
+        val engine = ImageGeneration.byId("fake-step-image") as FakeStepImage
+
+        val state = awaitRun("fox", size = ImageSize(64, 96), steps = 3)
+
+        assertEquals(ImageSize(64, 96), engine.size)
+        assertEquals(3, engine.steps)
+        assertTrue(state.complete)
+    }
 
     @Test
     fun `the AI Images resolution setting is what the engine is asked for`() {

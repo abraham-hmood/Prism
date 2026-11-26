@@ -66,31 +66,33 @@ class WriterSearchBar(context: Context) : LinearLayout(context) {
     }
 
     fun applyTheme(isDark: Boolean) {
-        val keyColor = PrismSettings.getWriterKeyColor().takeIf { it != 0 }
-            ?: if (isDark) 0xFF4A4A4E.toInt() else Color.WHITE
-        val textColor = PrismSettings.getWriterKeyTextColor().takeIf { it != 0 }
-            ?: if (isDark) Color.WHITE else Color.BLACK
-        val accent = PrismSettings.getWriterAccentColor().takeIf { it != 0 }
-            ?: if (isDark) 0xFF0A84FF.toInt() else 0xFF007AFF.toInt()
-        val panel = PrismSettings.getWriterPanelColor().takeIf { it != 0 }
-            ?: if (isDark) 0xFF1C1C1E.toInt() else 0xFFD1D4DA.toInt()
+        val skin = WriterSkins.current(isDark)
+        val keyColor = PrismSettings.getWriterKeyColor().takeIf { it != 0 } ?: skin.key
+        val textColor = PrismSettings.getWriterKeyTextColor().takeIf { it != 0 } ?: skin.text
+        val accent = PrismSettings.getWriterAccentColor().takeIf { it != 0 } ?: skin.accent
+        val panel = PrismSettings.getWriterPanelColor().takeIf { it != 0 } ?: skin.panel
+        // A search field is a capsule in the iOS material; the flat/terminal/paper faces keep
+        // their own edge language instead of being forced into rounded pills.
+        val fieldRadius = if (skin.style == "ios") 18f else skin.radiusDp.coerceAtLeast(6f)
 
         setBackgroundColor(panel)
 
         // The rounded rectangle the field sits in.
         field.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(18).toFloat()
+            cornerRadius = dp(fieldRadius).toFloat()
             setColor(keyColor)
+            if (skin.strokeDp > 0f) setStroke(dp(skin.strokeDp), skin.stroke)
         }
         field.setTextColor(textColor)
+        field.setHintTextColor((textColor and 0x00FFFFFF) or 0x88000000.toInt())
 
         send.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(18).toFloat()
+            cornerRadius = dp(fieldRadius).toFloat()
             setColor(accent)
         }
-        send.setTextColor(if (isDark) Color.WHITE else Color.WHITE)
+        send.setTextColor(skin.onAccent)
         render()
     }
 
@@ -157,5 +159,6 @@ class WriterSearchBar(context: Context) : LinearLayout(context) {
         field.alpha = if (query.isEmpty()) 0.5f else 1f
     }
 
-    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+    private fun dp(value: Int) = dp(value.toFloat())
+    private fun dp(value: Float) = (value * resources.displayMetrics.density).toInt()
 }

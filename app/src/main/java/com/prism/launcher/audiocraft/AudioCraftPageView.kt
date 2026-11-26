@@ -982,7 +982,7 @@ class AudioCraftPageView(context: Context) : FrameLayout(context), com.prism.lau
 
     private fun spinner(labels: List<String>, onSelect: (Int) -> Unit): Spinner {
         val safe = labels.ifEmpty { listOf("No voices available") }
-        return Spinner(context).apply {
+        return com.prism.launcher.PrismSpinner(context).apply {
             adapter = object : ArrayAdapter<String>(
                 context, android.R.layout.simple_spinner_item, safe,
             ) {

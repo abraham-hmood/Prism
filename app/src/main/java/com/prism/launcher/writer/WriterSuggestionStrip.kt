@@ -42,9 +42,9 @@ class WriterSuggestionStrip(context: Context) : LinearLayout(context) {
     }
 
     fun applyTheme(isDark: Boolean) {
+        val skin = WriterSkins.current(isDark)
         setBackgroundColor(
-            PrismSettings.getWriterPanelColor().takeIf { it != 0 }
-                ?: if (isDark) 0xFF1B1B1D.toInt() else 0xFFD1D5DB.toInt()
+            PrismSettings.getWriterPanelColor().takeIf { it != 0 } ?: skin.panel
         )
         render(isDark)
     }
@@ -62,8 +62,8 @@ class WriterSuggestionStrip(context: Context) : LinearLayout(context) {
     }
 
     private fun render(isDark: Boolean) {
-        val text = PrismSettings.getWriterKeyTextColor().takeIf { it != 0 }
-            ?: if (isDark) Color.WHITE else Color.BLACK
+        val skin = WriterSkins.current(isDark)
+        val text = PrismSettings.getWriterKeyTextColor().takeIf { it != 0 } ?: skin.text
 
         for ((index, slot) in slots.withIndex()) {
             val word = words.getOrNull(index).orEmpty()

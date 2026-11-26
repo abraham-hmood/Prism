@@ -451,7 +451,7 @@ class MusicCraftPageView(context: Context) : FrameLayout(context), com.prism.lau
         if (clones.isNotEmpty()) {
             form.addView(label("Voice"))
             val names = listOf("Don't use cloned voices") + clones.map { it.name }
-            form.addView(Spinner(context).apply {
+            form.addView(com.prism.launcher.PrismSpinner(context).apply {
                 adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, names)
                 onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                     override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {

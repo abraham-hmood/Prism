@@ -44,6 +44,32 @@ class AetherBrainView @JvmOverloads constructor(
         // BlurMaskFilter (the node glow) and PorterDuff.Mode.SCREEN (the bloom blend) both require
         // software rendering -- neither is supported on a hardware-accelerated Canvas.
         setLayerType(LAYER_TYPE_SOFTWARE, null)
+        // Development only collects its growth events when someone may watch them.
+        AetherGrowthTelemetry.recording = true
+        isClickable = true
+        isLongClickable = true
+        setOnClickListener { toggleGrowth() }
+        setOnLongClickListener { growth.replay(); showGrowth = true; true }
+    }
+
+    /**
+     * Phase 0: the brain wiring itself ([AetherGrowthRenderer]). Shown automatically while she is
+     * growing (and for a while after, or while a sleep rewires her); a tap switches between growth
+     * and activity, a long-press replays the growth from the start.
+     */
+    private val growth = AetherGrowthRenderer()
+    private var showGrowth = false
+    private var userChoseActivity = false
+
+    private fun toggleGrowth() {
+        if (!growth.hasGrowth) return
+        showGrowth = !showGrowth
+        userChoseActivity = !showGrowth
+    }
+
+    private fun growthVisible(now: Long): Boolean {
+        if (showGrowth) return true
+        return growth.hasGrowth && growth.recentlyActive(now) && !userChoseActivity
     }
 
     private data class Node(val region: AetherTelemetry.Region?, val label: String, val x: Float, val y: Float)
@@ -150,6 +176,9 @@ class AetherBrainView @JvmOverloads constructor(
     }
 
     private fun refreshFromTelemetry() {
+        val before = AetherGrowthTelemetry.generation
+        growth.update(android.os.SystemClock.uptimeMillis())
+        if (before != lastGeneration) { lastGeneration = before; userChoseActivity = false }   // a new growth: show it
         AetherTelemetry.readActivity(activity)
         AetherTelemetry.readTraffic(traffic)
         for (i in activity.indices) activityPeak[i] = maxOf(activityPeak[i] * 0.98f, activity[i])
@@ -194,10 +223,17 @@ class AetherBrainView @JvmOverloads constructor(
     private val bitmapSrcRect = Rect()
     private val bitmapDstRect = RectF()
 
+    private var lastGeneration = -1L
+
     override fun onDraw(canvas: Canvas) {
         val w = width.toFloat()
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
+        val now = android.os.SystemClock.uptimeMillis()
+        if (growthVisible(now)) {
+            growth.draw(canvas, w, h, darkTheme, now)
+            return
+        }
 
         canvas.drawColor(if (darkTheme) Color.parseColor("#0B0B10") else Color.parseColor("#F7F7FA"))
         drawBackgroundImage(canvas, w, h)

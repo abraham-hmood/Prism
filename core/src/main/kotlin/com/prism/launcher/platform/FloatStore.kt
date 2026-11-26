@@ -81,6 +81,37 @@ class FloatStore private constructor(
         }
     }
 
+    // ── Array-like conveniences, so a structure can move off the heap without its callers changing ──
+
+    val indices: IntRange get() = 0 until size
+
+    fun fill(v: Float) {
+        if (heap != null) java.util.Arrays.fill(heap, v) else for (i in 0 until size) buf!!.put(i, v)
+    }
+
+    /** A heap copy of the whole store. */
+    fun copyOf(): FloatArray = FloatArray(size).also { copyRange(0, it) }
+
+    /** Copies the whole store into [dest] (which must be at least [size] long). */
+    fun copyInto(dest: FloatArray) {
+        if (heap != null) System.arraycopy(heap, 0, dest, 0, size) else for (i in 0 until size) dest[i] = buf!!.get(i)
+    }
+
+    /** Overwrites the store from [src] (at least [size] long). */
+    fun setFrom(src: FloatArray) {
+        if (heap != null) System.arraycopy(src, 0, heap, 0, size) else for (i in 0 until size) buf!!.put(i, src[i])
+    }
+
+    fun setFrom(src: FloatStore) {
+        if (heap != null && src.heap != null) System.arraycopy(src.heap, 0, heap, 0, size)
+        else for (i in 0 until size) set(i, src[i])
+    }
+
+    fun sum(): Float { var s = 0f; for (i in 0 until size) s += get(i); return s }
+
+    /** The backing array when this store is on the heap (null off it): lets a hot loop skip the branch. */
+    fun heapArrayOrNull(): FloatArray? = heap
+
     companion object {
 
         /**
@@ -91,6 +122,9 @@ class FloatStore private constructor(
         const val MAX_ELEMENTS = Int.MAX_VALUE / 4
 
         fun heap(size: Int) = FloatStore(size, Backing.HEAP, FloatArray(size), null)
+
+        /** A heap store over an existing array (no copy): lets array-backed values go where stores are taken. */
+        fun wrap(array: FloatArray) = FloatStore(array.size, Backing.HEAP, array, null)
 
         /**
          * Off-heap in RAM. Returns null rather than throwing if the allocation fails, so every

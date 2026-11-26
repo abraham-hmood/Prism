@@ -480,8 +480,23 @@ object AetherKnowledgeSync {
      * fresh brain is built, mirroring `train.py`'s sleep-consolidation point and `main.py`'s
      * pre-generation grace period respectively.
      */
+    /** Modulator settings are averaged with any peer's; a different lineage's behaviour is learned teacher-student. */
+    private fun mergePeerSettingsAndBehaviour(connectome: AetherConnectome, peerMetadata: Map<String, String>,
+                                             tensors: List<AetherAkef.NamedTensor>, sameLineage: Boolean) {
+        val peerSettings = peerMetadata["modulators"]
+        if (peerSettings != null && connectome.wiring != null) {
+            runCatching { AetherSharing.applySettings(connectome, AetherSharing.mergeSettings(AetherSharing.settings(connectome), JSONObject(peerSettings))) }
+                .onFailure { AetherLog.warn(AetherLog.Area.BRAIN, "Peer modulator settings unreadable: ${it.message}") }
+        }
+        val teacher = tensors.firstOrNull { it.name == "behaviour.broca" }
+        if (!sameLineage && teacher != null && connectome.wiring != null) {
+            val (before, after) = AetherSharing.distill(connectome, teacher)
+            AetherLog.info(AetherLog.Area.BRAIN, "Learned from a different lineage's behaviour: output mismatch %.4f -> %.4f".format(before, after))
+        }
+    }
+
     fun applyPending(connectome: AetherConnectome, isTrained: Boolean): Boolean {
-        val (tensors, source, digest) = synchronized(pendingLock) {
+        val (parsed, source, digest) = synchronized(pendingLock) {
             val blobFile = pendingBlobFile()
             val metaFile = pendingMetaFile()
             if (!blobFile.exists()) {
@@ -492,27 +507,57 @@ object AetherKnowledgeSync {
                 } catch (e: Exception) {
                     JSONObject()
                 }
-                val parsed = try {
-                    AetherAkef.load(blobFile).first
+                val blob = try {
+                    AetherAkef.load(blobFile)
                 } catch (e: Exception) {
                     AetherLog.warn(AetherLog.Area.BRAIN, "Staged merge is unreadable, discarding: ${e.message}")
                     null
                 }
                 // Consumed either way -- a blob that will not parse must not be retried forever.
                 blobFile.delete(); metaFile.delete()
-                Triple(parsed, meta.optString("source", "a peer"), meta.optString("digest", ""))
+                Triple(blob, meta.optString("source", "a peer"), meta.optString("digest", ""))
             }
         }
-        if (tensors == null) return false
+        if (parsed == null) return false
+        val (tensors, peerMetadata) = parsed
 
+        // Lineage decides what can be merged (Phase 0): brains grown from the same genome and seed
+        // share their wiring and average synapse for synapse; any other pair shares only what lines
+        // up between individuals (AetherAkef.mergeAcrossLineages).
+        val localLineage = connectome.wiring?.lineage ?: AetherAkef.HAND_WIRED_LINEAGE
+        val peerLineage = peerMetadata["lineage"] ?: AetherAkef.HAND_WIRED_LINEAGE
+        val sameLineage = localLineage == peerLineage
         if (isTrained) {
             val local = AetherAkef.exportNamed(connectome)
-            val merged = AetherAkef.mergeNamed(local, tensors)
+            var how = "blended"
+            val merged = if (sameLineage) AetherAkef.mergeNamed(local, tensors) else {
+                how = "merged regionally (different lineage)"
+                val regional = LinkedHashMap(AetherAkef.mergeAcrossLineages(local, tensors).associateBy { it.name })
+                val peerProfiles = tensors.filter { it.name.startsWith("profile.") }
+                if (peerProfiles.isNotEmpty() && connectome.wiring != null) {
+                    // Different individuals: match neurons by what they respond to, then average.
+                    val localProfiles = AetherSharing.behaviour(connectome).filter { it.name.startsWith("profile.") }
+                    val (aligned, names) = AetherSharing.alignPeer(tensors, localProfiles, peerProfiles, AetherGenome.load(), connectome.geometry)
+                    val alignedByName = aligned.associateBy { it.name }; val localByName = local.associateBy { it.name }
+                    for (name in names) {
+                        val l = localByName[name] ?: continue; val a = alignedByName.getValue(name)
+                        if (l.shape.contentEquals(a.shape)) regional[name] = AetherAkef.NamedTensor(name, l.shape, FloatArray(l.data.size) { ((l.data[it].toDouble() + a.data[it]) * 0.5).toFloat() })
+                    }
+                    how = "aligned by function and merged (different lineage)"
+                }
+                regional.values.toList()
+            }
             val (applied, skipped) = AetherAkef.importNamed(connectome, merged)
-            AetherLog.success(AetherLog.Area.BRAIN, "Merged knowledge from $source: ${applied.size} tensors blended, ${skipped.size} skipped.")
-        } else {
+            AetherLog.success(AetherLog.Area.BRAIN, "Merged knowledge from $source: ${applied.size} tensors $how, ${skipped.size} skipped.")
+            mergePeerSettingsAndBehaviour(connectome, peerMetadata, tensors, sameLineage)
+        } else if (sameLineage) {
             val (applied, skipped) = AetherAkef.importNamed(connectome, tensors)
             AetherLog.success(AetherLog.Area.BRAIN, "Adopted knowledge from $source (was untrained): ${applied.size} tensors applied, ${skipped.size} skipped.")
+        } else {
+            AetherLog.info(AetherLog.Area.BRAIN, "Knowledge from $source grew from a different lineage ($peerLineage vs $localLineage); " +
+                "its synapses do not map onto this brain's wiring, so nothing is adopted until there is local knowledge to merge regionally.")
+            if (!digest.isNullOrEmpty()) recordMergedDigest(digest)
+            return false
         }
         if (!digest.isNullOrEmpty()) recordMergedDigest(digest)
 

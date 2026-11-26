@@ -50,6 +50,9 @@ class ImageCraftService : Service() {
         const val ACTION_START = "com.prism.launcher.imagecraft.START"
         const val ACTION_CANCEL = "com.prism.launcher.imagecraft.CANCEL"
         const val EXTRA_PROMPT = "imagecraft.prompt"
+        const val EXTRA_WIDTH = "imagecraft.width"
+        const val EXTRA_HEIGHT = "imagecraft.height"
+        const val EXTRA_STEPS = "imagecraft.steps"
         const val CHANNEL = "imagecraft_generation"
         const val NOTIFICATION_ID = 7413
 
@@ -60,10 +63,19 @@ class ImageCraftService : Service() {
          * `ImageCraft.start` itself and then asked the service to watch would leave a window where the
          * process could be killed with the render already begun and nothing holding the priority.
          */
-        fun start(context: Context, prompt: String) {
+        fun start(
+            context: Context,
+            prompt: String,
+            width: Int = 0,
+            height: Int = 0,
+            steps: Int = 0,
+        ) {
             val intent = Intent(context, ImageCraftService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_PROMPT, prompt)
+                putExtra(EXTRA_WIDTH, width)
+                putExtra(EXTRA_HEIGHT, height)
+                putExtra(EXTRA_STEPS, steps)
             }
             ContextCompat.startForegroundService(context, intent)
         }
@@ -174,7 +186,13 @@ class ImageCraftService : Service() {
             ),
         )
 
-        if (!ImageCraft.start(prompt)) {
+        val width = intent?.getIntExtra(EXTRA_WIDTH, 0) ?: 0
+        val height = intent?.getIntExtra(EXTRA_HEIGHT, 0) ?: 0
+        val steps = intent?.getIntExtra(EXTRA_STEPS, 0) ?: 0
+        val size = if (width > 0 && height > 0) {
+            com.prism.launcher.messaging.ImageSize(width, height)
+        } else null
+        if (!ImageCraft.start(prompt, size, steps.takeIf { it > 0 })) {
             // The gate refused: no text model, no image model, or a run already in flight. Whatever
             // the reason, it is in the state as an error, so the notification says it rather than
             // leaving a spinner on screen for a run that never began.

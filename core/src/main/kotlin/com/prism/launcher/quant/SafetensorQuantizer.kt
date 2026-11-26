@@ -64,30 +64,45 @@ object SafetensorQuantizer {
      */
     enum class Level(
         val label: String,
+        /** Distinct values one weight may take. */
+        val levels: Int,
         val bitsPerWeight: Double,
         val note: String = "",
     ) {
-        I8(
-            "I8 · 8-bit blocks", 8.5,
-            "One fp32 scale per 32 weights. The safe general-purpose level.",
-        ),
-        I4(
-            "I4 · 4-bit blocks", 4.5,
-            "Two weights per byte with one scale per 32. About half of I8, with real quality loss.",
-        ),
+        Q2_K("Q2_K", 4, 2.55, "Four levels per 32-weight block. Coarse."),
+        Q3_K_S("Q3_K_S", 8, 3.4, "Eight levels per block."),
+        Q4_0("Q4_0", 16, 4.4, "Sixteen levels per block."),
+        Q4_K_S("Q4_K_S", 16, 4.6, "Sixteen levels per block."),
+        Q4_K_M("Q4_K_M", 16, 4.85, "Sixteen levels per block; the level to start with."),
+        Q5_K_M("Q5_K_M", 32, 5.7, "Thirty-two levels per block."),
+        Q6_K("Q6_K", 64, 6.6, "Sixty-four levels per block."),
+        Q8_0("Q8_0", 256, 8.5, "One byte per weight. The safe general-purpose level."),
+        Binary("Binary", 2, 1.1, "One bit per weight. Meant for models trained at this precision."),
+        Ternary("Ternary", 3, 1.7, "{-1, 0, +1}. BitNet-style; ordinary checkpoints lose a lot."),
+        Quaternary("Quaternary", 4, 2.3, "Four levels per weight."),
+        Quinary("Quinary", 5, 3.0, "Five levels per weight."),
         ;
 
         /** What gets appended to the model's name once it is quantised. */
         val fileSuffix: String get() = label.substringBefore(' ').trim()
 
-        /** The largest magnitude a quantised weight can carry. */
-        internal val peak: Int get() = if (this == I4) 7 else 127
+        /** Bits one weight occupies in the packed tensor. */
+        internal val bits: Int
+            get() = when {
+                levels <= 2 -> 1
+                levels <= 4 -> 2
+                levels <= 8 -> 3
+                levels <= 16 -> 4
+                levels <= 32 -> 5
+                levels <= 64 -> 6
+                else -> 8
+            }
 
-        /** Whether two weights share one output byte. */
-        internal val packed: Boolean get() = this == I4
+        /** Bytes one [BLOCK]-weight block occupies: the bit stream, padded to a byte. */
+        internal val blockBytes: Int get() = (BLOCK * bits + 7) / 8
 
-        /** The dtype of the quantised weights. */
-        internal val weightDtype: String get() = if (packed) "U8" else "I8"
+        /** The dtype of the packed weights. */
+        internal val weightDtype: String get() = "U8"
     }
 
     /** Weights per fp32 scale. 32 matches what ggml's k-quants and bitsandbytes both use. */
@@ -148,7 +163,13 @@ object SafetensorQuantizer {
      *
      * @return null on success, or a message describing the failure.
      */
-    fun quantize(source: File, destination: File, level: Level, threads: Int = 2): String? {
+    fun quantize(
+        source: File,
+        destination: File,
+        level: Level,
+        threads: Int = 2,
+        onLayer: (QuantProgress) -> Unit = {},
+    ): String? {
         if (!source.isFile) return "${source.name} is not a file"
         val header = try {
             readHeader(source)
@@ -185,20 +206,31 @@ object SafetensorQuantizer {
                     writeFully(output, ByteBuffer.wrap(headerBytes), PREFIX_BYTES.toLong())
                     val dataStart = PREFIX_BYTES + headerBytes.size.toLong()
 
+                    // A LAYER IS ONE TENSOR. Reporting it by name is what lets the download page
+                    // say which part it is on instead of only how many bytes are left.
+                    val layers = planned.count { it.scaleOf == null }
+                    var layer = 0
                     for (entry in planned) {
                         // Scales are written by their weights' own pass, so they are never visited.
                         if (entry.scaleOf != null) continue
                         val tensor = entry.source
                             ?: return "The plan named a weight tensor with no source"
+                        val index = ++layer
+                        onLayer(QuantProgress(index, layers, tensor.name))
                         if (entry.level == null) {
                             copyTensor(input, output, dataStart + entry.offset, tensor.begin, entry.bytes)
+                            onLayer(QuantProgress(index, layers, tensor.name, 100))
                             continue
                         }
                         val scaleEntry = scales[tensor.name]
                             ?: return "The plan has no scale tensor for ${tensor.name}"
                         quantizeTensor(
                             input, output, tensor, entry, scaleEntry, level, dataStart, pool, workers,
-                        )
+                        ) { partDone, partTotal ->
+                            val within = if (partTotal > 0) ((partDone * 100) / partTotal).toInt().coerceIn(0, 100) else 0
+                            onLayer(QuantProgress(index, layers, tensor.name, within))
+                        }
+                        onLayer(QuantProgress(index, layers, tensor.name, 100))
                     }
                 }
             }
@@ -298,9 +330,9 @@ object SafetensorQuantizer {
         if (tensor.dtype !in FLOAT_DTYPES) return false
         if (DTYPE_BYTES[tensor.dtype] == null) return false
         if (tensor.elements % BLOCK != 0L) return false
-        // Two nibbles per byte along the last dimension: an odd one cannot be halved without
-        // changing what the tensor means.
-        if (level.packed && tensor.shape.last() % 2 != 0) return false
+        // The packed tensor is a flat byte array, whose length must still be an int.
+        val packedBytes = (tensor.elements / BLOCK) * level.blockBytes
+        if (packedBytes > Int.MAX_VALUE) return false
         return true
     }
 
@@ -311,14 +343,13 @@ object SafetensorQuantizer {
                 out += Planned(tensor.name, tensor.dtype, tensor.shape, tensor.end - tensor.begin, tensor, null)
                 continue
             }
-            val weightBytes = if (level.packed) tensor.elements / 2 else tensor.elements
-            val weightShape = if (level.packed) {
-                tensor.shape.dropLast(1) + (tensor.shape.last() / 2)
-            } else {
-                tensor.shape
-            }
-            out += Planned(tensor.name, level.weightDtype, weightShape, weightBytes, tensor, level)
+            // ONE FLAT BIT STREAM PER TENSOR. The original shape is recoverable from the block
+            // count and the level, so keeping it here would only mean three different packing
+            // conventions for 1, 2, 3, 4, 5, 6 and 8 bits -- and the shape is not what a Prism
+            // loader reads anyway.
             val blocks = tensor.elements / BLOCK
+            val weightBytes = blocks * level.blockBytes
+            out += Planned(tensor.name, level.weightDtype, listOf(weightBytes.toInt()), weightBytes, tensor, level)
             out += Planned(
                 tensor.name + SCALE_SUFFIX, "F32", listOf(blocks.toInt()), blocks * 4, null, level,
                 scaleOf = tensor.name,
@@ -372,7 +403,7 @@ object SafetensorQuantizer {
     }
 
     private fun schemeName(level: Level): String =
-        if (level.packed) "I4_BLOCK_$BLOCK" else "I8_BLOCK_$BLOCK"
+        "U${level.bits}_${level.levels}L_BLOCK_$BLOCK"
 
     // ── The conversion ──────────────────────────────────────────────────────────────────────────
 
@@ -386,6 +417,7 @@ object SafetensorQuantizer {
         dataStart: Long,
         pool: ExecutorService,
         workers: Int,
+        onPart: (Long, Long) -> Unit,
     ) {
         val elementBytes = DTYPE_BYTES.getValue(tensor.dtype)
         // A part is a whole number of blocks, so no block is ever split between two workers -- the
@@ -413,6 +445,7 @@ object SafetensorQuantizer {
             // Waited on before the next batch: unbounded submission would hold every part's buffers
             // at once, which is the memory this whole design exists to avoid.
             pending.forEach { it.get() }
+            onPart(element.coerceAtMost(tensor.elements), tensor.elements)
         }
     }
 
@@ -433,8 +466,12 @@ object SafetensorQuantizer {
 
         val blocks = count / BLOCK
         val scaleBytes = ByteBuffer.allocate(blocks * 4).order(ByteOrder.LITTLE_ENDIAN)
-        val quantised = ByteArray(if (level.packed) count / 2 else count)
-        val peak = level.peak.toFloat()
+        val blockBytes = level.blockBytes
+        val quantised = ByteArray(blocks * blockBytes)
+        val lastCode = level.levels - 1
+        // CENTRED UNSIGNED CODES. Code 0 is -scale and code lastCode is +scale, which is what lets
+        // 3, 5, 16 and 64 LEVELS share one encoder: a power-of-two peak cannot express them.
+        val half = lastCode / 2.0
 
         for (block in 0 until blocks) {
             val base = block * BLOCK
@@ -446,25 +483,21 @@ object SafetensorQuantizer {
                     if (magnitude > largest) largest = magnitude
                 }
             }
-            // A block of zeros (a padding row, an unused embedding) would otherwise divide by zero.
-            val scale = if (largest > 0f) largest / peak else 1f
+            // Zero is a legal scale: an all-zero block then decodes to zero at every level,
+            // including Binary, where no code would otherwise represent zero.
+            val scale = largest
             scaleBytes.putFloat(scale)
-            val inverse = 1f / scale
+            val outBase = block * blockBytes
             for (i in 0 until BLOCK) {
                 val value = values[base + i]
-                val rounded = if (value.isFinite()) (value * inverse).roundToInt() else 0
-                val quantisedValue = rounded.coerceIn(-level.peak, level.peak)
-                if (level.packed) {
-                    val index = base + i
-                    val byteIndex = index / 2
-                    val nibble = quantisedValue and 0xF
-                    quantised[byteIndex] = if (index % 2 == 0) {
-                        ((quantised[byteIndex].toInt() and 0xF0) or nibble).toByte()
-                    } else {
-                        ((quantised[byteIndex].toInt() and 0x0F) or (nibble shl 4)).toByte()
+                val unit = if (scale > 0f && value.isFinite()) (value / scale).coerceIn(-1f, 1f) else 0f
+                val code = ((unit + 1.0) * half).roundToInt().coerceIn(0, lastCode)
+                val bit = i * level.bits
+                for (b in 0 until level.bits) {
+                    if ((code shr b) and 1 == 1) {
+                        val byteIndex = outBase + ((bit + b) ushr 3)
+                        quantised[byteIndex] = (quantised[byteIndex].toInt() or (1 shl ((bit + b) and 7))).toByte()
                     }
-                } else {
-                    quantised[base + i] = quantisedValue.toByte()
                 }
             }
         }
@@ -472,7 +505,7 @@ object SafetensorQuantizer {
         // Positional writes, so two workers writing different parts of one tensor cannot race the
         // file pointer -- and the scale tensor, which was planned as a sibling entry, lands in its
         // own region of the file.
-        val valueByteOffset = if (level.packed) start / 2 else start
+        val valueByteOffset = (start / BLOCK) * blockBytes
         writeFully(output, ByteBuffer.wrap(quantised), weightOffset + valueByteOffset)
         writeFully(output, scaleBytes, scaleOffset + (start / BLOCK) * 4)
     }

@@ -177,6 +177,7 @@ class MapDownloadSheet(
         sheet.setOnDismissListener { if (dialog === sheet) dialog = null }
         dialog = sheet
         sheet.show()
+        com.prism.launcher.PrismDirection.apply(sheet)
     }
 
     fun dismiss() {

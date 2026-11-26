@@ -1,16 +1,20 @@
 #include <jni.h>
 #ifdef __ANDROID__
 #include <android/log.h>
-#else
-#include <cstdio>
 #endif
+// Unconditional: the generic quantiser reads and writes with stdio on both platforms, and
+// <android/log.h> does not bring FILE/fopen in behind it.
+#include <cstdio>
 #include <algorithm>
+#include <fstream>
 #include <cctype>
 #include <cmath>
 #include <cstring>
 #include <malloc.h>
 #include <string>
 #include <vector>
+#include <chrono>
+#include <functional>
 
 #include "llama.h"
 #include "ggml-backend.h"
@@ -50,6 +54,8 @@ namespace {
 // across multiple generateResponse() calls, mirroring how LocalAiService
 // keeps a single MediaPipe LlmInferenceSession alive per loaded model path.
 struct GgufContext {
+    /** The file the model came from: the key of its prompt-state cache. */
+    std::string model_path;
     llama_model* model = nullptr;
     llama_context* ctx = nullptr;
     llama_sampler* sampler = nullptr;
@@ -651,6 +657,117 @@ bool run_block(JNIEnv* env, GgufContext* gguf, const llama_vocab* vocab,
 // Shared by nativeGenerate/nativeGenerateStreaming. When callback is non-null,
 // onTokenMid is invoked with each freshly-generated piece as it's sampled;
 // either way the full response text is returned at the end.
+// ── Prompt processing (Models > Compression & MoE > Prompt processing) ─────────────────────────────────────────────
+// The engine-side techniques: a bigger batch (applied when a context is created), prefill layer skipping and forced
+// sparse attention (llama_prism_set_prefill), and a prompt-state cache on disk: a conversation's first prompt reuses
+// the saved state of the longest prefix this model processed before -- a system prompt, a persona, a document --
+// and processes only the rest. The text-side techniques are applied in Kotlin (PromptCompressor) before this.
+static int g_prompt_batch = 0;
+static std::string g_prompt_cache_dir;
+
+static std::string prompt_cache_path(const GgufContext* gguf) {
+    if (g_prompt_cache_dir.empty() || gguf->model_path.empty()) return "";
+    return g_prompt_cache_dir + "/" + std::to_string(std::hash<std::string>{}(gguf->model_path)) + ".pstate";
+}
+
+// Restores the cached state's longest prefix shared with [tokens] into sequence 0; returns how many tokens it covers.
+static int restore_prompt_cache(GgufContext* gguf, const std::vector<llama_token>& tokens) {
+    const std::string path = prompt_cache_path(gguf);
+    if (path.empty()) return 0;
+    std::vector<llama_token> cached(8192);
+    size_t n_cached = 0;
+    if (llama_state_seq_load_file(gguf->ctx, path.c_str(), 0, cached.data(), cached.size(), &n_cached) == 0) return 0;
+    size_t lcp = 0;
+    while (lcp < n_cached && lcp < tokens.size() && cached[lcp] == tokens[lcp]) lcp++;
+    if (lcp + 1 >= tokens.size()) lcp = tokens.size() > 1 ? tokens.size() - 1 : 0;   // something must be decoded
+    if (lcp < 16 || !llama_memory_seq_rm(llama_get_memory(gguf->ctx), 0, (llama_pos) lcp, -1)) {
+        llama_memory_clear(llama_get_memory(gguf->ctx), true);
+        return 0;
+    }
+    LOGI("prompt cache: reused %zu of %zu prompt tokens", lcp, tokens.size());
+    return (int) lcp;
+}
+
+static void save_prompt_cache(GgufContext* gguf, const std::vector<llama_token>& tokens) {
+    const std::string path = prompt_cache_path(gguf);
+    if (path.empty() || tokens.size() < 16) return;
+    llama_state_seq_save_file(gguf->ctx, path.c_str(), 0, tokens.data(), tokens.size());
+}
+
+// One measured, independent prompt for the smoke test: greedy, the chat template applied to [jPrompt] alone, and --
+// with [keepPrefix] -- the previous call's prompt prefix reused (the in-memory form of the prompt-state cache).
+// Returns "processed tokens|prompt tokens|prompt ms|generated tokens|generation ms" then a newline and the text.
+// The caller resets the conversation afterwards: this leaves the memory holding the benchmark's tokens.
+static std::vector<llama_token> g_bench_kv;
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_prism_launcher_messaging_GgufInferenceService_nativeBenchmark(
+        JNIEnv* env, jobject /* thiz */, jlong handle, jstring jPrompt, jint maxTokens, jboolean keepPrefix) {
+    auto* gguf = reinterpret_cast<GgufContext*>(handle);
+    if (!gguf || !gguf->ctx) return env->NewStringUTF("0|0|0|0|0\nError: no model");
+    const char* c = env->GetStringUTFChars(jPrompt, nullptr);
+    std::string user(c ? c : "");
+    if (c) env->ReleaseStringUTFChars(jPrompt, c);
+    const llama_vocab* vocab = llama_model_get_vocab(gguf->model);
+    const char* tmpl = llama_model_chat_template(gguf->model, nullptr);
+    llama_chat_message msg[] = {{"user", user.c_str()}};
+    std::vector<char> buf(user.size() * 2 + 4096);
+    int len = llama_chat_apply_template(tmpl, msg, 1, true, buf.data(), (int) buf.size());
+    if (len < 0) return env->NewStringUTF("0|0|0|0|0\nError: chat template");
+    std::string text(buf.data(), len);
+    std::vector<llama_token> toks(text.size() + 16);
+    int n = llama_tokenize(vocab, text.c_str(), (int) text.size(), toks.data(), (int) toks.size(), true, true);
+    if (n <= 0) return env->NewStringUTF("0|0|0|0|0\nError: tokenize");
+    toks.resize(n);
+    llama_memory_t mem = llama_get_memory(gguf->ctx);
+    size_t keep = 0;
+    if (keepPrefix) {
+        while (keep < g_bench_kv.size() && keep < toks.size() && g_bench_kv[keep] == toks[keep]) keep++;
+        if (keep >= toks.size()) keep = toks.size() - 1;
+        if (keep > 0 && !llama_memory_seq_rm(mem, 0, (llama_pos) keep, -1)) keep = 0;
+    }
+    if (keep == 0) { llama_memory_clear(mem, true); g_bench_kv.clear(); } else g_bench_kv.resize(keep);
+    llama_sampler* smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
+    llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
+    const auto t0 = std::chrono::steady_clock::now();
+    std::string out;
+    int gen = 0;
+    double prompt_ms = 0;
+    bool ok = decode_tokens(gguf->ctx, toks.data() + keep, (int) (toks.size() - keep), (int) keep, false);
+    prompt_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (ok) g_bench_kv.insert(g_bench_kv.end(), toks.begin() + keep, toks.end());
+    const auto t1 = std::chrono::steady_clock::now();
+    int n_past = (int) toks.size();
+    while (ok && gen < maxTokens) {
+        llama_token t = llama_sampler_sample(smpl, gguf->ctx, -1);
+        if (llama_vocab_is_eog(vocab, t)) break;
+        char piece[256];
+        int pl = llama_token_to_piece(vocab, t, piece, sizeof piece, 0, true);
+        if (pl > 0) out.append(piece, pl);
+        gen++;
+        if (!decode_tokens(gguf->ctx, &t, 1, n_past, false)) break;
+        g_bench_kv.push_back(t);
+        n_past++;
+    }
+    const double gen_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
+    llama_sampler_free(smpl);
+    char head[160];
+    snprintf(head, sizeof head, "%d|%d|%.2f|%d|%.2f", (int) (toks.size() - keep), (int) toks.size(), prompt_ms, gen, gen_ms);
+    return env->NewStringUTF((std::string(head) + "\n" + out).c_str());
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_prism_launcher_messaging_GgufInferenceService_nativeSetPromptOptions(
+        JNIEnv* env, jobject /* thiz */, jint batch, jint ffnSkip, jint attnWindow, jint attnSinks, jstring jCacheDir) {
+    g_prompt_batch = batch > 0 ? batch : 0;
+    llama_prism_set_prefill(ffnSkip, attnWindow, attnSinks);
+    g_prompt_cache_dir.clear();
+    if (jCacheDir != nullptr) {
+        const char* c = env->GetStringUTFChars(jCacheDir, nullptr);
+        if (c) { g_prompt_cache_dir = c; env->ReleaseStringUTFChars(jCacheDir, c); }
+    }
+}
+
 std::string run_generation(JNIEnv* env, GgufContext* gguf, const std::string& userText,
                             jint maxTokens, jfloat temperature, jfloat minP,
                             jobject callback, jmethodID onTokenMid, jmethodID onStatsMid,
@@ -706,17 +823,22 @@ std::string run_generation(JNIEnv* env, GgufContext* gguf, const std::string& us
     // into whatever the user is looking at now.
     llama_perf_context_reset(gguf->ctx);
 
+    // The prompt-state cache: a first turn may start from the saved state of a shared prefix.
+    const int reused = is_first ? restore_prompt_cache(gguf, prompt_tokens) : 0;
+    n_past += reused;
+
     bool hard_reset = false;
-    if (!ensure_room(gguf, n_past, static_cast<int>(prompt_tokens.size()))) {
+    if (!ensure_room(gguf, n_past, static_cast<int>(prompt_tokens.size()) - reused)) {
         hard_reset = true;
-    } else if (!decode_tokens(gguf->ctx, prompt_tokens.data(), static_cast<int>(prompt_tokens.size()), n_past, false)) {
+    } else if (!decode_tokens(gguf->ctx, prompt_tokens.data() + reused, static_cast<int>(prompt_tokens.size()) - reused, n_past, false)) {
         // Drop the half-formed turn rather than leaving a user message in the history with no
         // reply after it; the next call would otherwise send that prompt a second time.
         hard_reset = true;
         response = "Error: The model could not process this prompt (decode failed).";
     }
 
-    n_past += static_cast<int>(prompt_tokens.size());
+    n_past += static_cast<int>(prompt_tokens.size()) - reused;
+    if (is_first && !hard_reset) save_prompt_cache(gguf, prompt_tokens);
 
     // The proposal source. Capped: only the recent tail is ever matched, and an unbounded
     // transcript would slowly turn every conversation into a memory leak.
@@ -1491,6 +1613,11 @@ Java_com_prism_launcher_messaging_GgufInferenceService_nativeLoadModel(
     ctx_params.n_ctx = nCtx > 0 ? static_cast<uint32_t>(nCtx) : 2048u;
     ctx_params.n_threads = nThreads > 0 ? nThreads : 4;
     ctx_params.n_threads_batch = ctx_params.n_threads;
+    if (g_prompt_batch > 0) {
+        // Bigger batches (a prompt-processing option): fewer, larger matrix multiplies per prompt.
+        ctx_params.n_batch = std::min<uint32_t>((uint32_t) g_prompt_batch, ctx_params.n_ctx);
+        ctx_params.n_ubatch = ctx_params.n_batch;
+    }
     apply_kv_cache_mode(ctx_params, kvCacheMode);
 
     llama_context* ctx = llama_init_from_model(model, ctx_params);
@@ -1513,6 +1640,7 @@ Java_com_prism_launcher_messaging_GgufInferenceService_nativeLoadModel(
     llama_sampler* sampler = build_sampler_chain(0.05f, 0.7f);
 
     auto* gguf = new GgufContext();
+    gguf->model_path = modelPath;
     gguf->model = model;
     gguf->ctx = ctx;
     gguf->sampler = sampler;
@@ -1759,6 +1887,11 @@ Java_com_prism_launcher_messaging_GgufInferenceService_nativeLoadModelDistribute
     ctx_params.n_ctx = nCtx > 0 ? static_cast<uint32_t>(nCtx) : 2048u;
     ctx_params.n_threads = nThreads > 0 ? nThreads : 4;
     ctx_params.n_threads_batch = ctx_params.n_threads;
+    if (g_prompt_batch > 0) {
+        // Bigger batches (a prompt-processing option): fewer, larger matrix multiplies per prompt.
+        ctx_params.n_batch = std::min<uint32_t>((uint32_t) g_prompt_batch, ctx_params.n_ctx);
+        ctx_params.n_ubatch = ctx_params.n_batch;
+    }
     apply_kv_cache_mode(ctx_params, kvCacheMode);
 
     llama_context* ctx = llama_init_from_model(model, ctx_params);
@@ -1769,6 +1902,7 @@ Java_com_prism_launcher_messaging_GgufInferenceService_nativeLoadModelDistribute
     }
 
     auto* gguf = new GgufContext();
+    gguf->model_path = modelPath;
     gguf->model = model;
     gguf->ctx = ctx;
     gguf->sampler = build_sampler_chain(0.05f, 0.7f);
@@ -2077,6 +2211,794 @@ static bool source_is_quantized(const std::string& path) {
     return quantized;
 }
 
+// ---------------------------------------------------------------------------------------------
+// Architecture-independent quantisation.
+//
+// `llama_model_quantize` BUILDS A llama_model BEFORE IT TOUCHES A SINGLE TENSOR. Its loader reads
+// the file, then `llama_model_create` looks up `general.architecture` in llama.cpp's own table and
+// throws on anything it does not recognise. A video transformer is a diffusion checkpoint, not a
+// language model: Wan's GGUF says "wan" (or carries no architecture at all), so every video file
+// threw and came back as error 1 -- which the Models page showed verbatim as "the quantizer
+// returned error 1". Image GGUFs have the same shape, so this is not a Wan quirk.
+//
+// This path never builds a model. It reads the file's own tensor index, rewrites each quantisable
+// tensor through ggml's own dequantise/quantise kernels, and appends the data to the meta-only
+// header gguf writes. Work happens in row chunks, so peak memory is a few megabytes and a 5 GB
+// text encoder can be requantised on a phone that could never load it whole.
+// ---------------------------------------------------------------------------------------------
+
+/** The per-tensor decision this pass makes, captured before the context's types are rewritten. */
+struct GenericTensor {
+    std::string name;
+    ggml_type sourceType = GGML_TYPE_F32;
+    ggml_type targetType = GGML_TYPE_F32;
+    int64_t ne[GGML_MAX_DIMS] = {1, 1, 1, 1};
+    /** Relative to the data section of the source file. */
+    size_t sourceOffset = 0;
+    size_t sourceBytes = 0;
+    /** Relative to the data section of the output file; filled after the rewrites. */
+    size_t targetOffset = 0;
+    int64_t rows = 1;
+    int64_t rowElements = 1;
+};
+
+/** The ggml type a llama_ftype names, or GGML_TYPE_COUNT when it names none of ours. */
+static ggml_type ftype_to_ggml_type(int ftype) {
+    switch (ftype) {
+        case LLAMA_FTYPE_MOSTLY_Q4_0:   return GGML_TYPE_Q4_0;
+        case LLAMA_FTYPE_MOSTLY_Q8_0:   return GGML_TYPE_Q8_0;
+        case LLAMA_FTYPE_MOSTLY_Q2_K:   return GGML_TYPE_Q2_K;
+        case LLAMA_FTYPE_MOSTLY_Q3_K_S: return GGML_TYPE_Q3_K;
+        case LLAMA_FTYPE_MOSTLY_Q4_K_S: return GGML_TYPE_Q4_K;
+        case LLAMA_FTYPE_MOSTLY_Q4_K_M: return GGML_TYPE_Q4_K;
+        case LLAMA_FTYPE_MOSTLY_Q5_K_M: return GGML_TYPE_Q5_K;
+        case LLAMA_FTYPE_MOSTLY_Q6_K:   return GGML_TYPE_Q6_K;
+        case LLAMA_FTYPE_MOSTLY_Q1_0:   return GGML_TYPE_Q1_0;
+        case LLAMA_FTYPE_MOSTLY_TQ1_0:  return GGML_TYPE_TQ1_0;
+        case LLAMA_FTYPE_MOSTLY_Q2_0:   return GGML_TYPE_Q2_0;
+        case LLAMA_FTYPE_MOSTLY_Q5_Q0:  return GGML_TYPE_Q5_Q0;
+        case LLAMA_FTYPE_MOSTLY_KC3:    return GGML_TYPE_KC3;
+        case LLAMA_FTYPE_MOSTLY_KC4:    return GGML_TYPE_KC4;
+        case LLAMA_FTYPE_MOSTLY_KC5:    return GGML_TYPE_KC5;
+        // The searched form, for checkpoints llama.cpp cannot load (diffusion, video): 4-bit programs with the seed
+        // search sized to the budget (see nativeSetKolmogorovBudget).
+        case LLAMA_FTYPE_MOSTLY_KC_AUTO: return GGML_TYPE_KC4;
+        case LLAMA_FTYPE_MOSTLY_TH3:    return GGML_TYPE_TH3;
+        case LLAMA_FTYPE_MOSTLY_TH4:    return GGML_TYPE_TH4;
+        default:                        return GGML_TYPE_COUNT;
+    }
+}
+
+/**
+ * Sets the GGUF key whose name ends in [suffix], whichever architecture prefix it happens to
+ * carry, and adds `general.<suffix>` when the file has no such key.
+ *
+ * The arch-prefixed form is what llama.cpp writes for some models (`llama.file_type`) while a
+ * diffusion checkpoint may carry none at all. Searching for the suffix updates the key that is
+ * actually there instead of appending a second, ignored one.
+ */
+static void set_kv_by_suffix(gguf_context* ctx, const char* suffix, uint32_t value) {
+    const std::string tail(suffix);
+    const int64_t n = gguf_get_n_kv(ctx);
+    for (int64_t i = 0; i < n; ++i) {
+        const char* key = gguf_get_key(ctx, i);
+        if (key == nullptr) continue;
+        const std::string name(key);
+        if (name.size() >= tail.size() &&
+            name.compare(name.size() - tail.size(), tail.size(), tail) == 0) {
+            // PASS THE COPY, NOT `key`. gguf_get_key points INTO ctx->kv, and
+            // gguf_set_val_u32 removes the existing entry before building the new one -- so `key`
+            // is dangling by the time the setter reads it. That aborted the process inside
+            // std::string's constructor on this project's t5xxl.gguf (`general.file_type`).
+            gguf_set_val_u32(ctx, name.c_str(), value);
+            return;
+        }
+    }
+    gguf_set_val_u32(ctx, ("general." + tail).c_str(), value);
+}
+
+/**
+ * Requantises [inPath] into [outPath] without needing a model implementation.
+ *
+ * Returns false when the source is not a readable GGUF or the output cannot be written; the
+ * caller then reports the original failure. Tensors whose rows cannot be block-quantised, whose
+ * source type has no dequantiser, and every 1-D tensor (norms, biases, scalar scales) are copied
+ * through unchanged -- the same rule llama.cpp applies, for the same reason: a quantised row must
+ * be a whole number of blocks.
+ */
+/**
+ * Records real progress beside the output for the Kotlin watcher.
+ *
+ * `llama_model_quantize` has no callback, but this pass writes the file itself -- so unlike the
+ * old "watch the output grow against an estimate" it can state exactly how much of the tensor data
+ * is done. The estimate was a few percent low on a video model, which parked the bar at 99% for
+ * the last ten minutes of a run.
+ *
+ * Format: `<done>,<total>,<index>,<count>,<layerDone>,<layerTotal>,<name>` in bytes. The first two
+ * fields are the overall position, the next two name the tensor being written, and the last two
+ * give its own percentage -- which is what the page shows as "Layer 12/148 · 61%".
+ */
+static void write_progress(const std::string& path, size_t done, size_t total,
+                           size_t index, size_t count, size_t layerDone, size_t layerTotal,
+                           const char* name) {
+    FILE* f = fopen(path.c_str(), "w");
+    if (f == nullptr) return;
+    fprintf(f, "%zu,%zu,%zu,%zu,%zu,%zu,%s\n", done, total, index, count, layerDone, layerTotal,
+            name == nullptr ? "" : name);
+    fclose(f);
+}
+
+// Whether a GGUF is a language model llama.cpp can load: it carries a tokenizer. Diffusion and video checkpoints do not.
+static bool gguf_is_language_model(const std::string& path) {
+    gguf_init_params gp{};
+    gp.no_alloc = true;
+    gp.ctx = nullptr;
+    gguf_context* g = gguf_init_from_file(path.c_str(), gp);
+    if (g == nullptr) return false;
+    const bool lm = gguf_find_key(g, "tokenizer.ggml.model") >= 0;
+    gguf_free(g);
+    return lm;
+}
+
+static bool generic_quantize(const std::string& inPath, const std::string& outPath, int ftype) {
+    const std::string progressPath = outPath + ".progress";
+    const ggml_type target = ftype_to_ggml_type(ftype);
+    if (target == GGML_TYPE_COUNT) {
+        LOGE("Unsupported quantisation type %d", ftype);
+        return false;
+    }
+
+    gguf_init_params gp{};
+    gp.no_alloc = true;   // metadata and tensor shapes only; the data is read a chunk at a time
+    gp.ctx      = nullptr;
+    gguf_context* src = gguf_init_from_file(inPath.c_str(), gp);
+    if (src == nullptr) {
+        LOGE("Generic quantiser: %s is not a readable GGUF", inPath.c_str());
+        return false;
+    }
+
+    try {
+        const int64_t count = gguf_get_n_tensors(src);
+        if (count <= 0) {
+            LOGE("Generic quantiser: %s holds no tensors", inPath.c_str());
+            gguf_free(src);
+            return false;
+        }
+        const size_t sourceData = gguf_get_data_offset(src);
+        const int64_t targetBlock = ggml_blck_size(target);
+
+        std::vector<GenericTensor> tensors(static_cast<size_t>(count));
+        for (int64_t i = 0; i < count; ++i) {
+            GenericTensor& t = tensors[static_cast<size_t>(i)];
+            t.name         = gguf_get_tensor_name(src, i);
+            t.sourceType   = gguf_get_tensor_type(src, i);
+            t.sourceOffset = gguf_get_tensor_offset(src, i);
+            t.sourceBytes  = gguf_get_tensor_size(src, i);
+            const int64_t* ne = gguf_get_tensor_ne(src, i);
+            for (int d = 0; d < GGML_MAX_DIMS; ++d) t.ne[d] = ne[d];
+            t.rowElements = t.ne[0] > 0 ? t.ne[0] : 1;
+            t.rows = (t.ne[1] > 0 ? t.ne[1] : 1) * (t.ne[2] > 0 ? t.ne[2] : 1) *
+                     (t.ne[3] > 0 ? t.ne[3] : 1);
+
+            const ggml_type_traits* traits = ggml_get_type_traits(t.sourceType);
+            const bool dequantizable = t.sourceType == GGML_TYPE_F32 ||
+                (traits != nullptr && traits->to_float != nullptr);
+            const bool twoDimensional = t.ne[1] > 1 || t.ne[2] > 1 || t.ne[3] > 1;
+            // ne[0] > 0 matters on its own: 0 divides by every block size, and quantising a
+            // zero-width row would produce a tensor with no data that still claims the type.
+            const bool rowFitsBlocks = targetBlock > 0 && t.ne[0] > 0 && t.ne[0] % targetBlock == 0;
+            t.targetType = (twoDimensional && dequantizable && rowFitsBlocks)
+                ? target
+                : t.sourceType;
+        }
+
+        // REWRITE THE TYPES FIRST: the write path computes each tensor's offset from the type and
+        // shape before it, so every offset has to be final by the time the header is serialised.
+        for (const GenericTensor& t : tensors) {
+            if (t.targetType != t.sourceType) {
+                gguf_set_tensor_type(src, t.name.c_str(), t.targetType);
+            }
+        }
+        set_kv_by_suffix(src, ".quantization_version", GGML_QNT_VERSION);
+        set_kv_by_suffix(src, ".file_type", static_cast<uint32_t>(ftype));
+
+        for (size_t i = 0; i < tensors.size(); ++i) {
+            tensors[i].targetOffset = gguf_get_tensor_offset(src, static_cast<int64_t>(i));
+        }
+        // Offsets are relative to the data section, whose position in the OUTPUT file is the
+        // padded size of everything the meta-only write just produced.
+        const size_t metaBytes = gguf_get_meta_size(src);
+
+        if (!gguf_write_to_file(src, outPath.c_str(), /*only_meta =*/ true)) {
+            LOGE("Generic quantiser: could not write the header of %s", outPath.c_str());
+            gguf_free(src);
+            return false;
+        }
+        gguf_free(src);
+        src = nullptr;
+
+        // std::ifstream, not FILE*: its seek takes a 64-bit stream offset on every platform,
+        // where fseek takes a 32-bit long on Windows and would wrap on a multi-gigabyte model.
+        std::ifstream in(inPath, std::ios::binary);
+        if (!in) {
+            LOGE("Generic quantiser: cannot open %s", inPath.c_str());
+            return false;
+        }
+        FILE* out = fopen(outPath.c_str(), "ab");
+        if (out == nullptr) {
+            LOGE("Generic quantiser: cannot append to %s", outPath.c_str());
+            return false;
+        }
+        // The header just written must end exactly where the tensor offsets begin; a mismatch
+        // would shift every tensor by the difference and produce a file that reads as garbage.
+        long headerEnd = ftell(out);
+        if (headerEnd < 0 || static_cast<size_t>(headerEnd) != metaBytes) {
+            LOGE("Generic quantiser: header is %ld bytes, expected %zu", headerEnd, metaBytes);
+            fclose(out);
+            std::remove(outPath.c_str());
+            return false;
+        }
+
+        // 4M elements per chunk: 16 MB of f32 plus the same order of quantised bytes, small
+        // enough to allocate on a phone that is already holding the output file's page cache.
+        constexpr int64_t CHUNK_ELEMENTS = 4 * 1024 * 1024;
+        const std::vector<uint8_t> zeros(64 * 1024, 0);
+        bool ok = true;
+        size_t written = 0;
+
+        // The tensor data section's final size, from the offsets the header just promised.
+        size_t totalData = 0;
+        if (!tensors.empty()) {
+            const GenericTensor& last = tensors.back();
+            totalData = last.targetOffset +
+                static_cast<size_t>(ggml_row_size(last.targetType, last.rowElements)) *
+                static_cast<size_t>(last.rows);
+        }
+        size_t lastReported = 0;
+        write_progress(progressPath, 0, totalData, 0, tensors.size(), 0, 0, "");
+        size_t tensorIndex = 0;
+        size_t layerDone = 0;
+        size_t layerTotal = 0;
+        const char* layerName = "";
+        auto report = [&](size_t done) {
+            const size_t step = 8u * 1024u * 1024u;
+            if (done >= totalData || done - lastReported >= step) {
+                write_progress(progressPath, done, totalData, tensorIndex, tensors.size(),
+                               layerDone, layerTotal, layerName);
+                lastReported = done;
+            }
+        };
+
+        for (const GenericTensor& t : tensors) {
+            if (!ok) break;
+            // Which tensor the next bytes belong to, for the per-layer row.
+            tensorIndex++;
+            layerDone = 0;
+            layerName = t.name.c_str();
+            layerTotal = t.targetType == t.sourceType
+                ? t.sourceBytes
+                : static_cast<size_t>(ggml_row_size(t.targetType, t.rowElements)) *
+                    static_cast<size_t>(t.rows);
+            // Announce every tensor even when it is too small to reach the 8 MB threshold, so the
+            // layer row advances through all of them rather than only the large ones.
+            write_progress(progressPath, written, totalData, tensorIndex, tensors.size(),
+                           0, layerTotal, layerName);
+            lastReported = written;
+            // Pad to the offset the header promised; the gap is alignment only.
+            while (written < t.targetOffset) {
+                const size_t n = std::min(zeros.size(), t.targetOffset - written);
+                if (fwrite(zeros.data(), 1, n, out) != n) { ok = false; break; }
+                written += n;
+            }
+            if (!ok) break;
+
+            if (t.targetType == t.sourceType) {
+                // Copy through: 1-D tensors, types ggml cannot dequantise, and rows that do not
+                // divide into blocks. A raw copy is also the cheapest correct answer.
+                std::vector<uint8_t> buffer(1024 * 1024);
+                size_t left = t.sourceBytes;
+                size_t at = sourceData + t.sourceOffset;
+                while (left > 0) {
+                    const size_t n = std::min(buffer.size(), left);
+                    in.seekg(static_cast<std::streamoff>(at));
+                    in.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(n));
+                    if (!in || fwrite(buffer.data(), 1, n, out) != n) {
+                        ok = false;
+                        break;
+                    }
+                    at += n;
+                    left -= n;
+                    written += n;
+                    layerDone += n;
+                    report(written);
+                }
+                continue;
+            }
+
+            const int64_t sourceRow = static_cast<int64_t>(ggml_row_size(t.sourceType, t.rowElements));
+            const int64_t targetRow = static_cast<int64_t>(ggml_row_size(t.targetType, t.rowElements));
+            const int64_t rowsPerChunk = std::max<int64_t>(1, CHUNK_ELEMENTS / t.rowElements);
+            std::vector<uint8_t> sourceBuffer(static_cast<size_t>(sourceRow * rowsPerChunk));
+            std::vector<uint8_t> targetBuffer(static_cast<size_t>(targetRow * rowsPerChunk));
+            std::vector<float> f32(static_cast<size_t>(t.rowElements * rowsPerChunk));
+            const ggml_type_traits* traits = ggml_get_type_traits(t.sourceType);
+
+            for (int64_t row = 0; row < t.rows && ok; row += rowsPerChunk) {
+                const int64_t rows = std::min(rowsPerChunk, t.rows - row);
+                const int64_t bytes = sourceRow * rows;
+                const int64_t at = static_cast<int64_t>(sourceData + t.sourceOffset) + row * sourceRow;
+                in.seekg(static_cast<std::streamoff>(at));
+                in.read(reinterpret_cast<char*>(sourceBuffer.data()), static_cast<std::streamsize>(bytes));
+                if (!in) {
+                    LOGE("Generic quantiser: short read in %s", t.name.c_str());
+                    ok = false;
+                    break;
+                }
+                if (t.sourceType == GGML_TYPE_F32) {
+                    std::memcpy(f32.data(), sourceBuffer.data(), static_cast<size_t>(bytes));
+                } else {
+                    traits->to_float(sourceBuffer.data(), f32.data(), rows * t.rowElements);
+                }
+                const size_t produced = ggml_quantize_chunk(
+                    t.targetType, f32.data(), targetBuffer.data(), 0, rows, t.rowElements, nullptr);
+                if (produced == 0 || fwrite(targetBuffer.data(), 1, produced, out) != produced) {
+                    LOGE("Generic quantiser: could not write %s", t.name.c_str());
+                    ok = false;
+                    break;
+                }
+                written += produced;
+                layerDone += produced;
+                report(written);
+            }
+        }
+
+        if (fclose(out) != 0) ok = false;
+        if (!ok) {
+            std::remove(outPath.c_str());
+            std::remove(progressPath.c_str());
+            return false;
+        }
+        write_progress(progressPath, totalData, totalData, tensors.size(), tensors.size(),
+                       layerTotal, layerTotal, layerName);
+        std::remove(progressPath.c_str());
+        LOGI("Generic quantiser wrote %s (%zu MB, type %s)",
+             outPath.c_str(), written / (1024 * 1024), ggml_type_name(target));
+        return true;
+    } catch (const std::exception& err) {
+        LOGE("Generic quantiser failed: %s", err.what());
+        if (src != nullptr) gguf_free(src);
+        std::remove(outPath.c_str());
+        std::remove(progressPath.c_str());
+        return false;
+    }
+}
+
+// ── LittleBit for checkpoints llama.cpp cannot load (diffusion, video, audio) ────────────────────────────────────
+
+// The factoriser the language-model quantiser uses (llama.cpp/src/llama-littlebit.cpp). It works on one weight at
+// a time and knows nothing about models, which is exactly what a diffusion GGUF needs: no llama_model, no
+// per-layer type table, just the matrix.
+// The array form, exactly as llama-littlebit.h declares it. MSVC mangles an array parameter differently from the
+// pointer it decays to (`QEA` versus `PEA`), so a pointer declaration here compiles and then fails to link against
+// the exported array-parameter definition -- on Android, where every symbol is visible without a mangled lookup
+// through an import library, the same pair linked without complaint.
+double llama_littlebit_encode(const float * w, int64_t d_in, int64_t d_out, int rank, int itq_iters, int nthread,
+                              std::vector<uint8_t> out[10]);
+int    llama_littlebit_rank(int64_t d_in, int64_t d_out, double bpw, double factor);
+void   llama_littlebit_get_params(double * bpw, int * itq_iters, double * kv_factor);
+
+namespace {
+
+/** One encoded weight: the stub's shape and the rank its two paths were fitted at. */
+struct LbGroup {
+    int64_t d_in  = 0;
+    int64_t d_out = 0;
+    int rank      = 0;
+    size_t stubBytes = 0;
+    int source    = -1;
+    size_t sourceOffset = 0;
+};
+
+/** Where one written tensor's bytes come from: a copied source tensor, or one slot of an encoded group. */
+struct LbOut {
+    std::string name;
+    size_t bytes   = 0;
+    size_t offset  = 0;    // in the output's data section
+    int source     = -1;   // >= 0: copy this source tensor
+    int group      = -1;   // >= 0: an encoded weight; slot says which of the 11 tensors this is
+    int groupIndex = 0;
+};
+
+/** Whether a weight is worth factoring: a 2-D matrix with whole LittleBit rows, not an embedding or a scale. */
+static bool lb_name_eligible(const std::string & name) {
+    if (name.find(".lb") != std::string::npos) return false;   // a factor this pass wrote
+    static const char * skip[] = { "embed", "token_embd", "position", "norm", "bias", "rope", "time_embed" };
+    for (const char * s : skip) {
+        if (name.find(s) != std::string::npos) return false;
+    }
+    const size_t n = name.size();
+    const bool weight = n >= 7 && name.compare(n - 7, 7, ".weight") == 0;
+    const bool w      = n >= 2 && name.compare(n - 2, 2, ".w") == 0;
+    return weight || w;
+}
+
+/**
+ * Encodes the weights of [inPath] into LittleBit form and writes [outPath].
+ *
+ * The output holds one stub per encoded weight (type lb, the same shape, d_in*d_out/256 bytes) plus the factors
+ * beside it as `<name>.lb{0,1}.{v,u,g,l,h}`, which is the layout `ggml_lb_attach` reads. Everything else -- norms,
+ * embeddings, biases, rows that are not whole LittleBit blocks -- is copied unchanged, so the file stays a complete
+ * checkpoint for its own runtime.
+ */
+static bool generic_littlebit(const std::string & inPath, const std::string & outPath, int ftype, int threads) {
+    const std::string progressPath = outPath + ".progress";
+    double bpw = 2.0;
+    int itq = 0;
+    double kvf = 1.0;
+    llama_littlebit_get_params(&bpw, &itq, &kvf);
+    if (bpw <= 0) bpw = 2.0;
+
+    gguf_init_params gp{};
+    gp.no_alloc = true;
+    gp.ctx      = nullptr;
+    gguf_context * src = gguf_init_from_file(inPath.c_str(), gp);
+    if (src == nullptr) {
+        LOGE("LittleBit: %s is not a readable GGUF", inPath.c_str());
+        return false;
+    }
+    ggml_context * meta = nullptr;
+    FILE * out = nullptr;
+    try {
+        const int64_t count = gguf_get_n_tensors(src);
+        if (count <= 0) {
+            LOGE("LittleBit: %s holds no tensors", inPath.c_str());
+            gguf_free(src);
+            return false;
+        }
+        const size_t sourceData = gguf_get_data_offset(src);
+
+        std::vector<LbGroup> groups;
+        // Filled in below; a file with no factorable weight must not be written as a copy and reported as a
+        // LittleBit model.
+        std::vector<LbOut>   outs;
+        std::vector<int>     groupOf(static_cast<size_t>(count), -1);
+        outs.reserve(static_cast<size_t>(count));
+
+        for (int64_t i = 0; i < count; ++i) {
+            const int64_t * ne = gguf_get_tensor_ne(src, i);
+            const ggml_type type = gguf_get_tensor_type(src, i);
+            const std::string name = gguf_get_tensor_name(src, i);
+            const ggml_type_traits * traits = ggml_get_type_traits(type);
+            const bool readable = type == GGML_TYPE_F32 || (traits != nullptr && traits->to_float != nullptr);
+            const bool matrix = ne[0] > 0 && ne[1] > 1 && ne[2] <= 1 && ne[3] <= 1;
+
+            LbGroup g;
+            if (readable && matrix && ne[0] % 256 == 0 && ne[0] >= 256 && ne[1] >= 8 && lb_name_eligible(name)) {
+                g.d_in  = ne[0];
+                g.d_out = ne[1];
+                const double factor = (name.find("k_proj") != std::string::npos ||
+                                       name.find("attn_k") != std::string::npos) ? kvf : 1.0;
+                g.rank  = llama_littlebit_rank(g.d_in, g.d_out, bpw, factor);
+                g.stubBytes = static_cast<size_t>(g.d_in * g.d_out / 256);
+                g.source = static_cast<int>(i);
+                g.sourceOffset = gguf_get_tensor_offset(src, i);
+            }
+            if (g.d_in == 0) {
+                LbOut o;
+                o.name = name;
+                o.bytes = gguf_get_tensor_size(src, i);
+                o.source = static_cast<int>(i);
+                outs.push_back(std::move(o));
+                continue;
+            }
+            groupOf[static_cast<size_t>(i)] = static_cast<int>(groups.size());
+            groups.push_back(g);
+            const int gi = static_cast<int>(groups.size()) - 1;
+            const int64_t wv = (g.d_in + 31) / 32;
+            const int64_t wu = (g.rank + 31) / 32;
+            struct { const char * suffix; ggml_type type; int64_t ne[2]; } parts[] = {
+                { "",          GGML_TYPE_LB,   { g.d_in, g.d_out } },
+                { ".lb0.v",     GGML_TYPE_I32,  { wv, g.rank } },
+                { ".lb0.u",     GGML_TYPE_I32,  { wu, g.d_out } },
+                { ".lb0.g",     GGML_TYPE_F16,  { g.d_in, 1 } },
+                { ".lb0.l",     GGML_TYPE_F16,  { g.rank, 1 } },
+                { ".lb0.h",     GGML_TYPE_F16,  { g.d_out, 1 } },
+                { ".lb1.v",     GGML_TYPE_I32,  { wv, g.rank } },
+                { ".lb1.u",     GGML_TYPE_I32,  { wu, g.d_out } },
+                { ".lb1.g",     GGML_TYPE_F16,  { g.d_in, 1 } },
+                { ".lb1.l",     GGML_TYPE_F16,  { g.rank, 1 } },
+                { ".lb1.h",     GGML_TYPE_F16,  { g.d_out, 1 } },
+            };
+            for (int s = 0; s < 11; ++s) {
+                LbOut o;
+                o.name   = name + parts[s].suffix;
+                o.bytes  = parts[s].ne[1] > 1
+                    ? static_cast<size_t>(ggml_row_size(parts[s].type, parts[s].ne[0]) * parts[s].ne[1])
+                    : static_cast<size_t>(ggml_row_size(parts[s].type, parts[s].ne[0]));
+                o.group      = gi;
+                o.groupIndex = s;
+                outs.push_back(std::move(o));
+            }
+        }
+
+        if (groups.empty()) {
+            LOGE("LittleBit: %s holds no 2-D weight with a 256-wide row, so there is nothing to factor",
+                 inPath.c_str());
+            gguf_free(src);
+            return false;
+        }
+
+        // The header is built from tensor metadata alone: shapes and types, no data.
+        ggml_init_params mp = {
+            /*.mem_size   =*/ static_cast<size_t>(ggml_tensor_overhead() * (outs.size() + 8) + 4096),
+            /*.mem_buffer =*/ nullptr,
+            /*.no_alloc   =*/ true,
+        };
+        meta = ggml_init(mp);
+        if (meta == nullptr) {
+            LOGE("LittleBit: could not build the tensor table for %s", outPath.c_str());
+            gguf_free(src);
+            return false;
+        }
+        gguf_context * dst = gguf_init_empty();
+        gguf_set_kv(dst, src);
+        set_kv_by_suffix(dst, ".file_type", static_cast<uint32_t>(ftype));
+        set_kv_by_suffix(dst, ".quantization_version", GGML_QNT_VERSION);
+
+        for (size_t i = 0; i < outs.size(); ++i) {
+            const LbOut & o = outs[i];
+            ggml_tensor * t = nullptr;
+            if (o.group < 0) {
+                const int64_t * ne = gguf_get_tensor_ne(src, o.source);
+                const int64_t ne3 = ne[2] > 0 ? ne[2] : 1;
+                const int64_t ne4 = ne[3] > 0 ? ne[3] : 1;
+                t = ggml_new_tensor_4d(meta, gguf_get_tensor_type(src, o.source), ne[0], ne[1], ne3, ne4);
+            } else {
+                const LbGroup & g = groups[static_cast<size_t>(o.group)];
+                switch (o.groupIndex) {
+                    case 0:  t = ggml_new_tensor_2d(meta, GGML_TYPE_LB, g.d_in, g.d_out); break;
+                    case 1: case 6: t = ggml_new_tensor_2d(meta, GGML_TYPE_I32, (g.d_in + 31) / 32, g.rank); break;
+                    case 2: case 7: t = ggml_new_tensor_2d(meta, GGML_TYPE_I32, (g.rank + 31) / 32, g.d_out); break;
+                    case 3: case 8: t = ggml_new_tensor_1d(meta, GGML_TYPE_F16, g.d_in); break;
+                    case 4: case 9: t = ggml_new_tensor_1d(meta, GGML_TYPE_F16, g.rank); break;
+                    default:        t = ggml_new_tensor_1d(meta, GGML_TYPE_F16, g.d_out); break;
+                }
+            }
+            ggml_set_name(t, o.name.c_str());
+            gguf_add_tensor(dst, t);
+        }
+
+        for (size_t i = 0; i < outs.size(); ++i) {
+            outs[i].bytes  = gguf_get_tensor_size(dst, static_cast<int64_t>(i));
+            outs[i].offset = gguf_get_tensor_offset(dst, static_cast<int64_t>(i));
+        }
+
+        const size_t metaBytes = gguf_get_meta_size(dst);
+        if (!gguf_write_to_file(dst, outPath.c_str(), /*only_meta =*/ true)) {
+            LOGE("LittleBit: could not write the header of %s", outPath.c_str());
+            gguf_free(dst);
+            gguf_free(src);
+            return false;
+        }
+        gguf_free(dst);
+
+        std::ifstream in(inPath, std::ios::binary);
+        if (!in) {
+            LOGE("LittleBit: cannot open %s", inPath.c_str());
+            gguf_free(src);
+            return false;
+        }
+        out = fopen(outPath.c_str(), "ab");
+        if (out == nullptr) {
+            LOGE("LittleBit: cannot append to %s", outPath.c_str());
+            gguf_free(src);
+            return false;
+        }
+        const long headerEnd = ftell(out);
+        if (headerEnd < 0 || static_cast<size_t>(headerEnd) != metaBytes) {
+            LOGE("LittleBit: header is %ld bytes, expected %zu", headerEnd, metaBytes);
+            fclose(out);
+            std::remove(outPath.c_str());
+            gguf_free(src);
+            return false;
+        }
+
+        const std::vector<uint8_t> zeros(64 * 1024, 0);
+        const int nthreads = threads > 0 ? threads : 4;
+        size_t written = 0;
+        bool ok = true;
+        const size_t totalData = outs.empty() ? 0 : outs.back().offset + outs.back().bytes;
+        write_progress(progressPath, 0, totalData, 0, outs.size(), 0, 0, "");
+
+        // The header fixed every tensor's offset; a gap between two of them is alignment, and is zero-filled.
+        auto pad_to = [&](size_t target) -> bool {
+            while (written < target) {
+                const size_t n = std::min(zeros.size(), target - written);
+                if (fwrite(zeros.data(), 1, n, out) != n) return false;
+                written += n;
+            }
+            return written == target;
+        };
+
+        for (size_t i = 0; i < outs.size() && ok; ) {
+            const LbOut & o = outs[i];
+            if (!pad_to(o.offset)) {
+                LOGE("LittleBit: could not align %s in %s", o.name.c_str(), outPath.c_str());
+                ok = false;
+                break;
+            }
+
+            if (o.group < 0) {
+                std::vector<uint8_t> buffer(1024 * 1024);
+                size_t left = o.bytes;
+                size_t at   = sourceData + gguf_get_tensor_offset(src, o.source);
+                while (left > 0 && ok) {
+                    const size_t n = std::min(buffer.size(), left);
+                    in.seekg(static_cast<std::streamoff>(at));
+                    in.read(reinterpret_cast<char *>(buffer.data()), static_cast<std::streamsize>(n));
+                    if (!in || fwrite(buffer.data(), 1, n, out) != n) {
+                        LOGE("LittleBit: could not copy %s", o.name.c_str());
+                        ok = false;
+                        break;
+                    }
+                    at += n;
+                    left -= n;
+                    written += n;
+                }
+                ++i;
+                continue;
+            }
+
+            const LbGroup & g = groups[static_cast<size_t>(o.group)];
+            const size_t elements = static_cast<size_t>(g.d_in * g.d_out);
+            std::vector<float> w(elements);
+            const ggml_type stype = gguf_get_tensor_type(src, g.source);
+            const ggml_type_traits * traits = ggml_get_type_traits(stype);
+            const int64_t rowsPerChunk = std::max<int64_t>(1, 4194304 / g.d_in);
+            const size_t sourceRow = static_cast<size_t>(ggml_row_size(stype, g.d_in));
+            std::vector<uint8_t> rowBuffer(sourceRow * static_cast<size_t>(rowsPerChunk));
+            for (int64_t row = 0; row < g.d_out && ok; row += rowsPerChunk) {
+                const int64_t rows = std::min<int64_t>(rowsPerChunk, g.d_out - row);
+                const size_t bytes = sourceRow * static_cast<size_t>(rows);
+                in.seekg(static_cast<std::streamoff>(sourceData + g.sourceOffset + static_cast<size_t>(row) * sourceRow));
+                in.read(reinterpret_cast<char *>(rowBuffer.data()), static_cast<std::streamsize>(bytes));
+                if (!in) {
+                    LOGE("LittleBit: short read in %s", o.name.c_str());
+                    ok = false;
+                    break;
+                }
+                if (stype == GGML_TYPE_F32) {
+                    std::memcpy(w.data() + row * g.d_in, rowBuffer.data(), bytes);
+                } else {
+                    traits->to_float(rowBuffer.data(), w.data() + row * g.d_in, rows * g.d_in);
+                }
+            }
+            if (!ok) break;
+
+            std::vector<uint8_t> blobs[10];
+            const double err = llama_littlebit_encode(w.data(), g.d_in, g.d_out, g.rank, itq, nthreads, blobs);
+            write_progress(progressPath, written, totalData, i, outs.size(), 0, 0, o.name.c_str());
+            LOGI("LittleBit: %s [%lld x %lld] rank %d, relative error %.4f", o.name.c_str(),
+                 (long long) g.d_out, (long long) g.d_in, g.rank, err);
+            std::vector<float>().swap(w);
+
+            for (int k = 0; k < 11 && ok; ++k) {
+                const LbOut & part = outs[i + static_cast<size_t>(k)];
+                if (!pad_to(part.offset)) {
+                    ok = false;
+                    break;
+                }
+                const uint8_t * data = nullptr;
+                size_t size = part.bytes;
+                if (k == 0) {
+                    // The stub itself: nothing but a placeholder whose size fixes the weight's shape.
+                    data = zeros.data();
+                    if (size > zeros.size()) {
+                        // Large stubs are written straight from the zero buffer in pieces.
+                        size_t left = size;
+                        while (left > 0) {
+                            const size_t n = std::min(zeros.size(), left);
+                            if (fwrite(zeros.data(), 1, n, out) != n) { ok = false; break; }
+                            left -= n;
+                            written += n;
+                        }
+                        if (!ok) break;
+                        continue;
+                    }
+                } else {
+                    const int p = (k - 1) / 5;
+                    const int s = (k - 1) % 5;
+                    const std::vector<uint8_t> & blob = blobs[p * 5 + s];
+                    if (blob.size() != part.bytes) {
+                        LOGE("LittleBit: %s wrote %zu bytes, header promised %zu", part.name.c_str(), blob.size(), part.bytes);
+                        ok = false;
+                        break;
+                    }
+                    data = blob.data();
+                }
+                if (fwrite(data, 1, size, out) != size) {
+                    LOGE("LittleBit: could not write %s", part.name.c_str());
+                    ok = false;
+                    break;
+                }
+                written += size;
+            }
+            i += 11;
+        }
+
+        fclose(out);
+        out = nullptr;
+        ggml_free(meta);
+        meta = nullptr;
+        gguf_free(src);
+        src = nullptr;
+        std::remove(progressPath.c_str());
+        if (!ok || written != totalData) {
+            LOGE("LittleBit: %s is incomplete (%zu of %zu bytes)", outPath.c_str(), written, totalData);
+            std::remove(outPath.c_str());
+            return false;
+        }
+        LOGI("LittleBit encoded %s into %s (%zu MB, %zu weights)", inPath.c_str(), outPath.c_str(),
+             written / (1024 * 1024), groups.size());
+        return true;
+    } catch (const std::exception & error) {
+        LOGE("LittleBit: %s", error.what());
+        if (out != nullptr) fclose(out);
+        if (meta != nullptr) ggml_free(meta);
+        if (src != nullptr) gguf_free(src);
+        std::remove(outPath.c_str());
+        std::remove(progressPath.c_str());
+        return false;
+    } catch (...) {
+        if (out != nullptr) fclose(out);
+        if (meta != nullptr) ggml_free(meta);
+        if (src != nullptr) gguf_free(src);
+        std::remove(outPath.c_str());
+        std::remove(progressPath.c_str());
+        return false;
+    }
+}
+
+} // namespace
+
+// Kolmogorov-coded weights: the user's time budget for the search (ggml-quants.c).
+extern "C" {
+    void ggml_kc_set_budget(double seconds);
+    void ggml_kc_set_search_seeds(int seeds);
+    void ggml_kc_set_palette(const uint16_t * seeds, int n);
+}
+
+// LittleBit / LittleBit-2: target bits per weight, Joint-ITQ iterations, K/V rank multiplier (llama.h).
+extern "C" JNIEXPORT void JNICALL
+Java_com_prism_launcher_quant_PrismQuantizer_nativeSetLittleBit(JNIEnv* /* env */, jobject /* thiz */, jdouble bpw, jint itq, jdouble kvFactor) {
+    llama_littlebit_params((double) bpw, (int32_t) itq, (double) kvFactor);
+}
+
+// A LittleBit checkpoint (reference safetensors format) grafted onto a base GGUF of the same model (llama.h).
+extern "C" JNIEXPORT jint JNICALL
+Java_com_prism_launcher_quant_PrismQuantizer_nativeImportLittleBit(JNIEnv* env, jobject /* thiz */, jstring jBase, jobjectArray jFiles, jstring jOut) {
+    auto str = [&](jstring s) { const char* c = env->GetStringUTFChars(s, nullptr); std::string r(c ? c : ""); if (c) env->ReleaseStringUTFChars(s, c); return r; };
+    const std::string base = str(jBase), out = str(jOut);
+    std::vector<std::string> files;
+    const jsize n = env->GetArrayLength(jFiles);
+    for (jsize i = 0; i < n; ++i) {
+        auto js = (jstring) env->GetObjectArrayElement(jFiles, i);
+        files.push_back(str(js));
+        env->DeleteLocalRef(js);
+    }
+    std::vector<const char*> ptrs;
+    for (auto& f : files) ptrs.push_back(f.c_str());
+    ensure_backend_init();
+    return (jint) llama_littlebit_import(base.c_str(), ptrs.data(), (int32_t) ptrs.size(), out.c_str());
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_prism_launcher_quant_PrismQuantizer_nativeSetKolmogorovBudget(JNIEnv* /* env */, jobject /* thiz */, jdouble seconds, jint seeds) {
+    ggml_kc_set_budget((double) seconds);
+    ggml_kc_set_palette(nullptr, 0);   // a llama.cpp encode's last layer palette must not carry over
+    ggml_kc_set_search_seeds((int) seeds);
+}
+
 extern "C" JNIEXPORT jint JNICALL
 Java_com_prism_launcher_quant_PrismQuantizer_nativeQuantize(
         JNIEnv* env, jobject /* thiz */, jstring jInPath, jstring jOutPath, jint jFtype, jint jThreads) {
@@ -2093,6 +3015,41 @@ Java_com_prism_launcher_quant_PrismQuantizer_nativeQuantize(
 
     if (inPath.empty() || outPath.empty()) {
         return -1;
+    }
+
+    // THE INDEPENDENT PASS GOES FIRST, AND FOR A REASON THAT IS ABOUT CRASHES RATHER THAN SPEED.
+    // `llama_model_quantize` builds a llama_model before it reads a tensor, and its loader does not
+    // politely fail on an architecture it does not know: some paths return an error, others abort
+    // the process. A video transformer is a diffusion checkpoint, so sending it down that path to
+    // "see if it works" is a gamble with the user's render. This pass has no opinion about the
+    // architecture at all -- it only reads tensor shapes -- so it is the safe thing to try first.
+    // The llama.cpp path remains below as the fallback for a GGUF this cannot index.
+    // EXCEPT for the methods that only exist per layer of a language model. LittleBit / LittleBit-2 factor each
+    // attention and feed-forward weight of a transformer block (the generic pass does not know the type and declines
+    // it), and the searched Kolmogorov form's Levin search lives in llama.cpp's quantiser; the generic pass would
+    // encode every tensor with fixed 4-bit programs instead. A GGUF with a tokenizer is a language model llama.cpp
+    // can load, so for those two the generic pass is skipped.
+    const bool per_layer = jFtype == LLAMA_FTYPE_MOSTLY_LITTLEBIT || jFtype == LLAMA_FTYPE_MOSTLY_LITTLEBIT2 ||
+        (jFtype == LLAMA_FTYPE_MOSTLY_KC_AUTO && gguf_is_language_model(inPath));
+    if (!per_layer && generic_quantize(inPath, outPath, static_cast<int>(jFtype))) {
+        return 0;
+    }
+    std::remove(outPath.c_str());
+    // WHAT CONSUMES A LITTLEBIT WEIGHT. llama.cpp registers the factors while it loads its block tensors
+    // (llama_littlebit_attach); stable-diffusion.cpp now does the same at the read it converts from
+    // (ggml_lb_attach in model_loader.cpp), which is what makes an image or video checkpoint runnable. A file
+    // with a tokenizer goes through llama.cpp's quantiser, because only that knows which tensors are
+    // language-model weights; everything else is encoded weight by weight below.
+    if ((jFtype == LLAMA_FTYPE_MOSTLY_LITTLEBIT || jFtype == LLAMA_FTYPE_MOSTLY_LITTLEBIT2) && !gguf_is_language_model(inPath)) {
+        // A checkpoint llama.cpp cannot load -- an image or video transformer -- is encoded here, without a
+        // llama_model: the same factoriser, one weight at a time. Its runtime (stable-diffusion.cpp) registers the
+        // factors while it loads the file (ggml_lb_attach), so the result runs, it is not a placeholder.
+        if (generic_littlebit(inPath, outPath, static_cast<int>(jFtype), static_cast<int>(jThreads))) {
+            return 0;
+        }
+        std::remove(outPath.c_str());
+        LOGE("LittleBit could not encode %s", inPath.c_str());
+        return -2;
     }
 
     llama_model_quantize_params params = llama_model_quantize_default_params();
@@ -2133,6 +3090,9 @@ Java_com_prism_launcher_quant_PrismQuantizer_nativeQuantize(
         // for the host at all, and the DLL in nativeLibs was whatever an earlier source had produced.
         // The macro is defined for both platforms at the head of this file; that is what it is for.
         LOGE("llama_model_quantize failed (%u) for %s", rc, inPath.c_str());
+        // Nothing usable was produced; leaving a partial file would offer the user a model that can
+        // only fail to load, and the caller already deletes it -- this keeps the two in agreement.
+        std::remove(outPath.c_str());
     }
     return static_cast<jint>(rc);
 }

@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.app.KeyguardManager
 import android.os.Build
 import com.prism.launcher.PrismLogger
 import com.prism.launcher.PrismSettings
@@ -13,10 +14,11 @@ import com.prism.launcher.PrismSettings
  *
  * ## The mechanism, and its one honest limitation
  *
- * The screen going off arms the lock; the screen coming on shows it. `ACTION_SCREEN_ON` and
- * `ACTION_SCREEN_OFF` cannot be declared in a manifest -- Android requires them to be registered at
- * runtime -- so [install] is called from the Application, which is alive for as long as the launcher
- * is.
+ * The screen going off arms the lock. A screen coming on with a secure system keyguard waits for
+ * `ACTION_USER_PRESENT`, so Prism's lock appears after Android's, not instead of it. With no secure
+ * keyguard there is nothing to wait for and the lock appears immediately. These broadcasts cannot
+ * be declared in a manifest -- Android requires them to be registered at runtime -- so [install] is
+ * called from the Application, which is alive for as long as the launcher is.
  *
  * **This does not replace the keyguard.** Nothing can; there has been no API for it since Android 5.
  * If the system lock is a PIN, the user unlocks twice. Setting the system lock to None or Swipe
@@ -66,7 +68,13 @@ object LockGate {
             override fun onReceive(ignored: Context?, intent: Intent?) {
                 when (intent?.action) {
                     Intent.ACTION_SCREEN_OFF -> arm(context)
-                    Intent.ACTION_SCREEN_ON -> show(context)
+                    Intent.ACTION_SCREEN_ON -> {
+                        // With a secure system lock, showing over the keyguard would make the user
+                        // unlock Prism before Android. Wait for ACTION_USER_PRESENT instead. A
+                        // swipe-only keyguard has nothing to authenticate, so show immediately.
+                        if (!hasSecureKeyguard(context)) show(context)
+                    }
+                    Intent.ACTION_USER_PRESENT -> show(context)
                 }
             }
         }
@@ -77,6 +85,7 @@ object LockGate {
                 IntentFilter().apply {
                     addAction(Intent.ACTION_SCREEN_OFF)
                     addAction(Intent.ACTION_SCREEN_ON)
+                    addAction(Intent.ACTION_USER_PRESENT)
                 }
             )
             receiver = watcher
@@ -91,6 +100,19 @@ object LockGate {
 
     private fun show(context: Context) {
         if (!locked || showing || !enabled(context)) return
+        launch(context)
+    }
+
+    /**
+     * Bring the lock back after another app was opened while it was active.
+     *
+     * Unlike [showIfLocked], this does not trust the "already showing" flag. The accessibility
+     * guard calls it precisely because a different app has just become visible, so the flag can
+     * be stale for the length of an activity transition.
+     */
+    fun reassert(context: Context) {
+        if (!locked || !enabled(context)) return
+        showing = false
         launch(context)
     }
 
@@ -112,6 +134,7 @@ object LockGate {
     private fun launch(context: Context) {
         showing = true
         showingSince = android.os.SystemClock.elapsedRealtime()
+        LockGuardService.start(context)
         runCatching {
             context.applicationContext.startActivity(
                 Intent(context.applicationContext, PrismLockActivity::class.java).apply {
@@ -130,16 +153,18 @@ object LockGate {
     }
 
     /** The lock activity reporting that it is on screen, which keeps the retry grace honest. */
-    fun markShown() {
+    fun markShown(context: Context) {
         showing = true
         showingSince = android.os.SystemClock.elapsedRealtime()
+        LockGuardService.start(context)
     }
 
     /** The lock activity reporting that it let the user in. */
-    fun markUnlocked() {
+    fun markUnlocked(context: Context) {
         locked = false
         showing = false
         showingSince = 0L
+        LockGuardService.sync(context)
     }
 
     /** The lock activity reporting that it is gone without unlocking (it was never configured). */
@@ -149,10 +174,11 @@ object LockGate {
     }
 
     /** Lets Settings turn the lock off without leaving stale state behind. */
-    fun reset() {
+    fun reset(context: Context) {
         locked = false
         showing = false
         showingSince = 0L
+        LockGuardService.sync(context)
     }
 
     /** Locks immediately, without waiting for the screen to go off. */
@@ -161,6 +187,11 @@ object LockGate {
         locked = true
         launch(context)
     }
+
+    private fun hasSecureKeyguard(context: Context): Boolean = runCatching {
+        val manager = context.getSystemService(KeyguardManager::class.java)
+        manager?.isKeyguardLocked == true && manager.isDeviceSecure
+    }.getOrDefault(false)
 
     private fun enabled(context: Context): Boolean =
         PrismSettings.getLockScreenEnabled() && LockStore.isEnabled()

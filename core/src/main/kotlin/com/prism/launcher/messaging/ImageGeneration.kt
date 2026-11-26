@@ -91,6 +91,24 @@ interface ImageGenerator {
 }
 
 /**
+ * An image engine that can honour a caller's render-step budget.
+ *
+ * Steps are deliberately a separate capability rather than another parameter every engine has to
+ * accept: MediaPipe's create-and-generate has no step schedule, a cloud endpoint has no steps, and
+ * Nora is not a diffusion sampler. Only engines that genuinely have a sampler implement this, and
+ * [ImageGeneration] falls back to the ordinary path for every other engine.
+ */
+interface StepImageGenerator {
+    fun generateWithSteps(
+        prompt: String,
+        onStage: ((String) -> Unit)? = null,
+        onProgress: ((Float) -> Unit)? = null,
+        size: ImageSize? = null,
+        steps: Int? = null,
+    ): PrismImage?
+}
+
+/**
  * The registry of engines and the one call a UI needs.
  *
  * Engines register themselves at startup. Android adds MediaPipe from its own module; :core
@@ -153,9 +171,11 @@ object ImageGeneration {
     /**
      * Which engine can draw with the image model the Models page has active, or null when none is.
      *
-     * The three local shapes are distinguishable by the path alone: the cloud sentinel, a folder (a
-     * ModelCraft artifact, which is a directory holding `image_model.json`), and a single file (a
-     * diffusion checkpoint).
+     * Four local shapes are distinguishable by the path alone: the cloud sentinel, a folder (a
+     * ModelCraft artifact, which is a directory holding `image_model.json`), a MediaPipe `.task`
+     * bundle, and a single diffusion checkpoint. Only the last two are files, and they are not
+     * interchangeable: MediaPipe cannot open a checkpoint, and stable-diffusion.cpp cannot open a
+     * `.task`.
      */
     fun engineIdForActiveModel(): String? {
         val path = PrismSettings.getLocalImageModelPath()
@@ -165,6 +185,7 @@ object ImageGeneration {
             path == PrismSettings.CLOUD_MODEL_SENTINEL -> "cloud"
             path.isBlank() -> null
             File(path).isDirectory -> "modelcraft"
+            path.endsWith(".task", ignoreCase = true) -> "mediapipe"
             else -> "sdcpp"
         }
     }
@@ -193,6 +214,8 @@ object ImageGeneration {
         onStage: ((String) -> Unit)? = null,
         onProgress: ((Float) -> Unit)? = null,
         size: ImageSize? = null,
+        /** The caller's sampler steps, where the chosen engine has a real sampler. */
+        steps: Int? = null,
     ): Result {
         val started = System.currentTimeMillis()
         val engine = engineId?.let { engines[it] } ?: preferred()
@@ -206,7 +229,11 @@ object ImageGeneration {
         if (prompt.isBlank()) return Result(null, engine.label, "Nothing to draw.", 0)
 
         return runCatching {
-            val image = engine.generate(prompt, onStage, onProgress, size)
+            val image = if (engine is StepImageGenerator) {
+                engine.generateWithSteps(prompt, onStage, onProgress, size, steps)
+            } else {
+                engine.generate(prompt, onStage, onProgress, size)
+            }
             Result(
                 image = image,
                 engine = engine.label,

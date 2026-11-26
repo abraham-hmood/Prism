@@ -137,9 +137,28 @@ class MiningService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    /** Why mining may not run right now, or null when it may. */
+    private fun miningRefusal(): String? {
+        if (com.prism.launcher.platform.DeviceClass.onHeadset(this) && !PrismSettings.getMiningOnHeadset()) {
+            return "mining is off on headsets; turn it on in Settings > Wallet"
+        }
+        com.prism.core.LongJobGate.refusal("Mining")?.let { return it }
+        return null
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             stopMining()
+            return START_NOT_STICKY
+        }
+
+        // Phase 7: the device's budget comes before hashing. A headset is off unless the user turned
+        // mining on for it; anywhere, a device already near throttling stops background work before
+        // Android cuts the clocks — which is the difference between a warm handset and a stutter.
+        val refusal = miningRefusal()
+        if (refusal != null) {
+            PrismLogger.logWarning("Mining", "refused to start: $refusal")
+            stopSelf()
             return START_NOT_STICKY
         }
 

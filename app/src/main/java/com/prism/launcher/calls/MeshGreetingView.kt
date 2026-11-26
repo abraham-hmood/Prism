@@ -205,7 +205,7 @@ class MeshGreetingView(
             setBackgroundColor(IosUi.cardBackground(context))
         }
         voices = MeshGreeting.voices()
-        val spinner = Spinner(context, Spinner.MODE_DROPDOWN).apply {
+        val spinner = com.prism.launcher.PrismSpinner(context, Spinner.MODE_DROPDOWN).apply {
             adapter = ThemedVoiceAdapter(context, voices)
             setPopupBackgroundDrawable(GradientDrawable().apply {
                 cornerRadius = d(12).toFloat()

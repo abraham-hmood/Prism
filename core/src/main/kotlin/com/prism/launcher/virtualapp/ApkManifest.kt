@@ -98,6 +98,9 @@ class ApkManifest private constructor(
             else -> 4
         }
 
+        /** Parses an already-extracted binary `AndroidManifest.xml`, or null if it cannot be read. */
+        fun parse(raw: ByteArray): ApkManifest? = runCatching { Parser(raw).parse() }.getOrNull()
+
         /** Reads and parses the manifest, or null if the APK has none this parser can read. */
         fun read(apk: File): ApkManifest? {
             val raw = runCatching {

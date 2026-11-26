@@ -111,6 +111,9 @@ dependencies {
 
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
+    // AetherCortex brains hold ~200 MB each after a pass (Phase 6's loops add ~18 MB of that), and the
+    // development and sharing tests build two at once: more than the 512 MB default test heap.
+    maxHeapSize = "1g"
 
     // So NativeParityTest can actually load nora_conv when :desktop has built it. The parity
     // test skips (loudly) when it is absent, which is the case on any machine without a C++

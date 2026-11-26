@@ -58,22 +58,53 @@ object PrismQuantizer {
         // Below here the levels are experimental by nature. Each note says so in the row itself,
         // because a list that presented 1-bit next to Q8_0 with no comment would be misleading.
         BQ(
-            "BQ · Binary", 40, 1.13,
+            "Binary", 40, 1.13,
             "2 levels. Built for models trained at this precision; expect heavy quality loss otherwise.",
         ),
         TQ(
-            "TQ · Ternary", 36, 1.69,
+            "Ternary", 36, 1.69,
             "3 levels {-1, 0, +1}. BitNet-style; expect heavy quality loss on ordinary models.",
         ),
         QQ(
-            "QQ · Quaternary", 41, 2.25,
+            "Quaternary", 41, 2.25,
             "4 levels {-1, 0, +1, +2}.",
         ),
         QQ5(
-            "5QQ · Quinary", 42, 3.0,
+            "Quinary", 42, 3.0,
             "5 levels {-2..+2}, packed 3 per byte. Prism-only format — upstream llama.cpp cannot read it.",
         ),
+
+        // Kolmogorov-coded: each 64-weight tile is a searched generator program (seed, rotation,
+        // coordinates), synthesised inside the multiply at inference. Offered from Compression & MoE.
+        // KC3 and TH3 exist in ggml but are not offered: KC3 has no SIMD kernel and misses every accuracy
+        // target, and TH3 produced broken text on qwen2.5-coder 3B.
+        KC4("KC4 Kolmogorov", 44, 4.5, "Per-tile generator programs, 4-bit coordinates. Prism-only format."),
+        KC5("KC5 Kolmogorov", 45, 5.5, "Per-tile generator programs, 5-bit coordinates. Prism-only format."),
+        KC_AUTO("KC Kolmogorov (searched)", 46, 4.6, "The shortest per-tensor programs the time budget finds. Prism-only format."),
+        TH4("TH4 Thermodynamic", 48, 4.6, "Mean field + exact 2 % condensate + 4-bit Gaussian bulk. Prism-only format."),
+
+        // LittleBit (Lee et al., NeurIPS 2025) and LittleBit-2 (Lee & Kim, ICML 2026): every attention and feed-forward
+        // weight of a language model becomes two residual low-rank BINARY factorisations,
+        // diag(h) U_sign diag(l) V_sign^T diag(g), multiplied on the packed sign bits. The bits per weight are the
+        // user's (Settings: 0.1 to 1.0; [littleBitBpw]); embeddings and the output head keep their precision.
+        // The papers get their quality from quantisation-aware training with distillation (about a billion tokens on
+        // data-centre GPUs); on a phone only their initialisation runs, so the notes say what that means.
+        LITTLEBIT(
+            "LittleBit", 49, 1.0,
+            "Sub-1-bit residual binary factors (Dual-SVID initialisation), on any GGUF: text, multimodal bases " +
+                "with vision/audio towers, and diffusion checkpoints (image, video) through stable-diffusion.cpp. " +
+                "Without the paper's training step the output degrades heavily; LittleBit models trained " +
+                "elsewhere run at full quality.",
+        ),
+        LITTLEBIT2(
+            "LittleBit-2", 50, 1.0,
+            "LittleBit with Joint-ITQ latent rotation (lower error than LittleBit at the same size). Any GGUF, " +
+                "including diffusion checkpoints. Slow to encode; without the paper's training step the output " +
+                "degrades heavily.",
+        ),
         ;
+
+        val isLittleBit: Boolean get() = this == LITTLEBIT || this == LITTLEBIT2
 
         /** What gets appended to the model's name once it is quantised. */
         val fileSuffix: String get() = label.substringBefore(' ').trim()
@@ -110,7 +141,8 @@ object PrismQuantizer {
     fun estimateOutputBytes(source: File, level: Level): Long {
         val sourceBits = sourceBitsPerWeight(source.name)
         if (sourceBits <= 0.0) return source.length()
-        val ratio = level.bitsPerWeight / sourceBits
+        val bits = if (level.isLittleBit) com.prism.launcher.PrismSettings.getLittleBitBpw() + 0.3 else level.bitsPerWeight
+        val ratio = bits / sourceBits
         return (source.length() * ratio).toLong().coerceAtLeast(1L)
     }
 
@@ -153,7 +185,13 @@ object PrismQuantizer {
      *
      * @return null on success, or a message describing the failure.
      */
-    fun quantize(source: File, destination: File, level: Level, threads: Int): String? {
+    fun quantize(
+        source: File,
+        destination: File,
+        level: Level,
+        threads: Int,
+        @Suppress("UNUSED_PARAMETER") onLayer: (QuantProgress) -> Unit = {},
+    ): String? {
         if (!ensureLoaded()) return "The native quantiser is not available on this device"
         if (!source.isFile) return "${source.name} is not a file"
 
@@ -167,12 +205,33 @@ object PrismQuantizer {
         // the result would be a file that looks finished and cannot be opened.
         if (destination.exists()) destination.delete()
 
+        if (level.isLittleBit) {
+            // The encoder's matrix products run on ggml's CPU backend, which on Android is a set of per-CPU libraries
+            // the inference service points the bridge at; without it they fall back to a much slower plain loop.
+            runCatching { com.prism.launcher.messaging.GgufInferenceService.isAvailable() }
+            runCatching {
+                nativeSetLittleBit(
+                    com.prism.launcher.PrismSettings.getLittleBitBpw(),
+                    com.prism.launcher.PrismSettings.getLittleBitItqIterations(),
+                    LITTLEBIT_KV_FACTOR,
+                )
+            }
+        }
         val rc = try {
             nativeQuantize(source.absolutePath, destination.absolutePath, level.ftype, threads)
         } catch (t: Throwable) {
             return t.message ?: t.javaClass.simpleName
         }
 
+        if (rc == -2 && level.isLittleBit) {
+            runCatching { if (destination.exists()) destination.delete() }
+            // Not a refusal any more: every GGUF is encoded, a language model through llama.cpp's quantiser and
+            // anything else weight by weight (gguf_bridge's generic LittleBit pass). This is that pass failing --
+            // an unreadable container, or a weight whose rows are not whole LittleBit blocks -- and the message
+            // says so rather than blaming the file's kind.
+            return "${level.label} could not encode ${source.name}: no weight in it could be factored. " +
+                "The reasons are in the log; the file was left untouched."
+        }
         if (rc != 0) {
             // Nothing usable was produced, and leaving it would offer the user a model that can only
             // fail to load.
@@ -184,6 +243,70 @@ object PrismQuantizer {
         }
         return null
     }
+
+    /**
+     * The Kolmogorov search's budget for the next [quantize] with a KC level: [seconds] for the whole model. llama.cpp
+     * models spread it over their tensors themselves (measuring their own speed); other GGUFs (diffusion, video) get
+     * a seed count estimated here from their [weights] and [threads].
+     */
+    fun setKolmogorovBudget(seconds: Double, weights: Long, threads: Int) {
+        if (!ensureLoaded()) return
+        val tiles = (weights / 64.0).coerceAtLeast(1.0)
+        // About two microseconds per (tile x seed) per core on a phone; llama.cpp models measure it themselves.
+        val seeds = (seconds * threads.coerceAtLeast(1) / (tiles * 2e-6)).toInt().coerceIn(1, 256)
+        nativeSetKolmogorovBudget(seconds, seeds)
+    }
+
+    private external fun nativeSetKolmogorovBudget(seconds: Double, seeds: Int)
+
+    /** K/V latent rank multiplier for grouped-query models (LittleBit, Appendix A.2.3: 4x was best). */
+    const val LITTLEBIT_KV_FACTOR = 4.0
+
+    private external fun nativeSetLittleBit(bpw: Double, itqIterations: Int, kvFactor: Double)
+
+    /**
+     * Whether [file] is a LittleBit / LittleBit-2 checkpoint in the reference implementation's format
+     * (SamsungLabs/LittleBit): a safetensors file whose tensors include packed sign factors (`*.U_packed`).
+     */
+    fun isLittleBitCheckpoint(file: File): Boolean = runCatching {
+        if (!file.isFile || !file.name.endsWith(".safetensors", ignoreCase = true)) return false
+        java.io.RandomAccessFile(file, "r").use { raf ->
+            val len = java.lang.Long.reverseBytes(raf.readLong())
+            if (len <= 0 || len > (64L shl 20)) return false
+            val header = ByteArray(len.toInt())
+            raf.readFully(header)
+            String(header, Charsets.UTF_8).contains(".U_packed\"")
+        }
+    }.getOrDefault(false)
+
+    /**
+     * Turns a LittleBit checkpoint ([checkpoints], its safetensors shards) into a GGUF Prism runs: the factored layers
+     * become packed-bit LittleBit layers, and [base] -- an ordinary GGUF of the same base model, any quantisation --
+     * supplies the tokenizer and metadata. Norms, biases, embeddings and the LM head come from the checkpoint.
+     *
+     * @return null on success, or why not.
+     */
+    fun importLittleBit(base: File, checkpoints: List<File>, destination: File): String? {
+        if (!ensureLoaded()) return "The native quantiser is not available on this device"
+        destination.parentFile?.mkdirs()
+        if (destination.exists()) destination.delete()
+        val rc = try {
+            nativeImportLittleBit(base.absolutePath, checkpoints.map { it.absolutePath }.toTypedArray(), destination.absolutePath)
+        } catch (t: Throwable) {
+            return t.message ?: t.javaClass.simpleName
+        }
+        if (rc != 0 || !destination.isFile || destination.length() == 0L) {
+            runCatching { destination.delete() }
+            // Those are the two ways this fails, and they are worth separating because the answer differs:
+            // a checkpoint of another model needs a different base, and an incomplete one needs the rest of
+            // its shards. The native reader's own line (which of the two, and which module) is in the log.
+            return "Could not apply the checkpoint to ${base.name}. It must be a LittleBit checkpoint of the " +
+                "SAME base model, and every shard of it must be present — see the log for the module it stopped at."
+        }
+        return null
+    }
+
+    private external fun nativeImportLittleBit(base: String, checkpoints: Array<String>, out: String): Int
 
     private external fun nativeQuantize(
         inPath: String,

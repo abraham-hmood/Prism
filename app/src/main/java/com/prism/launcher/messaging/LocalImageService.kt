@@ -24,11 +24,23 @@ object LocalImageService {
         val file = File(modelPath)
         if (!file.exists()) throw IllegalStateException("Model file not found")
 
-        // MEDIAPIPE WANTS A DIRECTORY, NOT THE FILE. The import flow stores one file -- a `.task`
-        // bundle or a bare diffusion checkpoint -- and handing that absolute path to
-        // setImageGeneratorModelDirectory meant MediaPipe looked for a directory that does not
-        // exist, failed to load, and generation returned null with only a stack trace. The parent
-        // directory is what the API documents, and it is where the bundle actually lives.
+        // MEDIAPIPE READS ITS OWN FORMAT, AND ONLY THAT. A `.task` bundle is what
+        // ImageGenerator.createFromOptions can open; a Stable Diffusion `.safetensors` or `.ckpt`
+        // checkpoint is not, and handing one over is a native crash rather than a failed load --
+        // the logs show SIGSEGV in libimagegenerator_gpu.so, inside
+        // ml_drift::TextGuidanceBuilder::MakeTextEmbeddings. Refusing here, in Kotlin, turns that
+        // into an ordinary error the caller can show. Diffusion checkpoints run through
+        // stable-diffusion.cpp instead; see ImageGeneration.engineIdForActiveModel().
+        if (!file.isDirectory && !file.name.endsWith(".task", ignoreCase = true)) {
+            throw IllegalStateException(
+                "${file.name} is not a MediaPipe .task bundle, so ImageGenerator cannot open it. " +
+                    "Diffusion checkpoints render through stable-diffusion.cpp."
+            )
+        }
+
+        // MEDIAPIPE WANTS A DIRECTORY, NOT THE FILE. The import flow stores a single `.task` file,
+        // and the API is documented in terms of the directory the bundle lives in. The parent
+        // directory is that directory.
         val modelDirectory = if (file.isDirectory) file else file.parentFile ?: file
         val options = ImageGeneratorOptions.builder()
             .setImageGeneratorModelDirectory(modelDirectory.absolutePath)

@@ -46,4 +46,5 @@
     <string name="writer_subtype_en">English (Prism Writer)</string>
     <string name="writer_ime_label">Prism Writer</string>
     <string name="call_recording_access_description">Lets Prism record phone calls. Android silences the microphone of every app during a call unless that app has an accessibility service switched on. This service reads no screen content and receives no events.</string>
+    <string name="system_ui_accessibility_description">Lets Prism draw your theme volume control, notification shade and quick controls over other apps in overlay shell or kiosk mode. It filters the hardware volume keys, draws the panels you swipe to, and keeps a small screen preview of the apps you have used so the recent-apps carousel can show them. It does not read app text. Each shell is controlled separately and can be disarmed from the quick controls or System UI setup.</string>
 </resources>

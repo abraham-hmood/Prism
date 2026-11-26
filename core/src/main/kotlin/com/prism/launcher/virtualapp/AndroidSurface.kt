@@ -52,6 +52,23 @@ class AndroidSurface(
         const val TAG = "PrismAndroidSurface"
     }
 
+    /**
+     * Something watching every call the app makes, which may refuse any of them.
+     *
+     * Null for an ordinary virtualized app. MalScan's behaviour sandbox sets one: it is how the
+     * sandbox records what a sample TRIES to do -- read the IMEI, send a text, open a socket, load a
+     * second dex -- and how it refuses the calls that would reach outside the interpreter. A refused
+     * call answers the type's zero, exactly as an unimplemented one does, so the sample keeps going
+     * and shows what it would have done next.
+     */
+    interface Observer {
+        fun onCall(owner: String, name: String, descriptor: String, arguments: List<Any?>): Boolean
+        fun onConstruct(owner: String): Boolean
+        fun onStaticGet(owner: String, name: String): Boolean
+    }
+
+    @Volatile var observer: Observer? = null
+
     /** Calls this surface could not answer, with their full signatures. See the class comment. */
     private val missingCalls = LinkedHashMap<String, Int>()
 
@@ -534,6 +551,7 @@ class AndroidSurface(
         if (name.startsWith("android.") || name.startsWith("androidx.")) {
             return Fake(descriptor)
         }
+        observer?.let { if (!it.onConstruct(name)) return Fake(descriptor) }
         return runCatching {
             val type = Class.forName(name)
             // No-argument constructor only. A dex `new-instance` is always followed by an
@@ -596,6 +614,10 @@ class AndroidSurface(
 
         // java.lang.Object's constructor, which every constructor in every class calls first.
         if (owner == "java.lang.Object" && name == "<init>") return null
+
+        observer?.let {
+            if (!it.onCall(owner, name, descriptor, arguments)) return zeroFor(descriptor.substringAfterLast(')'))
+        }
 
         intrinsics(owner, name, arguments)?.let { return it.value }
         refused(owner, name)?.let { return it.value }
@@ -1445,6 +1467,7 @@ class AndroidSurface(
                 record(owner + "." + name)
                 null
             }
+            observer?.onStaticGet(owner, name) == false -> null
             else -> runCatching {
                 Class.forName(owner).getField(name).apply { isAccessible = true }.get(null)
             }.getOrNull()

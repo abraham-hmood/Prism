@@ -92,6 +92,29 @@ object ImageCraft {
         val size: String get() = PrismSettings.getImageCraftSize().label
     }
 
+    /**
+     * The step count a new render starts with.
+     *
+     * The field is a number the user can change; its default has to be a number the selected model
+     * can actually use. A distilled checkpoint is trained for at most eight steps, and the chosen
+     * inference mode can lower that budget again (block-parallel asks for 60% of the base). Taking
+     * the lower of the two is the only default that neither burns a distilled checkpoint nor spends
+     * more passes than the mode was chosen to save.
+     */
+    fun defaultSteps(): Int {
+        val path = PrismSettings.getLocalImageModelPath()
+        val base = runCatching {
+            if (path.isNotBlank() && java.io.File(path).isFile &&
+                com.prism.launcher.diffusion.StableDiffusion.isAvailable()
+            ) {
+                com.prism.launcher.diffusion.StableDiffusion.plan(path, 16, 7f).steps
+            } else {
+                16
+            }
+        }.getOrDefault(16)
+        return minOf(base, InferencePlan.current().stepsFor(base)).coerceIn(1, 60)
+    }
+
     /** Whether the page can do anything, and why not when it cannot. */
     data class Gate(val ready: Boolean, val reason: String)
 
@@ -126,7 +149,7 @@ object ImageCraft {
      *         that is not ready. The gate's reason is published as [State.error] in that last case,
      *         so a caller does not have to duplicate the explanation.
      */
-    fun start(prompt: String): Boolean {
+    fun start(prompt: String, size: ImageSize? = null, steps: Int? = null): Boolean {
         val typed = prompt.trim()
         if (typed.isEmpty()) return false
         if (_state.value.running) return false
@@ -138,11 +161,14 @@ object ImageCraft {
         }
 
         cancelled = false
-        val size = PrismSettings.getImageCraftSize()
+        val requestedSize = size ?: PrismSettings.getImageCraftSize()
+        val requestedSteps = (steps ?: PrismSettings.getImageCraftSteps())
+            .takeIf { it > 0 } ?: defaultSteps()
+        val renderSteps = requestedSteps.coerceIn(1, 60)
         publish(
             State(
                 running = true,
-                stage = "Drawing " + size.label + "…",
+                stage = "Drawing ${requestedSize.label} at $renderSteps steps…",
                 prompt = typed,
                 refined = typed,
             ),
@@ -160,7 +186,8 @@ object ImageCraft {
                     onProgress = { fraction ->
                         publish(_state.value.copy(progress = fraction))
                     },
-                    size = size,
+                    size = requestedSize,
+                    steps = renderSteps,
                 )
 
                 if (cancelled) return@launch finish(stopped(typed, engine = result.engine))

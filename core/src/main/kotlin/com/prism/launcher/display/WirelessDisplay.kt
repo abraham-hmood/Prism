@@ -86,6 +86,13 @@ object WirelessDisplay {
     const val MODE_MIMIC = "mimic"
     const val MODE_EXTEND = "extend"
 
+    /**
+     * The third mode. It asks for the same screen mimic does; what changes is the presentation on
+     * the display (full screen, both eyes) and that the display's controller drives this device. No
+     * extension, so it never renders a page of its own.
+     */
+    const val MODE_STEREO = "stereo"
+
     /** Three missed beacons at the ten-second interval, plus margin. */
     private const val DISPLAY_LEASE_MS = 35_000L
     private const val BEACON_INTERVAL_MS = 10_000L
@@ -158,6 +165,13 @@ object WirelessDisplay {
         val token: String,
         val width: Int,
         val height: Int,
+        /**
+         * True when the sender is in stereoscopic mode.
+         *
+         * The pixels are the same either way; the flag tells the display to present them full screen
+         * in both eyes, aimed at the sender, with the controller mapped into that device.
+         */
+        val stereo: Boolean = false,
         val from: String,
     )
 
@@ -222,6 +236,23 @@ object WirelessDisplay {
      */
     @Volatile
     var onStartExtend: (() -> Unit)? = null
+
+    /**
+     * Called on the SENDER with one control action from the display.
+     *
+     * [code] and [language] are only present for a custom action, and only ever arrive from a device
+     * this one already paired with; everything else is a prebuilt action's id. The app installs a
+     * runner here, so this file stays about the wire and not about Android input APIs.
+     */
+    var onInput: ((action: String, code: String?, language: String?, value: Float) -> Unit)? = null
+
+    /**
+     * Called on the DISPLAY when a trusted sender shares its custom actions.
+     *
+     * Importing them is what makes a paired headset able to bind an action its sender wrote, rather
+     * than only the ones it wrote itself.
+     */
+    var onCustomActions: ((json: String) -> Unit)? = null
 
     /**
      * Called on the ACCEPTING device with the code its user should read out.
@@ -317,6 +348,9 @@ object WirelessDisplay {
          * the mimic it was built to be.
          */
         val requestedExtend: Boolean?,
+
+        /** True when the device that opened the link asked for stereoscopic display. */
+        val requestedStereo: Boolean? = null,
     ) {
         @Volatile var verified = false
         @Volatile var closed = false
@@ -357,6 +391,9 @@ object WirelessDisplay {
     private var connectedName: String = ""
 
     /** True when this device should extend rather than mirror. */
+    fun isStereo(): Boolean =
+        PrismSettings.getWirelessDisplayMode() == PrismSettings.WIRELESS_DISPLAY_STEREO
+
     fun isExtend(): Boolean =
         PrismSettings.getWirelessDisplayMode() == PrismSettings.WIRELESS_DISPLAY_EXTEND
 
@@ -436,6 +473,7 @@ object WirelessDisplay {
                 initiator = true,
                 reverse = reverse,
                 requestedExtend = isExtend(),
+                requestedStereo = isStereo(),
             )
             synchronized(linkLock) {
                 link = created
@@ -448,7 +486,14 @@ object WirelessDisplay {
                 put("from", runCatching { deviceName() }.getOrDefault("Prism device"))
                 put("fp", runCatching { TrustedDevices.localFingerprint() }.getOrDefault(""))
                 put("reverse", reverse)
-                put("mode", if (isExtend()) MODE_EXTEND else MODE_MIMIC)
+                put(
+                    "mode",
+                    when {
+                        isStereo() -> MODE_STEREO
+                        isExtend() -> MODE_EXTEND
+                        else -> MODE_MIMIC
+                    },
+                )
             })
             PrismPlatform.log.info(
                 TAG,
@@ -568,6 +613,59 @@ object WirelessDisplay {
      * a background prompt, used to fail only in its own log. The display sat on "Asking…"
      * forever, which is indistinguishable from a network that dropped the request.
      */
+    /**
+     * Sends one control action to the device this display is showing.
+     *
+     * Called by the stereoscopic display, which is the headset: its controller is aimed at the far
+     * device, so the action belongs on the far device and this is the only path there. A custom
+     * action's code travels with it — but only to a device that is already trusted, which is
+     * [peerTrusted]'s job, and [StereoscopyStore.wireAction] is what decides whether to send the code
+     * or the action's fallback.
+     */
+    fun sendInput(actionId: String, value: Float = 0f, code: String? = null, language: String? = null): Boolean {
+        val active = synchronized(linkLock) { link } ?: return false
+        if (!active.verified || active.closed || active.isSender) return false
+        if (actionId.isBlank()) return false
+        send(active, JSONObject().apply {
+            put("t", "input")
+            put("action", actionId)
+            put("value", value.toDouble())
+            if (code != null) put("code", code)
+            if (language != null) put("language", language)
+        })
+        return true
+    }
+
+    /**
+     * Whether the device on the other end of this link is one the user has paired with.
+     *
+     * The fingerprint is the identity; the address is the fallback for a peer so old it has none.
+     * A link that was verified by typing a code during THIS session is trusted too, because the user
+     * proved they are in the room for it.
+     */
+    fun peerTrusted(): Boolean {
+        val active = synchronized(linkLock) { link } ?: return false
+        if (!active.verified) return false
+        return runCatching {
+            val byIdentity = active.remoteFingerprint.takeIf { it.isNotBlank() }
+                ?.let { TrustedDevices.byFingerprint(it) }
+            val known = byIdentity ?: TrustedDevices.byIp(active.remoteIp)
+            known != null && known.confirmed
+        }.getOrDefault(false)
+    }
+
+    /** Shares this device's custom actions with a paired display, so it can bind them. */
+    fun shareCustomActions(json: String) {
+        val active = synchronized(linkLock) { link } ?: return
+        if (!active.verified || active.closed || !active.isSender) return
+        if (json.isBlank()) return
+        if (!peerTrusted()) return
+        send(active, JSONObject().apply {
+            put("t", "custom-actions")
+            put("actions", json)
+        })
+    }
+
     fun reportError(reason: String) {
         val active = synchronized(linkLock) { link } ?: return
         if (!active.verified || active.closed) return
@@ -615,7 +713,12 @@ object WirelessDisplay {
      * THEIR picker, and that choice has to be obeyed here. Falling back to this device's own
      * setting was the bug that made a long-press ignore the selected mode entirely.
      */
+    private fun senderShouldStereo(link: Link): Boolean = link.requestedStereo == true
+
     private fun senderShouldExtend(link: Link): Boolean =
+        // Stereoscopic asks for the screen, never for a page: it is mimic's stream with a different
+        // presentation on the far end.
+        if (link.requestedStereo == true) false else
         resolveExtend(link.reverse, link.requestedExtend, isExtend())
 
     /**
@@ -796,6 +899,7 @@ object WirelessDisplay {
             val reverse = json.optBoolean("reverse", false)
             // An older peer has no mode. A normal link then keeps this device's setting; a
             // reverse link stays the mimic it has always been.
+            val requestedStereo = json.optString("mode") == MODE_STEREO
             val requestedExtend = when (json.optString("mode")) {
                 MODE_EXTEND -> true
                 MODE_MIMIC -> false
@@ -849,6 +953,7 @@ object WirelessDisplay {
                 initiator = false,
                 reverse = reverse,
                 requestedExtend = requestedExtend,
+                requestedStereo = requestedStereo,
             )
 
             // A paired device is trusted WITHOUT a prompt, in both directions. Identity comes
@@ -1049,6 +1154,7 @@ object WirelessDisplay {
                     port = port,
                     token = token,
                     width = json.optInt("width", 0),
+                    stereo = json.optBoolean("stereo", false),
                     height = json.optInt("height", 0),
                     from = json.optString("from").ifBlank { link.remoteName },
                 )
@@ -1069,6 +1175,45 @@ object WirelessDisplay {
                 // The sender has already said it cannot serve this request. Keeping the link
                 // would leave the picker looking connected to a display that will stay blank.
                 disconnect()
+            }
+
+            "input" -> {
+                // Only the sender runs an action: a display asking itself to scroll its own mirror
+                // is not what the person pressed a button on the far device for.
+                if (!link.verified || !link.isSender) return
+                val action = json.optString("action")
+                if (action.isBlank()) return
+                val code = json.optString("code").takeIf { it.isNotBlank() }
+                val language = json.optString("language").takeIf { it.isNotBlank() }
+                // Code only from a paired device. The trust check is repeated here rather than
+                // trusted from the caller: this is the one message that carries somebody's program.
+                val trusted = runCatching {
+                    val known = link.remoteFingerprint.takeIf { it.isNotBlank() }
+                        ?.let { TrustedDevices.byFingerprint(it) }
+                        ?: TrustedDevices.byIp(link.remoteIp)
+                    known != null && known.confirmed
+                }.getOrDefault(false)
+                runCatching {
+                    onInput?.invoke(
+                        action,
+                        if (trusted) code else null,
+                        if (trusted) language else null,
+                        json.optDouble("value", 0.0).toFloat(),
+                    )
+                }
+            }
+
+            "custom-actions" -> {
+                if (!link.verified || link.isSender) return
+                val trusted = runCatching {
+                    val known = link.remoteFingerprint.takeIf { it.isNotBlank() }
+                        ?.let { TrustedDevices.byFingerprint(it) }
+                        ?: TrustedDevices.byIp(link.remoteIp)
+                    known != null && known.confirmed
+                }.getOrDefault(false)
+                if (!trusted) return
+                val actions = json.optString("actions")
+                if (actions.isNotBlank()) runCatching { onCustomActions?.invoke(actions) }
             }
 
             "page" -> {
@@ -1143,6 +1288,7 @@ object WirelessDisplay {
             put("width", mirror.width)
             put("height", mirror.height)
             put("from", mirror.from)
+            put("stereo", senderShouldStereo(link))
         })
     }
 

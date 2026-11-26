@@ -1,5 +1,7 @@
 package com.prism.launcher.aether
 
+import com.prism.launcher.platform.FloatStore
+
 import java.util.Random
 import kotlin.math.abs
 import kotlin.math.sign
@@ -28,11 +30,12 @@ object SurrogateSpike {
 
 /** Dense weight matrix: flat, row-major [rows][cols]. Rows = inputs, cols = neurons, matching TF's `(input_size, num_neurons)` layout. */
 class Matrix(val rows: Int, val cols: Int) {
-    val data = FloatArray(rows * cols)
+    /** Where [AetherStore.placement] puts it: the heap, off-heap RAM or Prism Swap (zeroed either way). */
+    val data: FloatStore = AetherStore.floats(rows * cols)
     fun idx(r: Int, c: Int) = r * cols + c
     operator fun get(r: Int, c: Int): Float = data[idx(r, c)]
     operator fun set(r: Int, c: Int, v: Float) { data[idx(r, c)] = v }
-    fun fill(v: Float) = java.util.Arrays.fill(data, v)
+    fun fill(v: Float) = data.fill(v)
     fun zero() = fill(0f)
 
     companion object {
@@ -49,22 +52,34 @@ class Matrix(val rows: Int, val cols: Int) {
  * buffers are sized to match the parameter array they're constructed against and are meant to be
  * reused call after call (not reallocated), mirroring `tf.optimizers.Adam`'s per-variable slots.
  */
-class AdamState(size: Int) {
-    val m = FloatArray(size)
-    val v = FloatArray(size)
+class AdamState(private val size: Int) {
+    /**
+     * The moments exist from the first [apply] on, not from construction: only the backprop training
+     * path ever steps an optimiser, and a brain trained biologically (STDP, burst plasticity) never
+     * does. Allocating them up front cost two copies of every weight -- ~90 MB at a phone geometry --
+     * for state that was never read.
+     */
+    private var mStore: FloatArray? = null
+    private var vStore: FloatArray? = null
+    val m: FloatArray get() = mStore ?: FloatArray(size).also { mStore = it }
+    val v: FloatArray get() = vStore ?: FloatArray(size).also { vStore = it }
     var step = 0
 
-    fun apply(params: FloatArray, grad: FloatArray, lr: Float, beta1: Float = 0.9f, beta2: Float = 0.999f, eps: Float = 1e-7f) {
+    fun apply(params: FloatArray, grad: FloatArray, lr: Float, beta1: Float = 0.9f, beta2: Float = 0.999f, eps: Float = 1e-7f) =
+        apply(FloatStore.wrap(params), FloatStore.wrap(grad), lr, beta1, beta2, eps)
+
+    fun apply(params: FloatStore, grad: FloatStore, lr: Float, beta1: Float = 0.9f, beta2: Float = 0.999f, eps: Float = 1e-7f) {
+        val m = this.m; val v = this.v
         step++
         val bc1 = 1f - Math.pow(beta1.toDouble(), step.toDouble()).toFloat()
         val bc2 = 1f - Math.pow(beta2.toDouble(), step.toDouble()).toFloat()
-        for (i in params.indices) {
+        for (i in 0 until params.size) {
             val g = grad[i]
             m[i] = beta1 * m[i] + (1f - beta1) * g
             v[i] = beta2 * v[i] + (1f - beta2) * g * g
             val mHat = m[i] / bc1
             val vHat = v[i] / bc2
-            params[i] -= lr * mHat / (kotlin.math.sqrt(vHat) + eps)
+            params[i] = params[i] - lr * mHat / (kotlin.math.sqrt(vHat) + eps)
         }
     }
 }

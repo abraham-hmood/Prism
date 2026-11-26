@@ -41,11 +41,13 @@ class PrismNotificationListener : NotificationListenerService() {
         // The backlog. Everything currently in the shade was posted before this service was bound --
         // on first enable that is the user's whole current set, and without this it would be
         // invisible until each one happened to be reposted.
+        clearActive()
         runCatching { activeNotifications }.getOrNull()?.forEach { record(it) }
     }
 
     override fun onListenerDisconnected() {
         connected = false
+        clearActive()
         super.onListenerDisconnected()
     }
 
@@ -54,17 +56,36 @@ class PrismNotificationListener : NotificationListenerService() {
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
-        // Nothing to do. A dismissal is precisely the moment the platform forgets a notification and
-        // this feature exists to not forget it, so the record stays exactly as it was.
+        // The history is append-only, but the LIVE shade is not: a dismissal has to remove the card
+        // from Prism's shade as well as from Android's. The two views are separate on purpose.
+        val key = sbn?.let { runCatching { it.key }.getOrNull() }.orEmpty()
+        if (key.isNotEmpty()) removeActive(key)
     }
 
     private fun record(sbn: StatusBarNotification) {
-        val notification = sbn.notification ?: return
+        val record = toRecord(sbn) ?: return
+        val key = runCatching { sbn.key }.getOrNull().orEmpty()
+        publishActive(key.ifBlank { record.packageName + "|" + record.title + "|" + record.at }, record)
+
+        NotificationHistory.record(
+            packageName = record.packageName,
+            appLabel = record.appLabel,
+            title = record.title,
+            text = record.text,
+            at = record.at,
+            key = record.key,
+            ongoing = record.ongoing,
+            conversation = record.conversation,
+        )
+    }
+
+    private fun toRecord(sbn: StatusBarNotification): NotificationHistory.Record? {
+        val notification = sbn.notification ?: return null
 
         // A group summary restates its children, both of which Android delivers separately.
-        if (notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+        if (notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return null
 
-        val extras = notification.extras ?: return
+        val extras = notification.extras ?: return null
         val title = extras.charSequenceText(Notification.EXTRA_TITLE)
             ?: extras.charSequenceText(Notification.EXTRA_TITLE_BIG)
             ?: ""
@@ -78,10 +99,10 @@ class PrismNotificationListener : NotificationListenerService() {
         // Capturing it is what lets the Messages page draw one row per group text instead of one per
         // person who happened to speak in it.
         val conversation = extras.charSequenceText(Notification.EXTRA_CONVERSATION_TITLE).orEmpty()
-
-        NotificationHistory.record(
-            packageName = sbn.packageName ?: return,
-            appLabel = appLabel(this, sbn.packageName),
+        val packageName = sbn.packageName ?: return null
+        return NotificationHistory.Record(
+            packageName = packageName,
+            appLabel = appLabel(this, packageName),
             title = title,
             text = text,
             at = if (sbn.postTime > 0) sbn.postTime else System.currentTimeMillis(),
@@ -96,6 +117,37 @@ class PrismNotificationListener : NotificationListenerService() {
 
     companion object {
         private const val TAG = "PrismNotifications"
+
+        /** The live cards currently in the platform shade. Guarded by its own lock. */
+        private val activeRecords = LinkedHashMap<String, NotificationHistory.Record>()
+        private val activeListeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+
+        fun active(): List<NotificationHistory.Record> = synchronized(activeRecords) {
+            activeRecords.values.sortedByDescending { it.at }
+        }
+
+        fun addActiveListener(listener: () -> Unit) {
+            if (!activeListeners.contains(listener)) activeListeners.add(listener)
+        }
+
+        fun removeActiveListener(listener: () -> Unit) {
+            activeListeners.remove(listener)
+        }
+
+        private fun publishActive(key: String, record: NotificationHistory.Record) {
+            synchronized(activeRecords) { activeRecords[key] = record }
+            activeListeners.forEach { listener -> runCatching { listener() } }
+        }
+
+        private fun removeActive(key: String) {
+            val removed = synchronized(activeRecords) { activeRecords.remove(key) != null }
+            if (removed) activeListeners.forEach { listener -> runCatching { listener() } }
+        }
+
+        private fun clearActive() {
+            synchronized(activeRecords) { activeRecords.clear() }
+            activeListeners.forEach { listener -> runCatching { listener() } }
+        }
 
         /**
          * Whether Android currently has this service bound.

@@ -21,6 +21,7 @@ import com.prism.launcher.agentic.AgenticBuiltinTools
 import com.prism.launcher.agentic.AgenticEngine
 import com.prism.launcher.agentic.AgenticSyntaxEntity
 import com.prism.launcher.agentic.AgenticToolEntity
+import com.prism.launcher.agentic.ToolDefinition
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -53,12 +54,31 @@ fun AgenticToolsPage() {
     var transcript by remember { mutableStateOf("") }
     var running by remember { mutableStateOf(false) }
     var addingTool by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+
+    val q = query.trim()
+    val allToolChoices = remember(tools) {
+        AgenticBuiltinTools.ALL.map { ToolChoice.Builtin(it) } +
+            tools.map { ToolChoice.Custom(it) }
+    }
+    // Pick the discovery set once for this visit, after the imported tools have loaded. Typing in
+    // the search field must not reshuffle the list underneath the user.
+    var featuredTools by remember { mutableStateOf<List<ToolChoice>?>(null) }
+    var toolsLoaded by remember { mutableStateOf(false) }
+    LaunchedEffect(toolsLoaded, tools) {
+        if (toolsLoaded && featuredTools == null) {
+            featuredTools = allToolChoices.shuffled().take(10)
+        }
+    }
+    val shownTools = if (q.isEmpty()) featuredTools.orEmpty() else allToolChoices.filter { it.matches(q) }
+    val visibleSyntaxes = if (q.isEmpty()) syntaxes else syntaxes.filter { it.name.contains(q, true) }
 
     LaunchedEffect(refresh) {
         val dao = AppDatabase.get().agenticDao()
         val loaded = withContext(Dispatchers.IO) { dao.getAllTools() to dao.getAllSyntaxes() }
         tools = loaded.first
         syntaxes = loaded.second
+        toolsLoaded = true
     }
 
     PageScaffold("Agentic Tools", "Let a model call real tools and feed the results back") {
@@ -80,68 +100,57 @@ fun AgenticToolsPage() {
 
             Spacer(Modifier.height(16.dp))
 
-            SectionHeader("BUILT-IN TOOLS")
+            SectionHeader("FIND A TOOL")
             Card {
-                AgenticBuiltinTools.ALL.forEachIndexed { i, tool ->
-                    if (i > 0) Hairline()
-                    // ToolDefinition is keyed by `name`, which for a builtin IS its id.
-                    val gated = tool.name == AgenticBuiltinTools.ID_P2P_HOST &&
-                        AgenticBuiltinTools.p2pHostHandler == null
-                    BuiltinRow(tool.name, tool.description, gated)
-                }
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    singleLine = true,
+                    placeholder = { Text("Search by name, description or endpoint", fontSize = 13.sp) },
+                    leadingIcon = { Icon(Icons.Filled.Search, null, tint = colors.faint) },
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                )
             }
-            SectionFooter(
-                "list_installed_apps and launch_app run against this machine's application " +
-                    "catalogue -- .desktop entries on Linux, the Start Menu on Windows. " +
-                    "launch_app keeps its URI argument, so a model can open an app at a deep link."
-            )
 
             Spacer(Modifier.height(16.dp))
 
-            SectionHeader("YOUR TOOLS")
+            SectionHeader(
+                if (q.isEmpty()) "TOOLS · 10 OF ${allToolChoices.size}"
+                else "SEARCH RESULTS · ${shownTools.size}"
+            )
             Card {
-                if (tools.isEmpty()) {
+                if (shownTools.isEmpty()) {
                     Text(
-                        "No custom tools. A custom tool is an HTTP request with {placeholders} " +
-                            "the model fills in.",
+                        "No tools match \"$q\".",
                         fontSize = 12.sp, color = colors.faint,
                         modifier = Modifier.padding(16.dp),
                     )
                 }
-                tools.forEachIndexed { i, tool ->
+                shownTools.forEachIndexed { i, choice ->
                     if (i > 0) Hairline()
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(tool.name, fontSize = 14.sp)
-                            Text(
-                                "${tool.httpMethod} ${tool.httpUrl}",
-                                fontSize = 11.sp, color = colors.faint,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            )
+                    when (choice) {
+                        is ToolChoice.Builtin -> {
+                            val tool = choice.tool
+                            // ToolDefinition is keyed by `name`, which for a builtin IS its id.
+                            val gated = tool.name == AgenticBuiltinTools.ID_P2P_HOST &&
+                                AgenticBuiltinTools.p2pHostHandler == null
+                            BuiltinRow(tool.name, tool.description, gated)
                         }
-                        Switch(
-                            checked = tool.enabled,
-                            onCheckedChange = { on ->
+                        is ToolChoice.Custom -> CustomToolRow(
+                            tool = choice.tool,
+                            onToggle = { on ->
                                 scope.launch {
                                     withContext(Dispatchers.IO) {
                                         AppDatabase.get().agenticDao()
-                                            .upsertTool(tool.copy(enabled = on))
+                                            .upsertTool(choice.tool.copy(enabled = on))
                                     }
                                     refresh++
                                 }
                             },
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Icon(
-                            Icons.Filled.Close, "Delete",
-                            tint = colors.faint,
-                            modifier = Modifier.size(15.dp).clickableRow {
+                            onDelete = {
                                 scope.launch {
                                     withContext(Dispatchers.IO) {
-                                        AppDatabase.get().agenticDao().deleteTool(tool.id)
+                                        AppDatabase.get().agenticDao().deleteTool(choice.tool.id)
                                     }
                                     refresh++
                                 }
@@ -160,16 +169,26 @@ fun AgenticToolsPage() {
                     Text("Add an HTTP tool", fontSize = 13.sp, color = colors.accent)
                 }
             }
+            SectionFooter(
+                if (q.isEmpty()) {
+                    "Showing ten randomly chosen tools from the full built-in and imported " +
+                        "catalogue. Search to see the rest; custom tools can be enabled, tested " +
+                        "or deleted from here."
+                } else {
+                    "Showing all ${shownTools.size} tools matching \"$q\"."
+                }
+            )
 
             Spacer(Modifier.height(16.dp))
 
+            if (q.isEmpty() || visibleSyntaxes.isNotEmpty()) {
             SectionHeader("SYNTAX PROFILE")
             Card {
                 SyntaxRow("Automatic (native tool calling, prompt when refused)", activeSyntax == null) {
                     PrismSettings.setActiveAgenticSyntaxId(null)
                     activeSyntax = null
                 }
-                syntaxes.forEach { syntax ->
+                visibleSyntaxes.forEach { syntax ->
                     Hairline()
                     SyntaxRow(syntax.name, activeSyntax == syntax.id) {
                         PrismSettings.setActiveAgenticSyntaxId(syntax.id)
@@ -188,6 +207,7 @@ fun AgenticToolsPage() {
                     "[TOOL_CALLS], <function=…> and Action/Action Input. An imported profile " +
                     "replaces the default when one is selected."
             )
+            }
 
             Spacer(Modifier.height(16.dp))
 
@@ -278,6 +298,52 @@ private fun BuiltinRow(name: String, description: String, gated: Boolean) {
             )
         }
     }
+}
+
+@Composable
+private fun CustomToolRow(
+    tool: AgenticToolEntity,
+    onToggle: (Boolean) -> Unit,
+    onDelete: () -> Unit,
+) {
+    val colors = LocalPrismColors.current
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(tool.name, fontSize = 14.sp)
+            Text(
+                "${tool.httpMethod} ${tool.httpUrl}",
+                fontSize = 11.sp, color = colors.faint,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Switch(checked = tool.enabled, onCheckedChange = onToggle)
+        Spacer(Modifier.width(8.dp))
+        Icon(
+            Icons.Filled.Close, "Delete",
+            tint = colors.faint,
+            modifier = Modifier.size(15.dp).clickableRow(onDelete),
+        )
+    }
+}
+
+/** One row in the searchable, sampled tool inventory. */
+private sealed interface ToolChoice {
+    data class Builtin(val tool: ToolDefinition) : ToolChoice
+    data class Custom(val tool: AgenticToolEntity) : ToolChoice
+}
+
+private fun ToolChoice.matches(query: String): Boolean = when (this) {
+    is ToolChoice.Builtin ->
+        tool.name.contains(query, ignoreCase = true) ||
+            tool.description.contains(query, ignoreCase = true)
+    is ToolChoice.Custom ->
+        tool.name.contains(query, ignoreCase = true) ||
+            tool.description.contains(query, ignoreCase = true) ||
+            tool.httpUrl.contains(query, ignoreCase = true) ||
+            tool.httpMethod.contains(query, ignoreCase = true)
 }
 
 @Composable

@@ -113,6 +113,8 @@ class AetherTrainer(
     var metabolicCost = 0.2f
     var posWeight = 30.0f
     var prevLoss = 1.0f
+    /** The backprop path's own loss memory, for the neuromodulators' outcome signal only. */
+    private var neuromodPrevLoss = 1.0f
     private val backpropLr = 0.0003f
 
     /**
@@ -169,45 +171,71 @@ class AetherTrainer(
             )
         }
 
-        /** Turns already-classified files into training items. */
+        /**
+         * Turns already-classified files into training items.
+         *
+         * LAZY OVER TEXT. A text file's sliding window makes one item per [TEXT_CHUNK_SIZE]
+         * characters, so a few megabytes of text used to become hundreds of thousands of item
+         * objects and twice as many strings -- tens of megabytes of heap on a phone that has none to
+         * spare, which is where training first ran out of memory. Each file's text is now held once
+         * and its items made as the epoch reaches them.
+         */
         fun loadItems(entries: List<DatasetSplits.Entry>): List<DatasetItem> {
-            val items = mutableListOf<DatasetItem>()
+            val parts = ArrayList<List<DatasetItem>>()
+            var images = ArrayList<DatasetItem>()
+            fun add(part: List<DatasetItem>) {
+                if (images.isNotEmpty()) { parts += images; images = ArrayList() }
+                parts += part
+            }
+            // File order, exactly as the eager list had it: runs of images between the text files.
             for (entry in entries) {
                 val file = entry.file
                 when (file.extension.lowercase()) {
-                    in IMAGE_EXTENSIONS -> items += DatasetItem.ImageItem(file, file.nameWithoutExtension)
-                    in TEXT_EXTENSIONS -> items += loadTextChunks(file)
-                    in PARQUET_EXTENSIONS -> items += loadParquetItems(file, entry.relativePath)
+                    in IMAGE_EXTENSIONS -> images += DatasetItem.ImageItem(file, file.nameWithoutExtension)
+                    in TEXT_EXTENSIONS -> add(loadTextChunks(file))
+                    in PARQUET_EXTENSIONS -> add(loadParquetItems(file, entry.relativePath))
                 }
             }
-            return items
+            if (images.isNotEmpty()) parts += images
+            return Concatenated(parts)
+        }
+
+        /** Several item lists read as one, without copying them into one. */
+        private class Concatenated(private val parts: List<List<DatasetItem>>) : AbstractList<DatasetItem>() {
+            private val starts = IntArray(parts.size + 1).also { s -> for (k in parts.indices) s[k + 1] = s[k] + parts[k].size }
+            override val size: Int get() = starts[parts.size]
+            override fun get(index: Int): DatasetItem {
+                if (index < 0 || index >= size) throw IndexOutOfBoundsException("$index of $size")
+                var lo = 0; var hi = parts.size - 1
+                while (lo < hi) { val mid = (lo + hi + 1) ushr 1; if (starts[mid] <= index) lo = mid else hi = mid - 1 }
+                return parts[lo][index - starts[lo]]
+            }
+        }
+
+        /** The sliding window over one text, each item made when it is read. */
+        private class TextChunks(private val text: String, private val source: String) : AbstractList<DatasetItem>() {
+            private val limit = max(1, text.length - TEXT_CHUNK_SIZE)
+            override val size: Int = if (text.length <= 10) 0 else (limit + TEXT_CHUNK_SIZE - 1) / TEXT_CHUNK_SIZE
+            override fun get(index: Int): DatasetItem {
+                if (index < 0 || index >= size) throw IndexOutOfBoundsException("$index of $size")
+                val i = index * TEXT_CHUNK_SIZE
+                val pStr = text.substring(i, min(i + TEXT_CHUNK_SIZE, text.length))
+                var tStr = text.substring(min(i + 1, text.length), min(i + 1 + TEXT_CHUNK_SIZE, text.length))
+                if (tStr.length < pStr.length) tStr += " ".repeat(pStr.length - tStr.length)
+                return DatasetItem.TextItem(pStr, tStr, source)
+            }
         }
 
         /** Ported from `train.py::build_sensory_dataset`'s "CONVERSATIONAL TEXT SLIDING WINDOW"
          * block: every [TEXT_CHUNK_SIZE] characters becomes one prompt/target pair, the target
          * shifted one character ahead (space-padded if it runs past the end of the file). Files
          * of 10 characters or fewer are skipped, matching the source's own `len(full_text) > 10` gate. */
-        private fun loadTextChunks(file: File): List<DatasetItem.TextItem> {
+        private fun loadTextChunks(file: File): List<DatasetItem> {
             val fullText = try { file.readText(Charsets.UTF_8) } catch (e: Exception) { return emptyList() }
             return chunkText(fullText, file.name)
         }
 
-        private fun chunkText(fullText: String, source: String): List<DatasetItem.TextItem> {
-            if (fullText.length <= 10) return emptyList()
-
-            val chunkSize = TEXT_CHUNK_SIZE
-            val items = mutableListOf<DatasetItem.TextItem>()
-            val limit = max(1, fullText.length - chunkSize)
-            var i = 0
-            while (i < limit) {
-                val pStr = fullText.substring(i, min(i + chunkSize, fullText.length))
-                var tStr = fullText.substring(min(i + 1, fullText.length), min(i + 1 + chunkSize, fullText.length))
-                if (tStr.length < pStr.length) tStr += " ".repeat(pStr.length - tStr.length)
-                items.add(DatasetItem.TextItem(pStr, tStr, source))
-                i += chunkSize
-            }
-            return items
-        }
+        private fun chunkText(fullText: String, source: String): List<DatasetItem> = TextChunks(fullText, source)
 
         /**
          * A parquet file as reading items.
@@ -236,7 +264,7 @@ class AetherTrainer(
             }
 
             return try {
-                AetherParquet.strings(file).flatMap { chunkText(it, label) }
+                Concatenated(AetherParquet.strings(file).map { chunkText(it, label) })
             } catch (e: Exception) {
                 AetherLog.warn(AetherLog.Area.TRAIN, "Parquet: no usable text in ${file.name}: ${e.message}")
                 emptyList()
@@ -515,6 +543,7 @@ class AetherTrainer(
     /** `--biotrain`: local Hebbian/STDP across the whole connectome, dopamine-modulated by loss improvement. */
     private fun trainStdp(visual: SpikeSequence, audio: SpikeSequence, target: SpikeSequence, caption: String, visualTarget: SpikeSequence): Float {
         brain.resetState()
+        brain.setLearning(true)                 // Phase 4/5: this pass feeds bursts and timing into plasticity
         val result = brain.forward(visual, audio)
         val (textLoss, _) = characterLossAndDelta(result.responseBroca, target)
         val vLoss = visualLoss(result.imaginedVisual, visualTarget)
@@ -526,6 +555,7 @@ class AetherTrainer(
         prevLoss = textLoss
         dopamine = max(dopamine, 0.25f)
         brain.dopamineLevel = dopamine
+        brain.reportOutcome(dopamine)
 
         metabolicCost = (0.01f + totalLoss * 0.2f).coerceIn(0.01f, 2.0f)
         posWeight = (10.0f * dopamine).coerceIn(1.0f, 50.0f)
@@ -533,6 +563,11 @@ class AetherTrainer(
         brain.updateHebbianTraces()
         brain.applyHomeostaticRegulation(result.regionalActivity)
         brain.applyStdp(learningRate = 1e-4f, metabolicTax = metabolicCost)
+        // Phase 4: burst-dependent plasticity on the two-compartment layers (Payeur et al. 2021).
+        brain.applyBurstPlasticity()
+        // Phase 5: the model time to the next sample (one utterance): eligibility decays, early
+        // changes fade or are captured.
+        if (brain.plasticLayers().isNotEmpty()) brain.advancePlasticityTime(audio.steps * AetherTuning.speechHopMs.toDouble())
         recordWordMastery(caption, result.responseBroca)
 
         return totalLoss
@@ -635,7 +670,9 @@ class AetherTrainer(
     /** Legacy backprop -- see class doc for the honesty note on its (real, but narrower) scope. */
     private fun trainBackprop(visual: SpikeSequence, audio: SpikeSequence, target: SpikeSequence, visualTarget: SpikeSequence): Float {
         brain.resetState()
-        val result = brain.forward(visual, audio)
+        // An AdEx Broca keeps what its backward pass needs only while asked (phone memory).
+        AetherAdex.recordGradients = true
+        val result = try { brain.forward(visual, audio) } finally { AetherAdex.recordGradients = false }
         val (textLoss, dBroca) = characterLossAndDelta(result.responseBroca, target)
         val vLoss = visualLoss(result.imaginedVisual, visualTarget)
         val totalLoss = textLoss + vLoss + result.internalDensity * metabolicCost
@@ -644,6 +681,11 @@ class AetherTrainer(
         brain.frontalLanguage.brocasArea.backward(dBroca)
         brain.frontalLanguage.brocasArea.applyGradients(backpropLr)
 
+        // The neuromodulators need an outcome here too; this path sets no dopamine level, so the
+        // same loss-improvement ratio as trainStdp is computed for them alone.
+        brain.reportOutcome((neuromodPrevLoss / (textLoss + 1e-6f)).coerceIn(0.25f, 3f))
+        neuromodPrevLoss = textLoss
+
         brain.updateHebbianTraces()
         brain.applyHomeostaticRegulation(result.regionalActivity)
         return totalLoss
@@ -651,8 +693,14 @@ class AetherTrainer(
 
     fun sleepPhase(): Pair<Int, Int> {
         brain.dopamineLevel = 1.0f
-        val pruned = brain.prune(0.005f)
-        val grown = brain.grow(0.1f)
+        // Phase 5: a night passes -- early changes no protein-synthesis event captured fade; tagged
+        // ones that met proteins are late now (Frey & Morris 1997).
+        if (brain.plasticLayers().isNotEmpty()) brain.advancePlasticityTime(AetherTuning.sleepConsolidationHours * 3600.0 * 1000.0)
+        // A grown brain remodels by Butz & van Ooyen's homeostatic element rule; a hand-wired one
+        // keeps the threshold prune-then-grow it always had.
+        val (pruned, grown) = brain.structuralPlasticity()
+        // Phase 10: a night for the chemistry too -- the VLPO holds the flip-flop and adenosine (sleep pressure) clears.
+        if (brain.chem != null) brain.sleep()
         AetherLog.info(AetherLog.Area.TRAIN, "Sleep complete -- pruned $pruned, grown $grown")
         return pruned to grown
     }

@@ -570,8 +570,11 @@ object VideoCraftCharacterMatte {
         palette: List<Int>,
         seed: Long,
     ): PrismImage {
+        // A NEUTRAL WASH, NOT A DRAWN SCENE. This is an img2img init image, not a final frame, but
+        // feeding it the old procedural city put its palette and silhouettes into a real model's
+        // first pass. The flat colour keeps the cutout placement without importing fake content.
         val base = backdrop?.let { VideoCraftImageOps.fit(it, width, height) }
-            ?: VideoCraftRenderer.render("scene", width, height, palette, seed)
+            ?: PrismImage.blank(width, height, palette.firstOrNull() ?: 0xFF202020.toInt())
         var frame = base
         for ((index, entry) in cutouts.withIndex()) {
             val (cutout, placement) = entry

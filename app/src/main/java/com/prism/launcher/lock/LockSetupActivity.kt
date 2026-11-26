@@ -138,7 +138,7 @@ class LockSetupActivity : PrismBaseActivity() {
             .setPositiveButton("Turn off") { _, _ ->
                 LockStore.clear()
                 PrismSettings.setLockScreenEnabled(false)
-                LockGate.reset()
+                LockGate.reset(this)
                 DuressResponder.standDown(this)
                 toast("Lock screen off")
                 finish()
@@ -308,6 +308,10 @@ class LockSetupActivity : PrismBaseActivity() {
     }
 
     private fun finishSetup() {
+        // Editing only the emergency code does not go through LockStore.configure, so set the
+        // credential store's enabled flag explicitly too. This also repairs an install whose
+        // credential survived while the lock itself was switched off.
+        LockStore.setEnabled(true)
         PrismSettings.setLockScreenEnabled(true)
         PrismSettings.setLockBiometric(biometricEnabled && LockGate.biometricAvailable(this))
         LockGate.install(this)
@@ -315,7 +319,23 @@ class LockSetupActivity : PrismBaseActivity() {
             if (LockStore.hasDuress()) "Lock screen on, with an emergency code set"
             else "Lock screen on"
         )
-        finish()
+        if (!com.prism.launcher.systemui.SystemUiAccessService.isEnabled(this)) {
+            com.prism.launcher.theme.PrismDialogs.Builder(this)
+                .setTitle("Stop other apps taking over")
+                .setMessage(
+                    "Prism can keep the lock in front if another app or Home is opened while it is " +
+                        "active. That uses Prism's accessibility service. Without it, the lock still " +
+                        "works, but Android can move another app in front of it."
+                )
+                .setPositiveButton("Enable protection") { _, _ ->
+                    com.prism.launcher.systemui.SystemUiAccessService.requestAccess(this)
+                    finish()
+                }
+                .setNegativeButton("Not now") { _, _ -> finish() }
+                .show()
+        } else {
+            finish()
+        }
     }
 
     // ── Pieces ─────────────────────────────────────────────────────────────

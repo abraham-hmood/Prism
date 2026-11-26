@@ -121,6 +121,14 @@ class NoraService : Service() {
                 // Training. Redelivery is intentional: if the system does kill this mid-run,
                 // it restarts with the same settings and picks up from the last checkpoint.
                 if (isWorking) return START_REDELIVER_INTENT
+                // Phase 7: training is Nora's longest job and the one most likely to be cut short
+                // by the governor. Ask before starting rather than at epoch 3.
+                com.prism.core.LongJobGate.refusal("Nora's training")?.let { why ->
+                    NoraTrainingState.emitLog(why)
+                    NoraTrainingState.markFinished(why)
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 val epochs = intent?.getIntExtra(EXTRA_EPOCHS, 10) ?: 10
                 val focus = intent?.getStringExtra(EXTRA_FOCUS)
                 startTraining(epochs, focus)

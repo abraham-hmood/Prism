@@ -327,6 +327,11 @@ object SettingsActions {
             go(PageId.LOCAL_MODEL, "Opened the ${com.prism.launcher.music.MusicModels.find(argument)?.name ?: "music model"} screen.")
         }
 
+        Target.OPEN_VIDEO_MODEL -> {
+            LocalModelNav.kind = LocalModelNav.VIDEO; LocalModelNav.id = argument
+            go(PageId.LOCAL_MODEL, "Opened the ${com.prism.launcher.video.VideoModels.find(argument)?.name ?: "video model"} screen.")
+        }
+
         Target.OPEN_SPEECH_ENGINE -> {
             SpeechEngineNav.engineId = argument
             val name = com.prism.launcher.speech.engines.SpeechEngineCatalog.find(argument)?.name ?: "speech engine"

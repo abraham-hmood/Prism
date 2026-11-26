@@ -398,3 +398,32 @@ target_link_libraries(randomx_jni randomx ${log-lib})
 # never built in this repository, it could only ever start once per process (node::Start does not
 # return), and it could not exec a bundled tool from app storage -- which is most of what a Node
 # extension host is for. See NodeRuntime's class comment.
+
+# ── PRISM VR: the OpenXR runtime ─────────────────────────────────────────────
+#
+# The `vr` flavor's renderer (VR_IMPLEMENTATION.md, Phase 2). Off by default, so the `phone` build
+# compiles no XR code and packages no XR library; app/build.gradle.kts turns it on with -DPRISM_XR=ON
+# inside the `vr` flavor only.
+#
+# THE OPENXR LOADER IS NOT LINKED. libopenxr_loader.so arrives in the APK from the
+# org.khronos.openxr:openxr_loader_for_android AAR, which is jniLibs that Gradle packages and does not
+# put on CMake's link path. prism_xr.cpp opens it with dlopen and resolves every entry point through
+# xrGetInstanceProcAddr, so this target links only EGL, GLESv3 and log -- all of which the NDK provides.
+#
+# ARM64 ONLY, for the same reason llama.cpp is: every standalone headset is arm64, and an XR renderer
+# built for an emulator would be one that can never create a session.
+option(PRISM_XR "Build the OpenXR runtime used by the vr flavor" OFF)
+if (PRISM_XR)
+    if (ANDROID_ABI STREQUAL "arm64-v8a")
+        add_library(prism_xr SHARED
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../vr/cpp/prism_xr.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../vr/cpp/prism_world.cpp)
+        target_include_directories(prism_xr PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../vr/cpp)
+        # OpenXR initialises its structs as `{XR_TYPE_X}` and relies on every other field being zero,
+        # so the missing-field-initializer warning is noise from the API's own idiom.
+        target_compile_options(prism_xr PRIVATE -Wno-missing-field-initializers)
+        target_link_libraries(prism_xr PRIVATE ${log-lib} EGL GLESv3 android)
+    else()
+        message(STATUS "prism_xr: skipped for ${ANDROID_ABI}, headsets are arm64")
+    endif()
+endif()

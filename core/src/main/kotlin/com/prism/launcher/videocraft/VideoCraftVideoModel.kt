@@ -27,6 +27,8 @@ data class VideoCraftVideoRequest(
     val guidance: Double,
     val steps: Int,
     val previous: PrismImage? = null,
+    /** Sampling step and total while the clip is being drawn, when the engine can report it. */
+    val onStep: ((Int, Int) -> Unit)? = null,
 )
 
 /**
@@ -34,9 +36,9 @@ data class VideoCraftVideoRequest(
  *
  * Local and cloud are the same interface because the engine's job does not change with where the pixels
  * came from: hand it the shot, get frames back in order. When a source cannot draw -- a checkpoint that
- * failed to load, an endpoint that refused -- it answers null and the engine draws the clip itself with
- * the procedural renderer, never by falling back to the image and interpolation models. Those two are
- * exactly what an active video model is supposed to replace.
+ * failed to load, an endpoint that refused -- the engine stops with a specific error. It must not fall
+ * back to the image model, the interpolator, or a procedural renderer: a film edited from placeholder
+ * frames while the record names a video model is the single most misleading output this app produced.
  */
 interface VideoCraftVideoModel {
 
@@ -55,6 +57,33 @@ interface VideoCraftVideoModel {
      * loaded language model, which is how a phone render died without a word in the log.
      */
     fun clip(request: VideoCraftVideoRequest, emit: (PrismImage) -> Unit): Int
+
+    /**
+     * Asks the clip in flight to stop.
+     *
+     * Video sampling can hold the render thread for minutes before its first frame, so a cancel
+     * checked only between clips is too late to be useful. A diffusion-backed model forwards this
+     * to stable-diffusion.cpp's cancellation flag; other sources keep the default no-op.
+     */
+    fun cancel() {}
+
+    /**
+     * The most frames this source can draw in one take, or [Int.MAX_VALUE] when it has no fixed
+     * cap. The engine checks this BEFORE sampling: a Wan take is 33 frames, and a five-second
+     * clip asks for 80. The old engine drew the other 47 with the procedural renderer.
+     */
+    fun maxFrames(): Int = Int.MAX_VALUE
+
+    /**
+     * The standard sampling-step count this source actually reads, or null when it has no step
+     * budget for the inference mode to change.
+     *
+     * A downloaded diffusion clip model reads [VideoCraftVideoRequest.steps]; a ModelCraft
+     * next-frame predictor and a cloud endpoint do not. Exposing that distinction lets a selector
+     * know whether a mode can change the work at all; the rendered benchmark still measures every
+     * mode on the model rather than inferring a winner from this number alone.
+     */
+    fun stepBudget(): Int? = null
 }
 
 /**
@@ -83,7 +112,7 @@ interface VideoCraftVideoModel {
  */
 class LocalVideoCraftVideoModel(private val path: String) : VideoCraftVideoModel {
 
-    override fun label(): String = "ModelCraft video (on-device)"
+    override fun label(): String = "ModelCraft video (${directory()?.name ?: File(path).name})"
 
     override fun available(): Boolean = directory() != null
 
@@ -231,7 +260,7 @@ class CloudVideoCraftVideoModel(
     @Volatile private var usedCloud: Boolean = false
 
     override fun label(): String = when {
-        refused -> "on-device (cloud video refused: ${lastReason ?: "no answer"})"
+        refused -> "cloud video model (${profile.modelId}, refused: ${lastReason ?: "no answer"})"
         else -> "cloud video model (${profile.modelId})"
     }
 
@@ -366,12 +395,19 @@ object VideoCraftVideoRouter {
     fun create(): VideoCraftVideoModel? {
         val path = PrismSettings.getLocalVideoModelPath()
         val cloud = PrismSettings.getActiveCloudModel(PrismSettings.KIND_VIDEO)
-        return when {
-            path == PrismSettings.CLOUD_MODEL_SENTINEL -> cloud?.let(::CloudVideoCraftVideoModel)
-            path.startsWith("cloud:") -> cloud?.let(::CloudVideoCraftVideoModel)
-            path.isNotEmpty() -> LocalVideoCraftVideoModel(path)
-            else -> null
+        val local = when {
+            // A downloaded video generator (Settings › Intelligence & Messaging › Video Models).
+            path.startsWith(com.prism.launcher.video.VideoModels.PREFIX) ->
+                com.prism.launcher.video.VideoModels.find(path)?.let { com.prism.launcher.video.DiffusionVideoCraftVideoModel(it) }
+            path.isEmpty() || path == PrismSettings.CLOUD_MODEL_SENTINEL || path.startsWith("cloud:") -> null
+            // A ModelCraft clip artifact is a folder; a component file or any other path is not a
+            // video model. Returning a Local model for every non-empty path made t5xxl.gguf look
+            // selected while it could never draw.
+            else -> LocalVideoCraftVideoModel(path).takeIf { it.available() }
         }
+        if (local != null && local.available()) return local
+        // An unusable local choice does not suppress a cloud endpoint the user configured.
+        return cloud?.let(::CloudVideoCraftVideoModel)
     }
 
     /** True when the user has chosen a video model at all, which changes what the page requires. */

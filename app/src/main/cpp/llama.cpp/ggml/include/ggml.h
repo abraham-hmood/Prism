@@ -431,7 +431,15 @@ extern "C" {
         GGML_TYPE_Q1_0    = 41,
         GGML_TYPE_Q2_0    = 42,
         GGML_TYPE_Q5_Q0   = 43, // quinary: 5 levels {-2,-1,0,1,2}, 3 packed per byte
-        GGML_TYPE_COUNT   = 44,
+        GGML_TYPE_KC3     = 44, // Kolmogorov-coded: per-tile generator seed + rotated 3-bit coordinates
+        GGML_TYPE_KC4     = 45, // ... 4-bit coordinates
+        GGML_TYPE_KC5     = 46, // ... 5-bit coordinates
+        GGML_TYPE_TH3     = 47, // thermodynamic / mean-field: tile field + exact condensate + 3-bit Gaussian bulk
+        GGML_TYPE_TH4     = 48, // ... 4-bit Gaussian bulk
+        GGML_TYPE_LB      = 49, // LittleBit / LittleBit-2 layer stub: the weight is diag(h) U_sign diag(l) V_sign^T diag(g),
+                                // primary + residual path, stored in companion tensors "<name>.lb{0,1}.{u,v,h,l,g}"
+                                // (see ggml_lb_layer in ggml-quants.h); this tensor only identifies the layer (1 byte / 256 weights)
+        GGML_TYPE_COUNT   = 50,
     };
 
     // precision
@@ -477,6 +485,11 @@ extern "C" {
         GGML_FTYPE_MOSTLY_Q1_0    = 27, // except 1d tensors
         GGML_FTYPE_MOSTLY_Q2_0    = 28, // except 1d tensors
         GGML_FTYPE_MOSTLY_Q5_Q0   = 29, // except 1d tensors
+        GGML_FTYPE_MOSTLY_KC3     = 30, // except 1d tensors
+        GGML_FTYPE_MOSTLY_KC4     = 31, // except 1d tensors
+        GGML_FTYPE_MOSTLY_KC5     = 32, // except 1d tensors
+        GGML_FTYPE_MOSTLY_TH3     = 33, // except 1d tensors
+        GGML_FTYPE_MOSTLY_TH4     = 34, // except 1d tensors
     };
 
     // available tensor operations:
@@ -750,6 +763,47 @@ extern "C" {
     GGML_DEPRECATED(
     GGML_API double ggml_type_sizef(enum ggml_type type), // ggml_type_size()/ggml_blck_size() as float
     "use ggml_row_size() instead");
+
+// LittleBit layers (GGML_TYPE_LB). v: r rows of wv = ceil(d_in/32) words (row k = signs of column k of V);
+// u: d_out rows of wu = ceil(r/32) words. g [d_in], l [r], h [d_out] are f32 and owned by the caller.
+struct ggml_lb_path {
+    int32_t r, wv, wu;
+    const uint32_t * v;
+    const uint32_t * u;
+    const float * g;
+    const float * l;
+    const float * h;
+    // Filled by ggml_lb_register (callers leave them NULL): the same signs, chunk-major bytes -- vt[c * r + k] is byte
+    // c (inputs 8c..8c+7) of V row k, ut[c * d_out + j] is byte c of U row j -- so a kernel applies one 256-entry table
+    // to every row while it is in cache. The registry owns them; v and u may be freed after registering.
+    const uint8_t * vt;
+    const uint8_t * ut;
+};
+struct ggml_lb_layer {
+    int64_t d_in, d_out;
+    int32_t npath;
+    struct ggml_lb_path p[2];
+};
+GGML_API void ggml_lb_register(const void * stub, size_t nbytes, const struct ggml_lb_layer * layer);
+GGML_API void ggml_lb_unregister(const void * stub);
+// The layer whose stub contains ptr (and the row ptr points at), or NULL.
+GGML_API const struct ggml_lb_layer * ggml_lb_find(const void * ptr, int64_t * row);
+
+// ── Factors from a GGUF, for every loader that is not llama.cpp ───────────────────────────────────────────────
+//
+// A stub is a placeholder: the multiply needs the factors that live beside it as `<name>.lb{0,1}.{v,u,g,l,h}`.
+// llama.cpp reads them while it builds the model (llama_littlebit_attach) because it already has a loader that
+// knows the names. stable-diffusion.cpp and whisper.cpp do not: they read the tensors their model declares, at
+// offsets they compute themselves, so the factors are never touched and the stub would compute zeros. These three
+// calls give any ggml consumer the same step without tying it to llama: open the file once, then register each
+// stub at the address its bytes were loaded to. `ggml_lb_register` copies the sign tables and the scales, so the
+// buffers this reads may be freed immediately afterwards.
+struct ggml_lb_file;
+GGML_API struct ggml_lb_file * ggml_lb_file_open(const char * path);
+GGML_API void ggml_lb_file_close(struct ggml_lb_file * file);
+// Registers the factors of `name` found in `file` against `stub`, which holds the stub's `nbytes` bytes. Returns
+// false for every ordinary tensor (no factors beside it), and for a stub whose factor set is incomplete.
+GGML_API bool ggml_lb_attach(struct ggml_lb_file * file, const char * name, void * stub, size_t nbytes);
 
     GGML_API const char * ggml_type_name(enum ggml_type type);
     GGML_API const char * ggml_op_name  (enum ggml_op   op);

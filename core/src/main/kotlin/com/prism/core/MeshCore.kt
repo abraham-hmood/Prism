@@ -566,8 +566,13 @@ object MeshCore {
         // would make the device gossip with itself and count itself in its own peer list.
         if (localIps().contains(peerIp)) return
 
-        val command = data[5]
-        val payload = String(data, 6, data.size - 6)
+        // EVERY PACKET PASSES THROUGH THE SEAL FIRST. A sealed packet comes out as the feature opcode
+        // and payload it carries; handshake traffic, forgeries, replays and unencrypted feature
+        // packets come out as null. Nothing below this line sees a packet the seal did not accept.
+        val opened = MeshSeal.inbound(peerIp, packet.port, data[5], data.copyOfRange(6, data.size), sealSender)
+            ?: return
+        val command = opened.first
+        val payload = String(opened.second)
         val announcement = PrismNodeWire.parse(payload)
         val knownNodeId = announcement?.nodeId ?: activePeers[peerIp]?.nodeId.orEmpty()
         if (kickedUntil[knownNodeId]?.let { it > System.currentTimeMillis() } == true) return
@@ -823,19 +828,28 @@ object MeshCore {
             noteSendFailure("socket is not open (mesh stopped or never started)")
             return
         }
-        runCatching {
-            val payloadBytes = payload.toByteArray()
-            val data = ByteArray(6 + payloadBytes.size)
-            PROTOCOL_HEADER.toByteArray().copyInto(data)
-            data[5] = command
-            payloadBytes.copyInto(data, 6)
+        if ((command == OP_HEARTBEAT || command == OP_PEER_LIST_REQ || command == OP_DNS_SYNC_REQ) &&
+            pendingRequests.size < MAX_PENDING_REQUESTS
+        ) {
+            pendingRequests["$targetIp:$command"] = System.currentTimeMillis()
+        }
+        runCatching { MeshSeal.outbound(targetIp, targetPort, command, payload.toByteArray(), sealSender) }
+            .onFailure { noteSendFailure(it.message ?: it.javaClass.simpleName) }
+    }
 
-            if ((command == OP_HEARTBEAT || command == OP_PEER_LIST_REQ || command == OP_DNS_SYNC_REQ) &&
-                pendingRequests.size < MAX_PENDING_REQUESTS
-            ) {
-                pendingRequests["$targetIp:$command"] = System.currentTimeMillis()
-            }
-            live.send(DatagramPacket(data, data.size, InetAddress.getByName(targetIp), targetPort))
+    /** The socket write underneath [MeshSeal]: header, opcode, body, nothing else. */
+    private val sealSender = MeshSeal.RawSender { ip, port, opcode, body ->
+        val live = socket
+        if (live == null || live.isClosed) {
+            noteSendFailure("socket is not open (mesh stopped or never started)")
+            return@RawSender
+        }
+        runCatching {
+            val data = ByteArray(6 + body.size)
+            PROTOCOL_HEADER.toByteArray().copyInto(data)
+            data[5] = opcode
+            body.copyInto(data, 6)
+            live.send(DatagramPacket(data, data.size, InetAddress.getByName(ip), port))
         }.onFailure { noteSendFailure(it.message ?: it.javaClass.simpleName) }
     }
 

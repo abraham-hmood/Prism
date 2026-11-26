@@ -20,6 +20,7 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import com.prism.launcher.PrismBaseActivity
 import com.prism.launcher.nora.IosUi
+import com.prism.launcher.systemui.NAV_STYLE_LABELS
 import kotlin.math.roundToInt
 
 /**
@@ -45,7 +46,7 @@ class ThemesActivity : PrismBaseActivity() {
             // refresh, and refresh runs on each resume -- so leaving a dialog and coming back
             // re-rolled the previews immediately, which read as a flicker rather than a
             // showcase. The card advances on a timer and nowhere else.
-            scene = (scene + 1) % 4
+            scene = (scene + 1) % 6
             previews.forEach { it.scene = scene }
             handler.postDelayed(this, 5_000L)
         }
@@ -186,6 +187,10 @@ class ThemesActivity : PrismBaseActivity() {
                 createBackup.launch("prism-theme-" + name + ".json")
             },
             "Import" to { openImport.launch(arrayOf("application/json", "text/plain")) },
+        ))
+        column.addView(actionRow(
+            "System UI" to { startActivity(android.content.Intent(this, com.prism.launcher.systemui.SystemUiSetupActivity::class.java)) },
+            "Design surfaces" to { startActivity(android.content.Intent(this, com.prism.launcher.systemui.SystemUiEditorActivity::class.java)) },
         ))
 
         column.addView(TextView(this).apply {
@@ -329,6 +334,13 @@ class ThemesActivity : PrismBaseActivity() {
             setTextColor(IosUi.tertiaryLabel(this@ThemesActivity))
             setPadding(0, IosUi.dp(this@ThemesActivity, 5f), 0, 0)
         })
+        card.addView(TextView(this).apply {
+            text = "Nav · " + (NAV_STYLE_LABELS.firstOrNull { it.second == theme.dark.systemUi.navStyle }?.first
+                ?: theme.dark.systemUi.navStyle)
+            textSize = 10f
+            setTextColor(IosUi.tertiaryLabel(this@ThemesActivity))
+            setPadding(0, IosUi.dp(this@ThemesActivity, 2f), 0, 0)
+        })
         val params = LinearLayout.LayoutParams(
             IosUi.dp(this@ThemesActivity, 194f),
             LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -415,7 +427,7 @@ private class ThemeFanOverlay(
         addView(scrim, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
         val header = TextView(context).apply {
-            text = theme.name + " · all layouts"
+            text = theme.name + " · surfaces & layouts"
             textSize = 15f
             paint.isFakeBoldText = true
             setTextColor(if (dark) Color.WHITE else 0xFF111111.toInt())
@@ -432,7 +444,8 @@ private class ThemeFanOverlay(
         }
         val cardWidth = IosUi.dp(context, 184f)
         val cardHeight = IosUi.dp(context, 262f)
-        (theme.light.layouts.keys + theme.dark.layouts.keys).distinct().forEach { name ->
+        val surfaceNames = listOf("systemui.shade", "systemui.quick", "systemui.volume")
+        (surfaceNames + theme.light.layouts.keys + theme.dark.layouts.keys).distinct().forEach { name ->
             carousel.addView(layoutCard(name, cardWidth, cardHeight))
         }
         addView(carousel, LayoutParams(
@@ -464,7 +477,12 @@ private class ThemeFanOverlay(
             layoutName = name
         }, LinearLayout.LayoutParams(width - IosUi.dp(context, 12f), height - IosUi.dp(context, 42f)))
         card.addView(TextView(context).apply {
-            text = name
+            text = when (name) {
+                "systemui.shade" -> "Notification shade"
+                "systemui.quick" -> "Quick controls"
+                "systemui.volume" -> "Volume HUD"
+                else -> name
+            }
             textSize = 11f
             setTextColor(if (dark) 0xFFE8E8F0.toInt() else 0xFF202024.toInt())
             setPadding(2, 7, 2, 0)

@@ -242,6 +242,42 @@ static const struct ggml_type_traits_cpu type_traits_cpu[GGML_TYPE_COUNT] = {
         .vec_dot_type             = GGML_TYPE_Q8_0,
         .nrows                    = 1,
     },
+    [GGML_TYPE_TH3] = {
+        .from_float               = quantize_row_th3,
+        .vec_dot                  = ggml_vec_dot_th3_f32,
+        .vec_dot_type             = GGML_TYPE_Q8_0,
+        .nrows                    = 1,
+    },
+    [GGML_TYPE_TH4] = {
+        .from_float               = quantize_row_th4,
+        .vec_dot                  = ggml_vec_dot_th4_f32,
+        .vec_dot_type             = GGML_TYPE_Q8_0,
+        .nrows                    = 1,
+    },
+    [GGML_TYPE_LB] = {
+        .from_float               = NULL,
+        .vec_dot                  = NULL,
+        .vec_dot_type             = GGML_TYPE_F32,
+        .nrows                    = 1,
+    },
+    [GGML_TYPE_KC3] = {
+        .from_float               = quantize_row_kc3,
+        .vec_dot                  = ggml_vec_dot_kc3_f32,
+        .vec_dot_type             = GGML_TYPE_Q8_0,
+        .nrows                    = 1,
+    },
+    [GGML_TYPE_KC4] = {
+        .from_float               = quantize_row_kc4,
+        .vec_dot                  = ggml_vec_dot_kc4_f32,
+        .vec_dot_type             = GGML_TYPE_Q8_0,
+        .nrows                    = 1,
+    },
+    [GGML_TYPE_KC5] = {
+        .from_float               = quantize_row_kc5,
+        .vec_dot                  = ggml_vec_dot_kc5_f32,
+        .vec_dot_type             = GGML_TYPE_Q8_0,
+        .nrows                    = 1,
+    },
     [GGML_TYPE_Q4_0] = {
         .from_float               = quantize_row_q4_0,
         .vec_dot                  = ggml_vec_dot_q4_0_q8_0,
@@ -1167,6 +1203,43 @@ void ggml_set_f32_nd(const struct ggml_tensor * tensor, int i0, int i1, int i2, 
 
 // ggml_compute_forward_mul_mat
 
+#if defined(_MSC_VER)
+#define GGML_CPU_TLS __declspec(thread)
+#else
+#define GGML_CPU_TLS _Thread_local
+#endif
+
+// Synthesises each of this thread's weight rows once, converts it to Q8_0, and takes its int8 dot product with every
+// activation column (already Q8_0, in wdata). See the call site.
+static void ggml_cpu_kc_batched(const struct ggml_compute_params * params, const struct ggml_tensor * src0,
+                                const void * act, size_t act_row, int64_t ncols, struct ggml_tensor * dst) {
+    static GGML_CPU_TLS float * rowf = NULL;
+    static GGML_CPU_TLS void * rowq = NULL;
+    static GGML_CPU_TLS int64_t cap = 0;
+    const int64_t ne00 = src0->ne[0], ne01 = src0->ne[1];
+    if (ne00 > cap) {
+        free(rowf); free(rowq);
+        rowf = (float *) malloc((size_t) ne00 * sizeof(float));
+        rowq = malloc(ggml_row_size(GGML_TYPE_Q8_0, ne00));
+        cap = ne00;
+    }
+    const ggml_to_float_t to_float = ggml_get_type_traits(src0->type)->to_float;
+    const ggml_from_float_t to_q8 = type_traits_cpu[GGML_TYPE_Q8_0].from_float;
+    const ggml_vec_dot_t dot = type_traits_cpu[GGML_TYPE_Q8_0].vec_dot;
+    const int64_t dr = (ne01 + params->nth - 1) / params->nth;
+    const int64_t r0 = dr * params->ith;
+    const int64_t r1 = MIN(r0 + dr, ne01);
+    for (int64_t r = r0; r < r1; ++r) {
+        to_float((const char *) src0->data + r * src0->nb[1], rowf, ne00);
+        to_q8(rowf, rowq, ne00);
+        for (int64_t c = 0; c < ncols; ++c) {
+            float s;
+            dot((int) ne00, &s, 0, rowq, 0, (const char *) act + c * act_row, 0, 1);
+            *(float *) ((char *) dst->data + c * dst->nb[1] + r * dst->nb[0]) = s;
+        }
+    }
+}
+
 static void ggml_compute_forward_mul_mat_one_chunk(
     const struct ggml_compute_params * params,
     struct ggml_tensor * dst,
@@ -1257,12 +1330,166 @@ static void ggml_compute_forward_mul_mat_one_chunk(
     }
 }
 
+
+// ── LittleBit (GGML_TYPE_LB) ─────────────────────────────────────────────────────────────────────────────────────
+//
+// y = sum over paths of ((((x * g) V_sign) * l) U_sign^T) * h  (LittleBit, Eq. 5) on the packed sign bits. A sign row
+// times a vector is total - 2 * (sum of the entries whose sign is -1); that sum is read eight entries at a time from a
+// 256-entry table of subset sums built once per vector, so each row costs d/8 lookups instead of d multiply-adds.
+
+static size_t ggml_cpu_lb_lut_floats(int64_t n) { return (size_t) ((n + 7) / 8) * 256; }
+
+// Max over paths of r (0 when the layer is not registered yet).
+static int64_t ggml_cpu_lb_rmax(const struct ggml_lb_layer * L) {
+    int64_t r = 0;
+    for (int i = 0; L && i < L->npath; ++i) r = MAX(r, L->p[i].r);
+    return r;
+}
+
+// Work buffer: tables of x * g for both paths, double-buffered by token parity [2][2][L1]; latent vectors [2][2][r];
+// then one private pair of latent tables per thread [nth][2][L2].
+static size_t ggml_cpu_lb_work_size(const struct ggml_tensor * src0, int n_tasks) {
+    const struct ggml_lb_layer * L = ggml_lb_find(src0->data, NULL);
+    const int64_t r = L ? ggml_cpu_lb_rmax(L) : src0->ne[0];
+    // + per-thread whole-column buffers for prompt batches: [2 path][L1] tables and [2 path][r] latents
+    return (4 * ggml_cpu_lb_lut_floats(src0->ne[0]) + 4 * (size_t) r +
+            (size_t) n_tasks * (2 * ggml_cpu_lb_lut_floats(r) + (size_t) src0->ne[1] +
+                                2 * ggml_cpu_lb_lut_floats(src0->ne[0]) + 2 * (size_t) r) + 64) * sizeof(float);
+}
+
+// Builds the subset-sum tables of x (chunks of 8) for chunks ith, ith+nth, ...; entries past n count as 0.
+static void ggml_cpu_lb_build(float * lut, const float * x, const float * scale, int64_t n, int ith, int nth) {
+    const int64_t nch = (n + 7) / 8;
+    for (int64_t ch = ith; ch < nch; ch += nth) {
+        float v[8];
+        for (int b = 0; b < 8; ++b) {
+            const int64_t i = ch * 8 + b;
+            v[b] = i < n ? x[i] * (scale ? scale[i] : 1.0f) : 0.0f;
+        }
+        float * t = lut + ch * 256;
+        t[0] = 0.0f;
+        for (int b = 1; b < 256; ++b) {
+            int low = 0;
+            while (!((b >> low) & 1)) ++low;   // lowest set bit (portable: MSVC has no __builtin_ctz)
+            t[b] = t[b & (b - 1)] + v[low];
+        }
+    }
+}
+
+// For rows [j0, j1): out[j] = total - 2 * sum over chunks of lut[c][bytes[c * rows + j]] (signed sum of x over row j's
+// signs). Chunk-outer: each 1 KB table is used for every row while it is in L1, and the sign bytes are read in order.
+static void ggml_cpu_lb_rows(const float * lut, const uint8_t * bytes, int64_t rows, int64_t nch, float total,
+                             int64_t j0, int64_t j1, float * out) {
+    for (int64_t j = j0; j < j1; ++j) out[j] = 0.0f;
+    for (int64_t c = 0; c < nch; ++c) {
+        const float * t = lut + c * 256;
+        const uint8_t * b = bytes + c * rows;
+        for (int64_t j = j0; j < j1; ++j) out[j] += t[b[j]];
+    }
+    for (int64_t j = j0; j < j1; ++j) out[j] = total - 2.0f * out[j];
+}
+
+static float ggml_cpu_lb_total(const float * lut, int64_t nch) {
+    float s = 0.0f;
+    for (int64_t ch = 0; ch < nch; ++ch) s += lut[ch * 256 + 255];
+    return s;
+}
+
+static void ggml_cpu_lb_mul_mat(const struct ggml_compute_params * params, struct ggml_tensor * dst) {
+    const struct ggml_tensor * src0 = dst->src[0];
+    const struct ggml_tensor * src1 = dst->src[1];
+    const struct ggml_lb_layer * L = ggml_lb_find(src0->data, NULL);
+    if (!L) GGML_ABORT("LittleBit tensor %s has no registered factors", src0->name);
+    GGML_ASSERT(src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
+    GGML_ASSERT(src1->ne[0] == L->d_in && dst->ne[0] == L->d_out);
+
+    const int ith = params->ith, nth = params->nth;
+    const int64_t rmax = ggml_cpu_lb_rmax(L);
+    const size_t L1 = ggml_cpu_lb_lut_floats(L->d_in), L2 = ggml_cpu_lb_lut_floats(rmax);
+    float * lut1 = (float *) params->wdata;                 // [2 parity][2 path][L1]
+    float * tb   = lut1 + 4 * L1;                           // [2 parity][2 path][rmax]
+    const size_t per_thread = 2 * L2 + (size_t) L->d_out + 2 * L1 + 2 * (size_t) rmax;
+    float * lut2 = tb + 4 * rmax + (size_t) ith * per_thread;   // this thread's [2 path][L2] + rows
+    float * own1 = lut2 + 2 * L2 + L->d_out;                    // whole-column mode: [2 path][L1] tables
+    float * ownt = own1 + 2 * L1;                               // and [2 path][rmax] latents
+    const int64_t nch1 = (L->d_in + 7) / 8;
+    const int64_t j0 = L->d_out * ith / nth, j1 = L->d_out * (ith + 1) / nth;
+
+    // Two barriers per column: tables of x*g (split by chunk), then t (split by latent row); each thread then builds
+    // its own tables of t and does its output rows. Buffers alternate by column parity, so the next column's first
+    // stage never overwrites what a slower thread is still reading.
+    const int64_t ncols = src1->ne[1] * src1->ne[2] * src1->ne[3];
+
+    // A prompt batch: every thread takes whole columns, start to finish, in its own buffers -- no barriers at all.
+    if (ncols >= 2 * nth) {
+        for (int64_t c = ith; c < ncols; c += nth) {
+            const int64_t i11 = c % src1->ne[1], i12 = (c / src1->ne[1]) % src1->ne[2], i13 = c / (src1->ne[1] * src1->ne[2]);
+            const float * x = (const float *) ((const char *) src1->data + i11 * src1->nb[1] + i12 * src1->nb[2] + i13 * src1->nb[3]);
+            float * y = (float *) ((char *) dst->data + i11 * dst->nb[1] + i12 * dst->nb[2] + i13 * dst->nb[3]);
+            for (int pi = 0; pi < L->npath; ++pi) {
+                const struct ggml_lb_path * P = &L->p[pi];
+                float * lt = own1 + (size_t) pi * L1;
+                float * t = ownt + (size_t) pi * rmax;
+                ggml_cpu_lb_build(lt, x, P->g, L->d_in, 0, 1);
+                ggml_cpu_lb_rows(lt, P->vt, P->r, nch1, ggml_cpu_lb_total(lt, nch1), 0, P->r, t);
+                for (int64_t k = 0; k < P->r; ++k) t[k] *= P->l[k];
+                float * l2 = lut2 + (size_t) pi * L2;
+                ggml_cpu_lb_build(l2, t, NULL, P->r, 0, 1);
+                float * acc = pi == 0 ? y : lut2 + 2 * L2;
+                ggml_cpu_lb_rows(l2, P->ut, L->d_out, (P->r + 7) / 8, ggml_cpu_lb_total(l2, (P->r + 7) / 8), 0, L->d_out, acc);
+                if (pi == 0) for (int64_t j = 0; j < L->d_out; ++j) y[j] *= P->h[j];
+                else         for (int64_t j = 0; j < L->d_out; ++j) y[j] += acc[j] * P->h[j];
+            }
+        }
+        return;
+    }
+
+    for (int64_t c = 0; c < ncols; ++c) {
+        const int par = (int) (c & 1);
+        const int64_t i11 = c % src1->ne[1], i12 = (c / src1->ne[1]) % src1->ne[2], i13 = c / (src1->ne[1] * src1->ne[2]);
+        const float * x = (const float *) ((const char *) src1->data + i11 * src1->nb[1] + i12 * src1->nb[2] + i13 * src1->nb[3]);
+        float * y = (float *) ((char *) dst->data + i11 * dst->nb[1] + i12 * dst->nb[2] + i13 * dst->nb[3]);
+        for (int pi = 0; pi < L->npath; ++pi) {
+            ggml_cpu_lb_build(lut1 + (size_t) (par * 2 + pi) * L1, x, L->p[pi].g, L->d_in, ith, nth);
+        }
+        ggml_barrier(params->threadpool);
+        for (int pi = 0; pi < L->npath; ++pi) {
+            const struct ggml_lb_path * P = &L->p[pi];
+            const float * lt = lut1 + (size_t) (par * 2 + pi) * L1;
+            float * t = tb + (size_t) (par * 2 + pi) * rmax;
+            const int64_t k0 = P->r * ith / nth, k1 = P->r * (ith + 1) / nth;
+            ggml_cpu_lb_rows(lt, P->vt, P->r, nch1, ggml_cpu_lb_total(lt, nch1), k0, k1, t);
+            for (int64_t k = k0; k < k1; ++k) t[k] *= P->l[k];
+        }
+        ggml_barrier(params->threadpool);
+        if (j0 >= j1) continue;
+        float total2[2] = { 0.0f, 0.0f };
+        for (int pi = 0; pi < L->npath; ++pi) {
+            const struct ggml_lb_path * P = &L->p[pi];
+            ggml_cpu_lb_build(lut2 + (size_t) pi * L2, tb + (size_t) (par * 2 + pi) * rmax, NULL, P->r, 0, 1);
+            total2[pi] = ggml_cpu_lb_total(lut2 + (size_t) pi * L2, (P->r + 7) / 8);
+        }
+        for (int pi = 0; pi < L->npath; ++pi) {
+            const struct ggml_lb_path * P = &L->p[pi];
+            float * acc = pi == 0 ? y : lut2 + 2 * L2;   // the residual path's rows go to scratch, then add
+            ggml_cpu_lb_rows(lut2 + (size_t) pi * L2, P->ut, L->d_out, (P->r + 7) / 8, total2[pi], j0, j1, acc);
+            if (pi == 0) for (int64_t j = j0; j < j1; ++j) y[j] *= P->h[j];
+            else         for (int64_t j = j0; j < j1; ++j) y[j] += acc[j] * P->h[j];
+        }
+    }
+}
+
 void ggml_compute_forward_mul_mat(
         const struct ggml_compute_params * params,
               struct ggml_tensor * dst) {
 
     const struct ggml_tensor * src0 = dst->src[0];
     const struct ggml_tensor * src1 = dst->src[1];
+
+    if (src0->type == GGML_TYPE_LB) {
+        ggml_cpu_lb_mul_mat(params, dst);
+        return;
+    }
 
     const int32_t hint = ggml_get_op_params_i32(dst, 1);
     if (hint == GGML_HINT_SRC0_IS_HADAMARD && !params->use_ref) {
@@ -1368,6 +1595,18 @@ UseGgmlGemm1:;
     }
 
     ggml_barrier(params->threadpool);
+
+    // Kolmogorov-coded and thermodynamic weights against a BATCH of activations (prompt processing): each weight row's
+    // tiles are synthesised once for the whole batch and multiplied with every column by ggml's int8 dot product,
+    // against the batch's activations already converted to Q8_0 above -- instead of once per (row, column) pair.
+    // Single-token generation keeps the activation-side kernels (vec_dot), which never form a weight at all.
+    if ((src0->type == GGML_TYPE_KC3 || src0->type == GGML_TYPE_KC4 || src0->type == GGML_TYPE_KC5 ||
+         src0->type == GGML_TYPE_TH3 || src0->type == GGML_TYPE_TH4) &&
+        ne11 >= 2 && src1->type == GGML_TYPE_F32 && vec_dot_type == GGML_TYPE_Q8_0 &&
+        ne02 == 1 && ne03 == 1 && ne12 == 1 && ne13 == 1 && !getenv("PRISM_KC_NO_BATCH")) {
+        ggml_cpu_kc_batched(params, src0, params->wdata, ggml_row_size(GGML_TYPE_Q8_0, ne10), ne11, dst);
+        return;
+    }
 
 #if GGML_USE_LLAMAFILE
     if (src1->type != vec_dot_type) {
@@ -2840,7 +3079,9 @@ struct ggml_cplan ggml_graph_plan(
                     {
                         const enum ggml_type vec_dot_type = type_traits_cpu[node->src[0]->type].vec_dot_type;
 
-                        if (node->src[1]->type != vec_dot_type) {
+                        if (node->src[0]->type == GGML_TYPE_LB) {
+                            cur = ggml_cpu_lb_work_size(node->src[0], n_tasks);
+                        } else if (node->src[1]->type != vec_dot_type) {
                             cur = ggml_row_size(vec_dot_type, ggml_nelements(node->src[1]));
                         }
                     } break;

@@ -67,13 +67,16 @@ object DesktopPageCatalog {
         DesktopPageEntry(SlotAssignment.DatasetCraft, "DatasetCraft", Icons.Filled.Storage, PageId.DATASETCRAFT),
         DesktopPageEntry(SlotAssignment.AssetCraft, "AssetCraft", Icons.Filled.SportsEsports, PageId.ASSETCRAFT),
         DesktopPageEntry(SlotAssignment.GameCraft, "GameCraft", Icons.Filled.SportsEsports, PageId.GAMECRAFT),
+        DesktopPageEntry(SlotAssignment.MeshCraft, "MeshCraft", Icons.Filled.ViewInAr, PageId.MESHCRAFT),
         DesktopPageEntry(SlotAssignment.EmailServer, "Email server", Icons.Filled.Dns, PageId.EMAIL_SERVER),
         DesktopPageEntry(SlotAssignment.EmailClient, "Email", Icons.Filled.Mail, PageId.EMAIL_CLIENT),
         DesktopPageEntry(SlotAssignment.TimeMachine, "Time Machine", Icons.Filled.History, PageId.TIME_MACHINE),
         DesktopPageEntry(SlotAssignment.Journal, "Journal", Icons.Filled.MenuBook, PageId.JOURNAL),
         DesktopPageEntry(SlotAssignment.Podcasts, "Podcasts", Icons.Filled.Podcasts, PageId.PODCASTS),
+        DesktopPageEntry(SlotAssignment.MalScan, "MalScan", Icons.Filled.Security, PageId.MALSCAN),
         DesktopPageEntry(SlotAssignment.AppStore, "App Store", Icons.Filled.Storefront, PageId.APP_STORE),
         DesktopPageEntry(SlotAssignment.TaskManager, "Task Manager", Icons.Filled.Build, PageId.TASK_MANAGER),
+        DesktopPageEntry(SlotAssignment.Circuits, "Circuits", Icons.Filled.Memory, PageId.CIRCUITS),
     )
 
     fun all(): List<DesktopPageEntry> = builtIns

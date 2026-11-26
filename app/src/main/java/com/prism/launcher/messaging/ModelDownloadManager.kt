@@ -63,7 +63,7 @@ object ModelDownloadManager {
             .setTitle("Downloading $name")
             .setDescription("Prism AI Model")
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            .setDestinationInExternalFilesDir(appContext, Environment.DIRECTORY_DOWNLOADS, "$name.$extension")
+            .setDestinationInExternalFilesDir(appContext, Environment.DIRECTORY_DOWNLOADS, "$name.$extension.part")
             .setAllowedOverMetered(true)
             .setAllowedOverRoaming(true)
             .addRequestHeader("User-Agent", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Mobile Safari/537.36")
@@ -76,6 +76,10 @@ object ModelDownloadManager {
         val destination = File(
             appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "$name.$extension",
         )
+        // A STALE PARTIAL FROM AN EARLIER ATTEMPT WOULD MAKE DOWNLOADMANAGER WRITE ON TOP OF IT.
+        // The transfer lands on a `.part` name and is only renamed after its byte count is checked
+        // by the completion receiver, so a failed download can never be imported as a model.
+        runCatching { File(destination.parentFile, destination.name + ".part").delete() }
         com.prism.launcher.messaging.ModelRegistry.expect(destination, modelType)
 
         val dm = appContext.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
@@ -112,7 +116,11 @@ object ModelDownloadManager {
                     // local URI resolves to a plain filesystem path we can read directly — no
                     // ContentResolver/scoped-storage indirection, no silent-empty-read risk.
                     val uriString = cursor.getString(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI))
-                    val downloadedFile = uriString?.let { Uri.parse(it).path }?.let { File(it) }
+                    val partial = uriString?.let { Uri.parse(it).path }?.let { File(it) }
+                    val finalFile = partial?.let { File(it.parentFile, it.name.removeSuffix(".part")) }
+                    val totalBytes = cursor.getLong(
+                        cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
+                    )
 
                     // THE FILTER, IN ORDER OF AUTHORITY. The in-memory entry first (same process),
                     // then the type the store recorded against this destination BEFORE enqueueing --
@@ -120,7 +128,7 @@ object ModelDownloadManager {
                     // reason an image model cannot come back as a text one -- then the single
                     // legacy setting, and only then a guess.
                     val modelType = entry?.modelType
-                        ?: downloadedFile?.let { PrismSettings.takePendingModelType(it.absolutePath) }
+                        ?: finalFile?.let { PrismSettings.takePendingModelType(it.absolutePath) }
                         ?: PrismSettings.getAiDownloadType().ifEmpty {
                             if (PrismSettings.getAiDownloadIsImage()) PrismSettings.MODEL_TYPE_IMAGE
                             else PrismSettings.MODEL_TYPE_TEXT
@@ -128,14 +136,53 @@ object ModelDownloadManager {
                     val isImage = modelType == PrismSettings.MODEL_TYPE_IMAGE
 
                     pending.remove(id)
-                    if (downloadedFile == null || !downloadedFile.exists() || downloadedFile.length() <= 0L) {
-                        downloadedFile?.delete()
-                        Toast.makeText(context, "Download finished but the file is missing or empty. Please try again.", Toast.LENGTH_LONG).show()
-                    } else {
-                        importDownloadedModel(context, downloadedFile, downloadedFile.name, isImage, modelType)
+                    val arrived = partial?.length() ?: 0L
+                    when {
+                        partial == null || !partial.isFile || arrived <= 0L -> {
+                            runCatching { partial?.delete() }
+                            Toast.makeText(context, "Download finished but the file is missing or empty. Please try again.", Toast.LENGTH_LONG).show()
+                        }
+                        // A SUCCESSFUL STATUS IS NOT PROOF OF A WHOLE FILE. DownloadManager reports
+                        // success when the transfer it attempted ends; the byte count is what says
+                        // whether all of the model arrived. Without this a short transfer was
+                        // renamed into place and loaded as a model.
+                        totalBytes > 0 && arrived != totalBytes -> {
+                            runCatching { partial.delete() }
+                            PrismLogger.logError(
+                                "ModelDownload",
+                                "Refusing ${entry?.name ?: partial.name}: got $arrived of $totalBytes bytes",
+                            )
+                            Toast.makeText(
+                                context,
+                                "Download incomplete ($arrived of $totalBytes bytes). Please try again.",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                        finalFile == null -> {
+                            runCatching { partial.delete() }
+                            Toast.makeText(context, "Download could not be moved into place.", Toast.LENGTH_LONG).show()
+                        }
+                        else -> {
+                            finalFile.delete()
+                            if (!partial.renameTo(finalFile)) {
+                                partial.copyTo(finalFile, overwrite = true)
+                                partial.delete()
+                            }
+                            if (!finalFile.isFile || finalFile.length() != arrived) {
+                                finalFile.delete()
+                                Toast.makeText(context, "Download could not be moved into place. Please try again.", Toast.LENGTH_LONG).show()
+                            } else {
+                                importDownloadedModel(context, finalFile, finalFile.name, isImage, modelType)
+                            }
+                        }
                     }
                 } else if (status == DownloadManager.STATUS_FAILED) {
                     val reason = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
+                    // Leave no half file behind under either name.
+                    runCatching {
+                        val uriString = cursor.getString(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI))
+                        uriString?.let { Uri.parse(it).path }?.let { File(it).delete() }
+                    }
                     pending.remove(id)
                     Toast.makeText(context, "Download failed (Reason: $reason)", Toast.LENGTH_LONG).show()
                 }
@@ -284,7 +331,12 @@ object ModelDownloadManager {
         val loadError = try {
             when (modelType) {
                 PrismSettings.MODEL_TYPE_IMAGE -> {
-                    LocalImageService.preload(context, targetFile.absolutePath, onStage)
+                    // MediaPipe's preload opens a `.task` bundle. A safetensors or ckpt checkpoint
+                    // is loaded by stable-diffusion.cpp on its first render instead; calling the
+                    // MediaPipe path with one is the native crash, not a warm-up.
+                    if (targetFile.name.endsWith(".task", ignoreCase = true)) {
+                        LocalImageService.preload(context, targetFile.absolutePath, onStage)
+                    }
                     null
                 }
                 // Nothing to warm up: whether this file can be driven at all is a question about

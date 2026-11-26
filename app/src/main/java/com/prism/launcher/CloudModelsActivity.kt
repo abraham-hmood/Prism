@@ -76,11 +76,35 @@ class CloudModelsActivity : PrismBaseActivity() {
         fun styledInput(hintText: String, initial: String, masked: Boolean = false) = EditText(this).apply {
             hint = hintText
             setText(initial)
+            // PUT THE CARET AFTER THE PREFILLED TEXT, not at its start. setText leaves selection at
+            // 0, so the URL field used to open with the cursor before "https://…"; a backspace
+            // there has nothing to delete and typing inserts into the middle of the URL.
+            setSelection(text.length)
             setTextColor(resolveAttr(R.attr.prismTextPrimary))
             setHintTextColor(resolveAttr(R.attr.prismTextSecondary))
             isSingleLine = true
             inputType = if (masked) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
                         else InputType.TYPE_CLASS_TEXT
+        }
+
+        /**
+         * Scrolls the focused field back above the keyboard.
+         *
+         * The dialog window has not resized yet when focus arrives, so this runs once the IME
+         * animation has finished. requestRectangleOnScreen walks up through the dialog's scroll
+         * container, which is what makes the lower fields reachable in the first place.
+         */
+        fun EditText.revealInDialog() {
+            postDelayed({
+                val rect = android.graphics.Rect()
+                getDrawingRect(rect)
+                rect.top -= (12 * density).toInt()
+                requestRectangleOnScreen(rect, true)
+            }, 250)
+        }
+
+        fun EditText.revealAboveKeyboard() {
+            setOnFocusChangeListener { _, hasFocus -> if (hasFocus) revealInDialog() }
         }
 
         // WHAT THIS ENDPOINT IS FOR, asked before the credentials because it decides what Prism
@@ -120,9 +144,11 @@ class CloudModelsActivity : PrismBaseActivity() {
             setPadding(0, 0, 0, (4 * density).toInt())
         }
 
-        val modelIdInput = styledInput("Model ID (e.g. gpt-4o, gemini-1.5-pro)", existing?.modelId ?: "")
+        val modelIdInput = styledInput("Model ID (e.g. gpt-4o)", existing?.modelId ?: "")
         val baseUrlInput = styledInput("Base URL (must be OpenAI-compatible)", existing?.baseUrl ?: "https://api.openai.com/v1/")
         val apiKeyInput = styledInput("API Key", existing?.apiKey ?: "", masked = true)
+        modelIdInput.revealAboveKeyboard()
+        apiKeyInput.revealAboveKeyboard()
 
         // ABOVE the field, not below it: the message explains what is wrong with the thing the
         // user is about to correct, and putting it under the box pushes it behind the keyboard on
@@ -216,7 +242,7 @@ class CloudModelsActivity : PrismBaseActivity() {
         // rather than after every keystroke -- probing mid-word would fire a request per character
         // and report failures for URLs nobody has finished entering yet.
         baseUrlInput.setOnFocusChangeListener { _, hasFocus ->
-            if (!hasFocus) probeUrl()
+            if (hasFocus) baseUrlInput.revealInDialog() else probeUrl()
         }
 
         var deleteBtn: MaterialButton? = null

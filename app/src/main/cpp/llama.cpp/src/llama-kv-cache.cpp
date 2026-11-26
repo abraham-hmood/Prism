@@ -13,6 +13,10 @@
 #include <map>
 #include <stdexcept>
 
+// Prism's forced sparse attention (llama_prism_set_prefill, defined below).
+extern int32_t llama_prism_attn_window;
+extern int32_t llama_prism_attn_sinks;
+
 static bool ggml_is_power_of_2(int n) {
     return (n & (n - 1)) == 0;
 }
@@ -1663,6 +1667,11 @@ static void set_input_kq_mask_impl(const args_set_input_kq_mask & args, T * data
                     }
                 }
 
+                // Prism's forced sparse attention: the recent window plus the first few (sink) positions.
+                if (llama_prism_attn_window > 0 && p1 - p0 >= llama_prism_attn_window && p0 >= llama_prism_attn_sinks) {
+                    goto skip;
+                }
+
                 if (alibi) {
                     data[idst + j] = llama_cast<T>(static_cast<float>(-std::abs(p0 - p1)));
                 } else {
@@ -1675,6 +1684,17 @@ skip:
             }
         }
     }
+}
+
+// Prism's forced sparse attention (llama_prism_set_prefill).
+int32_t llama_prism_attn_window = 0;
+int32_t llama_prism_attn_sinks = 4;
+int32_t llama_prism_ffn_skip_every = 0;
+
+void llama_prism_set_prefill(int32_t ffn_skip_every, int32_t attn_window, int32_t attn_sinks) {
+    llama_prism_ffn_skip_every = ffn_skip_every > 1 ? ffn_skip_every : 0;
+    llama_prism_attn_window = attn_window > 0 ? attn_window : 0;
+    llama_prism_attn_sinks = attn_sinks > 0 ? attn_sinks : 0;
 }
 
 template<typename T, bool causal, bool swa, bool is_2d>

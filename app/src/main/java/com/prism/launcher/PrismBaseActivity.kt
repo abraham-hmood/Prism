@@ -120,6 +120,9 @@ abstract class PrismBaseActivity : AppCompatActivity() {
      */
     override fun onContentChanged() {
         super.onContentChanged()
+        // Before the fonts and the first measure: the direction belongs to the window, so the
+        // first layout is already measured on the correct side rather than snapped afterwards.
+        PrismDirection.apply(this)
         applyFonts(window.decorView)
         // After the fonts, so a family chosen by the theme does not get overwritten by the
         // user's font preference on the very next frame.
@@ -128,6 +131,9 @@ abstract class PrismBaseActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        // The switch can change while this screen is paused behind Settings; pick the new
+        // direction up before it draws again.
+        PrismDirection.apply(this)
         applyFonts(window.decorView)
         com.prism.launcher.theme.ThemeSkin.apply(this)
 

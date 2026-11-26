@@ -117,6 +117,48 @@ object GgufInferenceService {
 
     private var handle: Long = 0L
     private var currentModelPath: String? = null
+    /** The batch size the loaded context was created with (a prompt-processing option; changing it reloads). */
+    private var currentPromptBatch = 0
+    /** The batch size last handed to the bridge, which the next context is created with. */
+    @Volatile private var appliedPromptBatch = 0
+
+    /** The prompt-processing techniques chosen on the Models page for [modelPath]. */
+    fun promptTechniques(modelPath: String): Set<com.prism.launcher.prompt.PromptTechnique> =
+        runCatching { PrismSettings.getPromptTechniques(modelPath) }.getOrDefault(emptySet())
+
+    /**
+     * Hands [techniques]' engine settings to the bridge (batch size for the next context, prefill layer skipping,
+     * sparse attention, the prompt-state cache's folder) and returns the batch size.
+     */
+    fun applyPromptOptions(techniques: Set<com.prism.launcher.prompt.PromptTechnique>): Int {
+        val e = com.prism.launcher.prompt.PromptCompressor.engineOptions(techniques)
+        appliedPromptBatch = e.batch
+        if (!loadBridge()) return e.batch
+        val cacheDir = if (e.cache) java.io.File(com.prism.core.PrismPlatform.host.dataDir(), "prompt-cache").apply { mkdirs() }.absolutePath else null
+        runCatching { nativeSetPromptOptions(e.batch, e.ffnSkipEvery, e.attnWindow, e.attnSinks, cacheDir) }
+        return e.batch
+    }
+
+    /** One measured prompt (the smoke test's): token counts, timings and the text; null when the model cannot load. */
+    data class Bench(val processedTokens: Int, val promptTokens: Int, val promptMillis: Double, val generated: Int, val genMillis: Double, val text: String)
+
+    @Synchronized
+    fun benchmark(modelPath: String, prompt: String, maxTokens: Int, keepPrefix: Boolean, techniques: Set<com.prism.launcher.prompt.PromptTechnique>): Bench? {
+        val batch = applyPromptOptions(techniques)
+        if (handle != 0L && currentPromptBatch != batch) unload(modelPath)
+        if (ensureLoaded(modelPath, techniquesOverride = techniques) != null) return null
+        inFlight.incrementAndGet()
+        return try {
+            val raw = nativeBenchmark(handle, prompt, maxTokens, keepPrefix)
+            val head = raw.substringBefore('\n').split('|')
+            if (head.size < 5) null else Bench(head[0].toInt(), head[1].toInt(), head[2].toDouble(), head[3].toInt(), head[4].toDouble(), raw.substringAfter('\n'))
+        } catch (e: Exception) {
+            PrismPlatform.log.error("GgufInferenceService", "Benchmark failed for $modelPath", e)
+            null
+        } finally {
+            inFlight.decrementAndGet()
+        }
+    }
     private var currentKvCacheMode: Int = -1
     private var currentGpuMode: Int = -1
 
@@ -233,6 +275,8 @@ object GgufInferenceService {
         grammar: String,
     ): String
     private external fun nativeResetConversation(handle: Long)
+    private external fun nativeSetPromptOptions(batch: Int, ffnSkip: Int, attnWindow: Int, attnSinks: Int, cacheDir: String?)
+    private external fun nativeBenchmark(handle: Long, prompt: String, maxTokens: Int, keepPrefix: Boolean): String
     private external fun nativeFreeModel(handle: Long)
     private external fun nativeHasHexagonSupport(): Boolean
     private external fun nativeAcceleratorMemoryBytes(): Long
@@ -416,7 +460,9 @@ object GgufInferenceService {
         inFlight.incrementAndGet()
         val mode = InferenceMode.fromId(PrismSettings.getInferenceMode())
         return try {
-            val result = nativeGenerate(handle, userText, 512, 0.7f, 0.05f, mode.nativeId)
+            // The text-side prompt techniques (long prompts only; the instruction is never rewritten).
+            val text = com.prism.launcher.prompt.PromptCompressor.compress(userText, promptTechniques(modelPath))
+            val result = nativeGenerate(handle, text, 512, 0.7f, 0.05f, mode.nativeId)
             val stripped = stripThinkTags(result)
             if (stripped.isBlank()) "The model returned an empty response." else stripped
         } catch (e: Exception) {
@@ -539,8 +585,10 @@ object GgufInferenceService {
                     }
                 }
             }
+            // The text-side prompt techniques (long prompts only; the instruction is never rewritten).
+            val text = com.prism.launcher.prompt.PromptCompressor.compress(userText, promptTechniques(modelPath))
             val result = nativeGenerateStreaming(
-                handle, userText, maxTokens, 0.7f, 0.05f, callback, mode.nativeId,
+                handle, text, maxTokens, 0.7f, 0.05f, callback, mode.nativeId,
             )
             splitter.flush()
             val elapsed = System.currentTimeMillis() - startedAt
@@ -615,7 +663,10 @@ object GgufInferenceService {
         modelPath: String,
         onStage: ((String) -> Unit)? = null,
         modeOverride: InferenceMode? = null,
+        techniquesOverride: Set<com.prism.launcher.prompt.PromptTechnique>? = null,
     ): String? {
+        // The prompt-processing techniques chosen for this model; a different batch size means a new context.
+        val promptBatch = applyPromptOptions(techniquesOverride ?: promptTechniques(modelPath))
         val kvCacheMode = kvCacheModeFor(PrismSettings.getKvCacheQuant())
         // THE OFFLOAD BACKEND THAT PREVIOUSLY STALLED IS NOT TRIED AGAIN IN THIS PROCESS. GPU
         // (OpenCL) and NPU drivers can hang inside their own initialization, and `llama_model_load_
@@ -654,7 +705,8 @@ object GgufInferenceService {
             )
             onStage?.invoke("Running on the CPU — GPU offload stalled on an earlier attempt…")
         }
-        if (handle != 0L && currentModelPath == modelPath && currentKvCacheMode == kvCacheMode && currentGpuMode == gpuMode) {
+        if (handle != 0L && currentModelPath == modelPath && currentKvCacheMode == kvCacheMode && currentGpuMode == gpuMode &&
+            currentPromptBatch == promptBatch) {
             lastUseMillis = System.currentTimeMillis()
             return null
         }
@@ -912,6 +964,7 @@ object GgufInferenceService {
         handle = loaded
         sessionEpoch++
         currentModelPath = modelPath
+        currentPromptBatch = appliedPromptBatch
         currentKvCacheMode = kvCacheMode
         currentGpuMode = gpuMode
         lastUseMillis = System.currentTimeMillis()
@@ -1041,6 +1094,38 @@ object GgufInferenceService {
             handle = 0L
             sessionEpoch++
             currentModelPath = null
+            return size
+        }
+    }
+
+    /**
+     * Frees the loaded text model immediately, for a caller that is about to need the RAM.
+     *
+     * [releaseIfIdle] deliberately refuses for a minute after a model was used, because an
+     * `onLowMemory` callback right after a load must not turn into a reload loop. A video render
+     * is different: it KNOWS the text model has finished its part -- the plan is written -- and
+     * that the video context about to be built is the larger of the two. Waiting out the grace
+     * window there would keep a multi-gigabyte model resident through the whole render, which is
+     * exactly how the text+video path was being killed.
+     *
+     * Still refuses while a generation is in flight; that model is not idle in any sense. Returns
+     * the bytes the model occupied, or 0 when nothing was released.
+     */
+    fun releaseForHeavyWork(): Long {
+        if (isGenerating) return 0L
+        synchronized(this) {
+            if (handle == 0L || isGenerating) return 0L
+            val size = currentModelPath?.let { runCatching { File(it).length() }.getOrDefault(0L) } ?: 0L
+            nativeFreeModel(handle)
+            handle = 0L
+            sessionEpoch++
+            currentModelPath = null
+            currentKvCacheMode = -1
+            currentGpuMode = -1
+            PrismPlatform.log.info(
+                "GgufInferenceService",
+                "Released the text model for a video render (${size / 1048576} MB back to the system)",
+            )
             return size
         }
     }

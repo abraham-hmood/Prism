@@ -45,6 +45,7 @@ class AetherGenerator(
         brain.resetState()
         val visual = tokenizer.processTextVisually(promptPixels, timeSteps)
         val result = brain.forward(visual, blindAudio())
+        brain.act()                                       // Phase 9: her body between passes (the avatar's pose)
         return SimpleResult(
             decoder.decodeToImage(result.imaginedVisual),
             decoder.decodeToText(result.responseBroca),
@@ -119,6 +120,7 @@ class AetherGenerator(
         val sentence = ArrayList<String>()
         for (i in 0 until cycles) {
             val result = brain.forward(currentVisual, currentAudio)
+            brain.act()                                   // Phase 9: her body between passes (the avatar's pose)
             currentVisual = blindVisual()
             var word = decoder.decodeToText(result.responseBroca).trim()
             if (word.isEmpty()) word = "_"

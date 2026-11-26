@@ -80,15 +80,17 @@ fun WirelessDisplaysDialog(onDismiss: () -> Unit) {
     var connected by remember { mutableStateOf(WirelessDisplay.isConnected()) }
     var connectedName by remember { mutableStateOf(WirelessDisplay.connectedTo()) }
     var status by remember { mutableStateOf("") }
-    var extend by remember { mutableStateOf(WirelessDisplay.isExtend()) }
+    // One stored value, three modes. `extend` and `stereo` are read off it rather than kept as
+    // separate flags, so the buttons, the status line and the next connection can never disagree.
+    var mode by remember { mutableStateOf(PrismSettings.getWirelessDisplayMode()) }
+    val extend = mode == PrismSettings.WIRELESS_DISPLAY_EXTEND
+    val stereo = mode == PrismSettings.WIRELESS_DISPLAY_STEREO
+    var showMap by remember { mutableStateOf(false) }
 
-    fun chooseMode(wantExtend: Boolean) {
-        if (extend == wantExtend) return
-        extend = wantExtend
-        PrismSettings.setWirelessDisplayMode(
-            if (wantExtend) PrismSettings.WIRELESS_DISPLAY_EXTEND
-            else PrismSettings.WIRELESS_DISPLAY_MIMIC,
-        )
+    fun chooseMode(want: String) {
+        if (mode == want) return
+        mode = want
+        PrismSettings.setWirelessDisplayMode(want)
         // One link speaks one transport. Let the user pick a display again rather than leave a
         // capture running for a receiver that is no longer waiting for frames.
         if (WirelessDisplay.isConnected()) {
@@ -224,16 +226,34 @@ fun WirelessDisplaysDialog(onDismiss: () -> Unit) {
                 ModeRow(
                     title = "Mimic this screen",
                     detail = "Click: this screen becomes the other screen. Long-press: its screen comes here.",
-                    selected = !extend,
+                    selected = !extend && !stereo,
                     colors = colors,
-                    onClick = { chooseMode(false) },
+                    onClick = { chooseMode(PrismSettings.WIRELESS_DISPLAY_MIMIC) },
                 )
                 ModeRow(
                     title = "Extend the next page",
                     detail = "Click: the next page becomes a monitor there. Long-press: its next page comes here.",
                     selected = extend,
                     colors = colors,
-                    onClick = { chooseMode(true) },
+                    onClick = { chooseMode(PrismSettings.WIRELESS_DISPLAY_EXTEND) },
+                )
+                // The same inverse pair as the other two: click sends this screen to a headset, hold
+                // asks that headset to send its screen here.
+                ModeRow(
+                    title = "Stereoscopic",
+                    detail = "Click: this screen fills that headset in both eyes, with its controller " +
+                        "aimed at this machine. Long-press: its screen fills that headset the same way.",
+                    selected = stereo,
+                    colors = colors,
+                    onClick = { chooseMode(PrismSettings.WIRELESS_DISPLAY_STEREO) },
+                )
+                Text(
+                    "Controller mapping…",
+                    fontSize = 12.sp,
+                    color = colors.accent,
+                    modifier = Modifier
+                        .padding(top = 6.dp)
+                        .clickableRow { showMap = true },
                 )
 
                 Spacer(Modifier.height(8.dp))
@@ -380,6 +400,10 @@ fun WirelessDisplaysDialog(onDismiss: () -> Unit) {
             }
         },
     )
+
+    // The map is a second dialog rather than a second screen: it is edited while choosing how to
+    // present, and closing it must not close the display picker under it.
+    if (showMap) ControllerMapDialog(onDismiss = { showMap = false })
 }
 
 /** One choice in the mimic/extend radio group. */

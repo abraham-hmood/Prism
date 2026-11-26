@@ -186,6 +186,12 @@ class SciencePageView(context: Context) : FrameLayout(context) {
         stage.removeAllViews()
 
         val panel = panels.getOrPut(id) {
+            // The lessons and the bench are interactive and lay themselves out to the screen, so they
+            // are not put in a scroller: dragging a beaker or turning a 3D scene must not scroll.
+            when (id) {
+                "strings" -> return@getOrPut StringLessonsPanel(context)
+                "chemistry" -> return@getOrPut ChemistryPanel(context)
+            }
             // Each panel scrolls on its own. A single scroller around the stage would keep one
             // instrument's scroll position when another was shown, which reads as a bug.
             ScrollView(context).apply {

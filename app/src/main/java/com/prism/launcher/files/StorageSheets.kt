@@ -1184,6 +1184,7 @@ object StorageSheets {
                 }
             }
             dialog.show()
+            com.prism.launcher.PrismDirection.apply(dialog)
             // Wrap the content, but never taller than the screen: a sheet that runs off the top
             // hides its title and warnings, which are exactly the parts that must be read.
             root.post {

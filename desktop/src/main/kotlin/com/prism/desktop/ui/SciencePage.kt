@@ -80,7 +80,7 @@ fun SciencePage() {
     val onMesh = remember { runCatching { MeshScience.isOnMesh() }.getOrDefault(false) }
     val peers = remember { runCatching { MeshScience.peerCount() }.getOrDefault(0) }
 
-    PageScaffold("Science", "A signed notebook, a spirometer, an audiometer and a particle detector") {
+    PageScaffold("Science", "A signed notebook, a spirometer, an audiometer, a particle detector, string theory and a chemistry bench") {
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ScienceInstruments.ALL.forEach { instrument ->
@@ -132,6 +132,8 @@ fun SciencePage() {
                 "rf" -> RfPanel()
                 "clinical" -> ClinicalPanel()
                 "cosmic" -> CosmicPanel()
+                "strings" -> StringLessonsPanel()
+                "chemistry" -> ChemistryPanel()
                 else -> NotebookPanel(onMesh)
             }
         }

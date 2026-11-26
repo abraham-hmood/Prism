@@ -642,6 +642,7 @@ class PhotoPixView(
         column.addView(presets)
         dialog.setContentView(column)
         dialog.show()
+        com.prism.launcher.PrismDirection.apply(dialog)
     }
 
     private fun showExtraTools() {

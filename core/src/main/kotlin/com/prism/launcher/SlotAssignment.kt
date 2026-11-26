@@ -79,6 +79,15 @@ sealed class SlotAssignment {
      */
     data object GameCraft : SlotAssignment()
 
+    /**
+     * The prompt-to-mesh studio and its procedural upscaling bench.
+     *
+     * A page of its own rather than another mode of AssetCraft: a MeshCraft result is a mesh, an
+     * albedo, a normal map and a generated shader set -- a folder, not one viewport sample -- and
+     * the procedural bench has to work with no model active at all.
+     */
+    data object MeshCraft : SlotAssignment()
+
     /** The mail server's dashboard: listening services, delivery log, DNS and settings. */
     data object EmailServer : SlotAssignment()
 
@@ -101,6 +110,7 @@ sealed class SlotAssignment {
      * player. Needs an active text model and a voice (an imported speech model or Kokoro).
      */
     data object Podcasts : SlotAssignment()
+    data object MalScan : SlotAssignment()
 
     /** The mesh-gated app catalogue and the publisher upload flow. */
     data object AppStore : SlotAssignment()
@@ -117,6 +127,12 @@ sealed class SlotAssignment {
 
     /** Running processes and the files they hold open, as a page of its own. */
     data object TaskManager : SlotAssignment()
+
+    /** Wallpaper gallery, the lock-screen widget editor, and the mesh wallpaper store. */
+    data object Wallpaper : SlotAssignment()
+
+    /** An endless breadboard with a component catalogue, meter, and programmable parts. */
+    data object Circuits : SlotAssignment()
 
     fun serialize(): String = when (this) {
         is Default -> "default"
@@ -151,15 +167,19 @@ sealed class SlotAssignment {
         is DatasetCraft -> "datasetcraft"
         is AssetCraft -> "assetcraft"
         is GameCraft -> "gamecraft"
+        is MeshCraft -> "meshcraft"
         is EmailServer -> "email_server"
         is EmailClient -> "email_client"
         is TimeMachine -> "time_machine"
         is Journal -> "journal"
         is Podcasts -> "podcasts"
+        is MalScan -> "malscan"
         is AppStore -> "app_store"
         is Helper -> "helper"
         is Vpn -> "vpn"
         is TaskManager -> "task_manager"
+        is Wallpaper -> "wallpaper"
+        is Circuits -> "circuits"
         is Custom -> "custom|$packageName|$viewClassName"
     }
 
@@ -197,15 +217,19 @@ sealed class SlotAssignment {
             if (raw == "datasetcraft") return DatasetCraft
             if (raw == "assetcraft") return AssetCraft
             if (raw == "gamecraft") return GameCraft
+            if (raw == "meshcraft") return MeshCraft
             if (raw == "email_server") return EmailServer
             if (raw == "email_client") return EmailClient
             if (raw == "time_machine") return TimeMachine
             if (raw == "journal") return Journal
             if (raw == "podcasts") return Podcasts
+            if (raw == "malscan") return MalScan
             if (raw == "app_store") return AppStore
             if (raw == "helper") return Helper
             if (raw == "vpn") return Vpn
             if (raw == "task_manager") return TaskManager
+            if (raw == "wallpaper") return Wallpaper
+            if (raw == "circuits") return Circuits
             val parts = raw.split("|")
             if (parts.size == 3 && parts[0] == "custom") {
                 return Custom(parts[1], parts[2])

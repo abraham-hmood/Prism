@@ -46,6 +46,126 @@ object PrismSettings {
         prefs().edit().putString(KEY_ICON_PACK_PACKAGE, value).apply()
 
     /** Whether app names are shown below icons in the drawer */
+    // ── VR: the stage's saved arrangement, and Prism Writer's bubble ─────────
+
+    /**
+     * The spatial window manager's saved layout: every panel's place, size and page, as JSON.
+     *
+     * VR_IMPLEMENTATION.md Phase 6 asks for "saved arrangements of panels per room... stored with
+     * the profile". This is the storage half of that sentence; `VrWorkspace` owns the shape.
+     */
+    fun getVrLayout(room: String = "room"): String =
+        (prefs().getString("vr_layout_$room", "") ?: "").ifBlank {
+            // The first version had one arrangement and no room. The virtual room inherits it.
+            if (room == "room") prefs().getString("vr_layout", "") ?: "" else ""
+        }
+
+    fun setVrLayout(value: String, room: String = "room") =
+        prefs().edit().putString("vr_layout_$room", value).apply()
+
+    /**
+     * Whether the VR stage shows Prism Writer's bubble.
+     *
+     * Set when the Settings switch is turned on: on a headset that will not let an app change the
+     * system keyboard, the bubble is how Prism Writer is reached, so the switch turns it on in the
+     * place the user can actually use it.
+     */
+    // On by default: on a stock headset the keyboard switch cannot succeed, so the bubble is the
+    // only way into Prism Writer and has to be there before anything is pressed. Turning Prism
+    // Writer off in Settings clears it.
+    fun getWriterBubble(): Boolean = prefs().getBoolean("writer_bubble", true)
+
+    fun setWriterBubble(value: Boolean) = prefs().edit().putBoolean("writer_bubble", value).apply()
+
+    // ── VR: comfort and accessibility (Phase 7) ─────────────────────────────
+
+    /** One hand only: the left controller and hand never point or press. */
+    fun getVrOneHand(): Boolean = prefs().getBoolean("vr_one_hand", false)
+
+    fun setVrOneHand(value: Boolean) = prefs().edit().putBoolean("vr_one_hand", value).apply()
+
+    /** Seated: the arc is lowered so a chair does not have to be craned up at. */
+    fun getVrSeated(): Boolean = prefs().getBoolean("vr_seated", false)
+
+    fun setVrSeated(value: Boolean) = prefs().edit().putBoolean("vr_seated", value).apply()
+
+    /** Reduced motion: no drifting carousel; it settles into a slot. */
+    fun getVrReducedMotion(): Boolean = prefs().getBoolean("vr_reduced_motion", false)
+
+    fun setVrReducedMotion(value: Boolean) =
+        prefs().edit().putBoolean("vr_reduced_motion", value).apply()
+
+    /**
+     * Phase 8: the real room is the default environment.
+     *
+     * On a headset whose runtime offers passthrough, the cameras are behind Prism's windows and the
+     * theme's virtual room is the alternative; a runtime without it simply keeps the virtual room.
+     */
+    fun getVrPassthrough(): Boolean = prefs().getBoolean("vr_passthrough", true)
+
+    fun setVrPassthrough(value: Boolean) =
+        prefs().edit().putBoolean("vr_passthrough", value).apply()
+
+    /**
+     * Phase 10: which theme the VR stage draws with.
+     *
+     * Workshop by default, so a first launch on a headset is the bench the phase asks for. Selecting
+     * a theme in Prism copies its id here, which is what makes "switch to Fusion" a stage-wide
+     * change; "follow" hands the decision back to the app's active theme.
+     */
+    fun getVrThemeId(): String = prefs().getString("vr_theme_id", "workshop") ?: "workshop"
+
+    fun setVrThemeId(value: String) =
+        prefs().edit().putString("vr_theme_id", value).apply()
+
+    /**
+     * Phase 8: the UUID of the spatial anchor the user chose as their desk or wall.
+     *
+     * A runtime anchor is the only thing that survives a re-centre and a restart, so this is what
+     * makes the workspace come back to the same real place rather than the same stage origin. Empty
+     * means the room has not been set up, and the arrangement stays in stage space (Phase 6).
+     */
+    fun getVrRoomAnchor(): String = prefs().getString("vr_room_anchor", "") ?: ""
+
+    fun setVrRoomAnchor(value: String) = prefs().edit().putString("vr_room_anchor", value).apply()
+
+    /**
+     * Whether room setup has been done at least once.
+     *
+     * Kept apart from the anchor itself because "forget my room" clears the anchor without asking
+     * the user for setup again on the next launch; only a fresh install opens the panel by itself.
+     */
+    fun getVrRoomSetupDone(): Boolean = prefs().getBoolean("vr_room_setup_done", false)
+
+    fun setVrRoomSetupDone(value: Boolean) =
+        prefs().edit().putBoolean("vr_room_setup_done", value).apply()
+
+    /** Phase 7: panel text at the theme's primary colour, full opacity and larger. */
+    fun getVrHighContrast(): Boolean = prefs().getBoolean("vr_high_contrast", false)
+
+    fun setVrHighContrast(value: Boolean) =
+        prefs().edit().putBoolean("vr_high_contrast", value).apply()
+
+    /** Hold to select: a press must be held before it counts, for a tremor. */
+    fun getVrHoldToSelect(): Boolean = prefs().getBoolean("vr_hold_to_select", false)
+
+    fun setVrHoldToSelect(value: Boolean) =
+        prefs().edit().putBoolean("vr_hold_to_select", value).apply()
+
+    // ── VR: what the headset is allowed to do in the background ─────────────
+
+    /**
+     * Whether mining may run on a headset.
+     *
+     * Off unless the user says otherwise: hashing every core inside a headset spends the battery
+     * and the thermal budget the frame loop needs, and Prism's own guidance is that the stage comes
+     * first. `MiningService` refuses to start without this.
+     */
+    fun getMiningOnHeadset(): Boolean = prefs().getBoolean("mining_on_headset", false)
+
+    fun setMiningOnHeadset(value: Boolean) =
+        prefs().edit().putBoolean("mining_on_headset", value).apply()
+
     fun getShowDrawerLabels(): Boolean =
         prefs().getBoolean(KEY_SHOW_DRAWER_LABELS, true)
 
@@ -583,6 +703,7 @@ object PrismSettings {
     // ── ImageCraft (AI Images) ────────────────────────────────────────────────
 
     private const val KEY_IMAGECRAFT_SIZE = "imagecraft_size"
+    private const val KEY_IMAGECRAFT_STEPS = "imagecraft_steps"
 
     /**
      * The resolution ImageCraft asks the image model for.
@@ -599,6 +720,15 @@ object PrismSettings {
 
     fun setImageCraftSize(value: com.prism.launcher.messaging.ImageSize) =
         prefs().edit().putString(KEY_IMAGECRAFT_SIZE, value.stored).apply()
+
+    /**
+     * The render steps last chosen on ImageCraft's page. Zero means "use the engine's default",
+     * which is the lower of the checkpoint's supported schedule and the selected inference mode.
+     */
+    fun getImageCraftSteps(): Int = prefs().getInt(KEY_IMAGECRAFT_STEPS, 0).coerceIn(0, 60)
+
+    fun setImageCraftSteps(value: Int) =
+        prefs().edit().putInt(KEY_IMAGECRAFT_STEPS, value.coerceIn(0, 60)).apply()
 
     fun getMiningThreads(): Int = prefs().getInt(KEY_MINING_THREADS, 0)
 
@@ -1230,6 +1360,18 @@ object PrismSettings {
     fun setThemeId(value: String) =
         prefs().edit().putString(KEY_THEME_ID, value).apply()
 
+    /**
+     * Whether Prism forces a right-to-left interface for left-handed use.
+     *
+     * This is a LAYOUT direction, not a locale: English text keeps its normal reading direction,
+     * while navigation, rows, sheets, dialogs and controls mirror. Off follows the system locale,
+     * so an RTL-language device still lays out correctly without this switch.
+     */
+    fun getRtlLayout(): Boolean = prefs().getBoolean(KEY_RTL_LAYOUT, false)
+
+    fun setRtlLayout(value: Boolean) =
+        prefs().edit().putBoolean(KEY_RTL_LAYOUT, value).apply()
+
     /** A counter the hosts can read to notice a theme change that did not change the id. */
     fun getThemeRevision(): Int =
         prefs().getInt(KEY_THEME_REVISION, 0)
@@ -1442,6 +1584,17 @@ object PrismSettings {
 
     fun setMeshEnabled(value: Boolean) =
         prefs().edit().putBoolean(KEY_MESH_ENABLED, value).apply()
+
+    /**
+     * Whether mesh packets that arrive unencrypted are dropped. See [com.prism.core.MeshSeal].
+     *
+     * Default true. Turning it off is only for a mesh that still has a device on a build from before
+     * the mesh was encrypted; packets to peers that can handshake are sealed either way.
+     */
+    fun getMeshSealStrict(): Boolean = prefs().getBoolean(KEY_MESH_SEAL_STRICT, true)
+
+    fun setMeshSealStrict(value: Boolean) =
+        prefs().edit().putBoolean(KEY_MESH_SEAL_STRICT, value).apply()
 
     /**
      * Whether this device hosts a Prism directory server.
@@ -2455,6 +2608,203 @@ object PrismSettings {
     fun setLocalVideoModelPath(value: String) =
         prefs().edit().putString(KEY_LOCAL_VIDEO_MODEL_PATH, value).apply()
 
+    /**
+     * Which GGUF quantisation of a downloadable video model the user chose.
+     *
+     * Stored per model (`video:<id>`) rather than globally: a phone that can run Wan's 1.3B at
+     * Q8 does not necessarily want the 14B model at Q8, and the activity is where the choice is
+     * made. Empty means "the model's own default".
+     */
+    fun getVideoModelQuant(modelKey: String): String =
+        prefs().getString(KEY_VIDEO_MODEL_QUANT_PREFIX + modelKey, "") ?: ""
+
+    fun setVideoModelQuant(modelKey: String, value: String) =
+        prefs().edit().putString(KEY_VIDEO_MODEL_QUANT_PREFIX + modelKey, value).apply()
+
+    /**
+     * Whether the selected video model's quantised components are in use.
+     *
+     * The original and the manifest-selected copy are two rows in the Models list now, but they
+     * share one model key. This flag is what makes choosing one of those rows mean something at
+     * load time; without it both rows would activate the same files and the second row would be
+     * only a label. Defaults to true so an existing installation that already has a manifest keeps
+     * using the quantised copy it was already using.
+     */
+    fun getVideoModelQuantized(modelKey: String): Boolean =
+        prefs().getBoolean(KEY_VIDEO_MODEL_QUANTIZED_PREFIX + modelKey, true)
+
+    fun setVideoModelQuantized(modelKey: String, value: Boolean) =
+        prefs().edit().putBoolean(KEY_VIDEO_MODEL_QUANTIZED_PREFIX + modelKey, value).apply()
+
+    private const val KEY_VIDEO_MODEL_QUANT_PREFIX = "video_model_quant:"
+    private const val KEY_VIDEO_MODEL_QUANTIZED_PREFIX = "video_model_quantized:"
+
+    /**
+     * The quantisation chosen for one downloaded model, keyed by the model's own catalogue key.
+     * Empty means "the one build the repository publishes".
+     */
+    fun getDownloadQuant(modelKey: String): String =
+        prefs().getString(KEY_DOWNLOAD_QUANT_PREFIX + modelKey, "") ?: ""
+
+    fun setDownloadQuant(modelKey: String, value: String) =
+        prefs().edit().putString(KEY_DOWNLOAD_QUANT_PREFIX + modelKey, value).apply()
+
+    private const val KEY_DOWNLOAD_QUANT_PREFIX = "download_quant:"
+
+    /**
+     * The quantisation level last chosen for one FILE, keyed by its absolute path.
+     *
+     * PER FILE, not per model and not per container, because a diffusion model is several graphs
+     * with separate level lists: the transformer, the text encoder and the VAE can each be set to
+     * something different, and switching tabs must not carry the transformer's level onto the VAE.
+     * Stored in settings rather than in the view so the choice survives leaving the page -- a page
+     * that forgot on every visit made the radio buttons look like they were resetting themselves.
+     *
+     * Empty means "nothing chosen yet"; the page then shows its own nearest-4-bit default.
+     */
+    fun getQuantLevel(path: String): String =
+        if (path.isEmpty()) "" else prefs().getString(KEY_QUANT_LEVEL_PREFIX + path, "") ?: ""
+
+    fun setQuantLevel(path: String, level: String) {
+        if (path.isEmpty()) return
+        val editor = prefs().edit()
+        if (level.isEmpty()) {
+            editor.remove(KEY_QUANT_LEVEL_PREFIX + path)
+        } else {
+            editor.putString(KEY_QUANT_LEVEL_PREFIX + path, level)
+        }
+        editor.apply()
+    }
+
+    private const val KEY_QUANT_LEVEL_PREFIX = "quant_level:"
+
+    /**
+     * The compression mechanism chosen for one model, keyed by its absolute path.
+     *
+     * Per model, not global: a text transformer and a flow-based interpolator do not have the same
+     * useful mechanism, and switching between them must not carry one choice onto the other. Empty
+     * means the page will show its default.
+     */
+    fun getCompressionMechanism(path: String): String =
+        if (path.isEmpty()) "" else prefs().getString(KEY_COMPRESSION_MECHANISM_PREFIX + path, "") ?: ""
+
+    fun setCompressionMechanism(path: String, mechanism: String) {
+        if (path.isEmpty()) return
+        val editor = prefs().edit()
+        if (mechanism.isEmpty()) {
+            editor.remove(KEY_COMPRESSION_MECHANISM_PREFIX + path)
+        } else {
+            editor.putString(KEY_COMPRESSION_MECHANISM_PREFIX + path, mechanism)
+        }
+        editor.apply()
+    }
+
+    private const val KEY_COMPRESSION_MECHANISM_PREFIX = "compression_mechanism:"
+
+    /**
+     * The forced MoE conversion chosen for one model, keyed by its absolute path.
+     *
+     * Separate from the compression mechanism: converting a dense FFN into experts is an
+     * architectural change that produces a new checkpoint, not a pruning plan for the existing
+     * file. Empty means no conversion has been chosen.
+     */
+    fun getForcedMoeConversion(path: String): String =
+        if (path.isEmpty()) "" else prefs().getString(KEY_FORCED_MOE_CONVERSION_PREFIX + path, "") ?: ""
+
+    fun setForcedMoeConversion(path: String, conversion: String) {
+        if (path.isEmpty()) return
+        val editor = prefs().edit()
+        if (conversion.isEmpty()) {
+            editor.remove(KEY_FORCED_MOE_CONVERSION_PREFIX + path)
+        } else {
+            editor.putString(KEY_FORCED_MOE_CONVERSION_PREFIX + path, conversion)
+        }
+        editor.apply()
+    }
+
+    private const val KEY_FORCED_MOE_CONVERSION_PREFIX = "forced_moe_conversion:"
+
+    /**
+     * The forced sliding-window attention conversion chosen for one model, keyed by its path.
+     *
+     * Separate from both compression and MoE: windowing changes which query/key pairs a layer may
+     * see, not which weights exist. Empty means full attention is kept.
+     */
+    fun getForcedAttentionWindow(path: String): String =
+        if (path.isEmpty()) "" else prefs().getString(KEY_FORCED_ATTENTION_WINDOW_PREFIX + path, "") ?: ""
+
+    fun setForcedAttentionWindow(path: String, mechanism: String) {
+        if (path.isEmpty()) return
+        val editor = prefs().edit()
+        if (mechanism.isEmpty()) {
+            editor.remove(KEY_FORCED_ATTENTION_WINDOW_PREFIX + path)
+        } else {
+            editor.putString(KEY_FORCED_ATTENTION_WINDOW_PREFIX + path, mechanism)
+        }
+        editor.apply()
+    }
+
+    private const val KEY_FORCED_ATTENTION_WINDOW_PREFIX = "forced_attention_window:"
+
+    /**
+     * One attention-window input for one model and mechanism.
+     *
+     * Per mechanism as well as per model because the fields differ: a tile size means nothing to
+     * CalibAtt, and a calibration sample count means nothing to a shifted window. Keeping them
+     * separate stops a value chosen for one mechanism leaking into another.
+     */
+    /** The prompt-processing techniques chosen for the model at [path] (Models > Compression & MoE > Prompt processing). */
+    fun getPromptTechniques(path: String): Set<com.prism.launcher.prompt.PromptTechnique> =
+        com.prism.launcher.prompt.PromptTechnique.entries.filter { getAttentionInput(path, PROMPT_TECHNIQUES, it.id) == "1" }.toSet()
+
+    fun setPromptTechnique(path: String, technique: com.prism.launcher.prompt.PromptTechnique, on: Boolean) =
+        setAttentionInput(path, PROMPT_TECHNIQUES, technique.id, if (on) "1" else "0")
+
+    private const val PROMPT_TECHNIQUES = "prompt-processing"
+
+    fun getAttentionInput(path: String, mechanism: String, field: String): String =
+        if (path.isEmpty() || mechanism.isEmpty() || field.isEmpty()) {
+            ""
+        } else {
+            prefs().getString(KEY_ATTENTION_INPUT_PREFIX + path + ":" + mechanism + ":" + field, "") ?: ""
+        }
+
+    fun setAttentionInput(path: String, mechanism: String, field: String, value: String) {
+        if (path.isEmpty() || mechanism.isEmpty() || field.isEmpty()) return
+        val key = KEY_ATTENTION_INPUT_PREFIX + path + ":" + mechanism + ":" + field
+        val editor = prefs().edit()
+        if (value.isEmpty()) {
+            editor.remove(key)
+        } else {
+            editor.putString(key, value)
+        }
+        editor.apply()
+    }
+
+    private const val KEY_ATTENTION_INPUT_PREFIX = "attention_input:"
+
+    /**
+     * Whether a conversion should write a separate model copy instead of only the plan.
+     *
+     * Per model, because two checkpoints do not have the same disk cost or the same useful output
+     * folder. False is the default: a copy can be many gigabytes, so it has to be asked for.
+     */
+    fun getSaveConvertedSeparately(path: String): Boolean =
+        path.isNotEmpty() && prefs().getBoolean(KEY_SAVE_CONVERTED_SEPARATELY_PREFIX + path, false)
+
+    fun setSaveConvertedSeparately(path: String, enabled: Boolean) {
+        if (path.isEmpty()) return
+        val editor = prefs().edit()
+        if (enabled) {
+            editor.putBoolean(KEY_SAVE_CONVERTED_SEPARATELY_PREFIX + path, true)
+        } else {
+            editor.remove(KEY_SAVE_CONVERTED_SEPARATELY_PREFIX + path)
+        }
+        editor.apply()
+    }
+
+    private const val KEY_SAVE_CONVERTED_SEPARATELY_PREFIX = "save_converted_separately:"
+
     /** True when the text side of VideoCraft has an engine (local, cloud or Ollama). */
     fun hasTextGenerator(): Boolean = when (getAiMode()) {
         AI_MODE_CLOUD -> getActiveCloudModel() != null
@@ -2462,9 +2812,34 @@ object PrismSettings {
         else -> getLocalAiModelPath().isNotEmpty() || getUseCakeChat()
     }
 
-    /** True when an image generator is selected, local or cloud. */
-    fun hasImageGeneratorForVideo(): Boolean =
-        getLocalImageModelPath().isNotEmpty() || getActiveCloudModel(KIND_IMAGE) != null
+    /** True when an image generator that can actually draw is selected, local or cloud. */
+    fun hasImageGeneratorForVideo(): Boolean = imageModelProblem() == null
+
+    /**
+     * Why the active image selection cannot draw a VideoCraft frame, or null when it can.
+     *
+     * A path being non-empty is not the same as a model being runnable: a folder called `dataset`
+     * was accepted by the gate, then treated as "not on disk" by the router, which fell back to
+     * flat procedural frames. This is the one place both the page and the router can ask.
+     */
+    fun imageModelProblem(): String? {
+        val path = getLocalImageModelPath()
+        val cloud = getActiveCloudModel(KIND_IMAGE)
+        if (path.isEmpty()) return if (cloud != null) null else "No image model is selected"
+        if (path == CLOUD_MODEL_SENTINEL || path.startsWith("cloud:")) {
+            return if (cloud != null) null else "No cloud image endpoint is active"
+        }
+        if (imageModelPathIsRunnable(path)) return null
+        if (cloud != null) return null
+        return "The selected image model (${File(path).name}) is not a runnable image model. " +
+            "Choose a diffusion checkpoint, a ModelCraft image model, or an active cloud image endpoint."
+    }
+
+    /** True when [path] names a local image model the VideoCraft router can actually open. */
+    fun imageModelPathIsRunnable(path: String): Boolean =
+        path.isNotEmpty() && path != CLOUD_MODEL_SENTINEL && !path.startsWith("cloud:") &&
+            (File(path).isFile ||
+                com.prism.launcher.modelcraft.ModelCraftImageGenerator.directoryOf(path) != null)
 
     /**
      * True when a clip model is selected, local or cloud.
@@ -2475,12 +2850,52 @@ object PrismSettings {
      * two. The text model stays required, because the bible, the scene list and the shot list are
      * still written by it.
      */
-    fun hasVideoModelForVideo(): Boolean =
-        getLocalVideoModelPath().isNotEmpty() || getActiveCloudModel(KIND_VIDEO) != null
+    fun hasVideoModelForVideo(): Boolean = videoModelProblem() == null
 
-    /** True when a soundtrack generator is selected. */
-    fun hasAudioGenerator(): Boolean =
-        getLocalAudioGenModelPath().isNotEmpty() || getActiveCloudModel(KIND_AUDIO) != null
+    /**
+     * Why the active video selection cannot draw a clip, or null when it can.
+     *
+     * This is what stops a component file such as `t5xxl-Q2_K.gguf` from being treated as a video
+     * generator. The old check was only "path is not empty", so the page enabled Create, the
+     * router built an unavailable model, and the engine silently drew every frame procedurally.
+     */
+    fun videoModelProblem(): String? {
+        val path = getLocalVideoModelPath()
+        val cloud = getActiveCloudModel(KIND_VIDEO)
+        if (path.isEmpty()) return if (cloud != null) null else "No video model is selected"
+        if (path == CLOUD_MODEL_SENTINEL || path.startsWith("cloud:")) {
+            return if (cloud != null) null else "No cloud video endpoint is active"
+        }
+        if (videoModelPathIsRunnable(path)) return null
+        if (cloud != null) return null
+        return "The selected video model (${File(path).name}) is not a runnable video model. " +
+            "Choose a downloaded video model or a ModelCraft clip model."
+    }
+
+    /** True when [path] names a video model this build can actually run. */
+    fun videoModelPathIsRunnable(path: String): Boolean {
+        if (path.startsWith(com.prism.launcher.video.VideoModels.PREFIX)) {
+            val model = com.prism.launcher.video.VideoModels.find(path) ?: return false
+            return com.prism.launcher.video.VideoModels.isInstalled(model)
+        }
+        val folder = File(path)
+        val task = com.prism.launcher.modelcraft.PixelTrainer.Task.VIDEO
+        return folder.isDirectory &&
+            File(folder, task.metadataFile).isFile &&
+            File(folder, task.weightsFile).isFile
+    }
+
+    /**
+     * True when a real soundtrack generator is selected.
+     *
+     * `builtin:prism-score` is deliberately not one: it was a procedural synth, and VideoCraft now
+     * writes silence rather than letting that placeholder satisfy the gate.
+     */
+    fun hasAudioGenerator(): Boolean {
+        val path = getLocalAudioGenModelPath()
+        return (path.isNotEmpty() && path != BUILTIN_AUDIO_GEN) ||
+            getActiveCloudModel(KIND_AUDIO) != null
+    }
 
     /** True when a frame interpolator is selected. */
     fun hasFrameInterpolator(): Boolean =
@@ -2503,7 +2918,7 @@ object PrismSettings {
     fun videoCraftBlocker(needsSpeech: Boolean = true): String? = when {
         !hasTextGenerator() -> "Set an active text model first"
         hasVideoModelForVideo() -> null
-        !hasImageGeneratorForVideo() -> "Set an active image model first"
+        !hasImageGeneratorForVideo() -> imageModelProblem() ?: "Set an active image model first"
         !hasFrameInterpolator() -> "Set an active frame interpolation model first"
         !hasAudioGenerator() -> "Set an active audio generator first"
         needsSpeech && !hasSpeechModel() ->
@@ -2794,14 +3209,37 @@ object PrismSettings {
     /** Extend shows the page after the current one; mimic shows the current one. */
     fun getWirelessDisplayMode(): String =
         prefs().getString(KEY_WIRELESS_DISPLAY_MODE, WIRELESS_DISPLAY_MIMIC)
-            ?.takeIf { it == WIRELESS_DISPLAY_EXTEND || it == WIRELESS_DISPLAY_MIMIC }
+            ?.takeIf { it == WIRELESS_DISPLAY_EXTEND || it == WIRELESS_DISPLAY_MIMIC || it == WIRELESS_DISPLAY_STEREO }
             ?: WIRELESS_DISPLAY_MIMIC
 
     fun setWirelessDisplayMode(value: String) =
         prefs().edit().putString(
             KEY_WIRELESS_DISPLAY_MODE,
-            if (value == WIRELESS_DISPLAY_EXTEND) WIRELESS_DISPLAY_EXTEND else WIRELESS_DISPLAY_MIMIC,
+            when (value) {
+                WIRELESS_DISPLAY_EXTEND -> WIRELESS_DISPLAY_EXTEND
+                WIRELESS_DISPLAY_STEREO -> WIRELESS_DISPLAY_STEREO
+                else -> WIRELESS_DISPLAY_MIMIC
+            },
         ).apply()
+
+    // ── Stereoscopic display: the controller map and the user's own actions ─────────────────
+
+    /**
+     * The controller map, as JSON.
+     *
+     * One string rather than twelve keys: the map is one thing, it is versioned as one thing, and it
+     * is set from three UIs (mobile, desktop, VR) that must not be able to half-write it.
+     */
+    fun getControllerMap(): String = prefs().getString(KEY_CONTROLLER_MAP, "") ?: ""
+
+    fun setControllerMap(json: String) =
+        prefs().edit().putString(KEY_CONTROLLER_MAP, json).apply()
+
+    /** The user's custom actions, as a JSON array. */
+    fun getCustomActions(): String = prefs().getString(KEY_CUSTOM_ACTIONS, "") ?: ""
+
+    fun setCustomActions(json: String) =
+        prefs().edit().putString(KEY_CUSTOM_ACTIONS, json).apply()
 
     fun getWirelessDisplayTargetIp(): String =
         prefs().getString(KEY_WIRELESS_DISPLAY_IP, "") ?: ""
@@ -2921,7 +3359,15 @@ object PrismSettings {
         prefs().edit().putBoolean(KEY_DURESS_ACTIVE, value).apply()
 
     /** Whether Prism draws its own lock screen when the device wakes. */
-    fun getLockScreenEnabled(): Boolean = prefs().getBoolean(KEY_LOCKSCREEN, false)
+    /**
+     * Prism's lock screen is part of a fresh setup.
+     *
+     * The credential itself is still required before this setting can do anything: LockGate
+     * checks LockStore, so defaults-on cannot produce a lock that nobody can open. An existing
+     * install that never configured the lock therefore sees no change until first-run setup has
+     * collected a credential.
+     */
+    fun getLockScreenEnabled(): Boolean = prefs().getBoolean(KEY_LOCKSCREEN, true)
 
     fun setLockScreenEnabled(value: Boolean) =
         prefs().edit().putBoolean(KEY_LOCKSCREEN, value).apply()
@@ -2936,6 +3382,18 @@ object PrismSettings {
 
     fun setLockBiometric(value: Boolean) =
         prefs().edit().putBoolean(KEY_LOCK_BIOMETRIC, value).apply()
+
+    /**
+     * Whether the lock screen puts the wallpaper's subject in front of the clock.
+     *
+     * ON BY DEFAULT, and deliberately not a property of the theme. It used to be gated on the
+     * theme's `lockScreenDepth` flag, which only the xOS built-in set, so every custom theme
+     * silently lost the effect. Settings → Other → Lock screen is now the one place it is decided.
+     */
+    fun getLockDepthEffect(): Boolean = prefs().getBoolean(KEY_LOCK_DEPTH_EFFECT, true)
+
+    fun setLockDepthEffect(value: Boolean) =
+        prefs().edit().putBoolean(KEY_LOCK_DEPTH_EFFECT, value).apply()
 
     /** Whether the medical card appears on the lock screen. */
     fun getMedicalOnLock(): Boolean = prefs().getBoolean(KEY_MEDICAL_ON_LOCK, true)
@@ -3175,6 +3633,19 @@ object PrismSettings {
 
     /** Auto-enabled by AiManager.onLocalTextModelActivated when a model doesn't fit in free RAM. */
     fun getPrismSwapEnabled(): Boolean = prefs().getBoolean(KEY_PRISM_SWAP_ENABLED, true)
+
+    /**
+     * Whether active inference buffers may be paged through Prism Swap before RAM runs out.
+     *
+     * On by default. VideoModelSwap uses it to engage the swap-backed arena at three quarters of
+     * free RAM rather than only once the working set has already overflowed, so the transient
+     * attention/latent buffers are pageable while the device still has headroom.
+     */
+    fun getPrismSwapPageActiveBuffers(): Boolean =
+        prefs().getBoolean(KEY_PRISM_SWAP_PAGE_ACTIVE, true)
+
+    fun setPrismSwapPageActiveBuffers(value: Boolean) =
+        prefs().edit().putBoolean(KEY_PRISM_SWAP_PAGE_ACTIVE, value).apply()
     fun setPrismSwapEnabled(value: Boolean) = prefs().edit().putBoolean(KEY_PRISM_SWAP_ENABLED, value).apply()
 
     /** Swap file size, bytes. The file is sparse, so a larger setting costs address space until
@@ -3298,10 +3769,8 @@ object PrismSettings {
     /**
      * Built-in media models.
      *
-     * The two built-ins exist so VideoCraft is usable on a fresh install without network access to
-     * a model hub: a deterministic optical-flow interpolator and a small procedural score synth.
-     * They are still models the user must deliberately activate, so the page's gate means what it
-     * says rather than being satisfied by a hidden default.
+     * Prism Flow is a real optical-flow interpolator. `builtin:prism-score` is retained only so old
+     * settings can be recognised and refused -- VideoCraft no longer has a procedural audio engine.
      */
     const val BUILTIN_INTERPOLATION = "builtin:prism-flow"
     const val BUILTIN_AUDIO_GEN = "builtin:prism-score"
@@ -3373,6 +3842,29 @@ object PrismSettings {
 
     fun removeImportedModel(path: String) {
         setImportedModels(getImportedModels().filter { it.path != path })
+    }
+
+    /**
+     * Outputs of a multi-file quantisation that are PART of another model entry.
+     *
+     * They are deliberately not in [getImportedModels]: one source model produces one row, and the
+     * companions are reached through that row or through a video model's `quant.manifest`. Recorded
+     * here so the registry's scan of the models folder does not add them back as separate models.
+     */
+    fun getQuantCompanions(): Set<String> =
+        prefs().getStringSet(KEY_QUANT_COMPANIONS, emptySet())?.toSet().orEmpty()
+
+    fun addQuantCompanions(paths: Collection<String>) {
+        if (paths.isEmpty()) return
+        val merged = getQuantCompanions().toMutableSet()
+        merged.addAll(paths)
+        prefs().edit().putStringSet(KEY_QUANT_COMPANIONS, merged).apply()
+    }
+
+    fun removeQuantCompanion(path: String) {
+        val current = getQuantCompanions()
+        if (path !in current) return
+        prefs().edit().putStringSet(KEY_QUANT_COMPANIONS, current - path).apply()
     }
 
     // ── Speech (text to speech) ─────────────────────────────────────────────
@@ -3567,6 +4059,55 @@ object PrismSettings {
     const val KV_CACHE_Q4_0 = "q4_0"
 
     /** Default matches OGAM: Q8_0 KV cache whenever flash attention is active (the common case). */
+    /**
+     * LittleBit / LittleBit-2 target bits per weight for the quantised layers (the papers report 1.0, 0.8, 0.7, 0.55,
+     * 0.3 and 0.1; 0.3-0.55 is their "sweet spot" after training) and LittleBit-2's Joint-ITQ iterations (the paper
+     * fixes 50).
+     */
+    fun getLittleBitBpw(): Double =
+        prefs().getFloat(KEY_LITTLEBIT_BPW, 1.0f).toDouble().coerceIn(0.05, 2.0)
+
+    fun setLittleBitBpw(value: Double) =
+        prefs().edit().putFloat(KEY_LITTLEBIT_BPW, value.coerceIn(0.05, 2.0).toFloat()).apply()
+
+    fun getLittleBitItqIterations(): Int = prefs().getInt(KEY_LITTLEBIT_ITQ, 50).coerceIn(0, 500)
+
+    fun setLittleBitItqIterations(value: Int) =
+        prefs().edit().putInt(KEY_LITTLEBIT_ITQ, value.coerceIn(0, 500)).apply()
+
+    // ── LittleBit training ──────────────────────────────────────────────────
+
+    /**
+     * Whether a LittleBit quantisation should go on to train the factors it just initialised.
+     *
+     * Off by default and gated on the LittleBit levels in the quantiser's UI: the papers' training
+     * is what makes a sub-1-bit model usable, but it is also hours of work, so it is a deliberate
+     * second decision rather than something a quantisation silently starts.
+     */
+    fun getLittleBitTrain(): Boolean = prefs().getBoolean(KEY_LITTLEBIT_TRAIN, false)
+
+    fun setLittleBitTrain(value: Boolean) =
+        prefs().edit().putBoolean(KEY_LITTLEBIT_TRAIN, value).apply()
+
+    /**
+     * Train by distilling the parent model's own output, with no dataset.
+     *
+     * When this is on the dataset picker is disabled: the two are alternative sources of the same
+     * training text, and running both would weight whichever corpus was larger rather than the one
+     * the user chose.
+     */
+    fun getLittleBitDistill(): Boolean = prefs().getBoolean(KEY_LITTLEBIT_DISTILL, false)
+
+    fun setLittleBitDistill(value: Boolean) =
+        prefs().edit().putBoolean(KEY_LITTLEBIT_DISTILL, value).apply()
+
+    /** The folder of imported text / parquet / audio / speech / video / image datasets. */
+    fun getLittleBitDatasetPath(): String =
+        prefs().getString(KEY_LITTLEBIT_DATASET, "").orEmpty()
+
+    fun setLittleBitDatasetPath(value: String) =
+        prefs().edit().putString(KEY_LITTLEBIT_DATASET, value).apply()
+
     fun getKvCacheQuant(): String =
         prefs().getString(KEY_KV_CACHE_QUANT, KV_CACHE_Q8_0) ?: KV_CACHE_Q8_0
 
@@ -3580,6 +4121,9 @@ object PrismSettings {
     const val AI_BACKEND_GPU = 1
     const val AI_BACKEND_NPU = 2
 
+    /** Whether the stored backend came from the user rather than the GPU default. */
+    fun hasChosenAiBackend(): Boolean = prefs().getBoolean(KEY_AI_BACKEND_EXPLICIT, false)
+
     /**
      * Defaults to GPU — safe even on devices without a GPU/OpenCL driver for GGUF models,
      * since model load automatically falls back to CPU on failure (see
@@ -3591,7 +4135,14 @@ object PrismSettings {
         prefs().getInt(KEY_AI_BACKEND, AI_BACKEND_GPU)
 
     fun setAiBackend(value: Int) {
-        prefs().edit().putInt(KEY_AI_BACKEND, value).apply()
+        prefs().edit()
+            .putInt(KEY_AI_BACKEND, value)
+            // GPU IS THE DEFAULT, SO ITS PRESENCE DOES NOT PROVE A CHOICE. Diffusion reads this
+            // flag before trusting a GPU value: a fresh install must not send every render down
+            // an accelerator the user never picked, while someone who deliberately selects GPU
+            // gets the GPU path they asked for.
+            .putBoolean(KEY_AI_BACKEND_EXPLICIT, true)
+            .apply()
         // PICKING A BACKEND AGAIN IS ALSO "TRY IT ONCE MORE". A load that stalled with an offload
         // backend engaged suspends that backend for the rest of the process (see GgufInferenceService
         // .reportStalledLoad) -- otherwise a driver that hung once would leave every later load on the
@@ -3623,6 +4174,33 @@ object PrismSettings {
      * setting that cannot do anything.
      */
     fun hasActiveLocalModel(): Boolean = getLocalAiModelPath().isNotBlank()
+
+    /**
+     * Whether a local image checkpoint is active and still on disk.
+     *
+     * The inference-mode rows used to require a GGUF model, which hid them from a user whose only
+     * local model was an image checkpoint -- even though diffusion uses the same plan. This is the
+     * image half of that gate, kept separate so a caller can say which kind of model is active.
+     */
+    fun hasActiveLocalImageModel(): Boolean = isLocalImageModelImported()
+
+    /**
+     * Whether a runnable local clip model is active.
+     *
+     * The video tab used to be invisible to the inference-mode rows because only text and image
+     * models were counted. A clip model is a local generator too: it spends passes on every frame,
+     * and the page exposes the same mode buttons, so leaving it out made those buttons grey out on
+     * the one setup that needs them most.
+     */
+    fun hasActiveLocalVideoModel(): Boolean {
+        val path = getLocalVideoModelPath()
+        if (path.isBlank() || path == CLOUD_MODEL_SENTINEL || path.startsWith("cloud:")) return false
+        return videoModelPathIsRunnable(path)
+    }
+
+    /** Whether the inference-mode rows have anything to act on: text, image, video, or any mix. */
+    fun hasActiveInferenceModel(): Boolean =
+        hasActiveLocalModel() || hasActiveLocalImageModel() || hasActiveLocalVideoModel()
 
     // ── Agentic Tools ────────────────────────────────────────────────────────
 
@@ -3961,6 +4539,8 @@ object PrismSettings {
     private const val KEY_STREAMING_ENABLED    = "ai_streaming_enabled"
     private const val KEY_MAX_TOKENS           = "ai_max_tokens"
     private const val KEY_IMPORTED_MODELS      = "imported_models"
+    private const val KEY_QUANT_COMPANIONS     = "quant_companions"
+    private const val KEY_PRISM_SWAP_PAGE_ACTIVE = "prism_swap_page_active_buffers"
     private const val KEY_LOCAL_AUDIO_MODEL_PATH = "local_audio_model_path"
     private const val KEY_LOCAL_AUDIO_GEN_MODEL_PATH = "local_audio_gen_model_path"
     private const val KEY_LOCAL_INTERPOLATION_MODEL_PATH = "local_interpolation_model_path"
@@ -3989,7 +4569,13 @@ object PrismSettings {
     private const val KEY_CUSTOM_CLONE_ENGINE_FOLDERS = "custom_clone_engine_folders"
     private const val KEY_SPEAK_REPLIES_ALOUD  = "speak_replies_aloud"
     private const val KEY_KV_CACHE_QUANT       = "kv_cache_quant"
+    private const val KEY_LITTLEBIT_BPW        = "littlebit_bpw"
+    private const val KEY_LITTLEBIT_ITQ        = "littlebit_itq_iterations"
+    private const val KEY_LITTLEBIT_TRAIN      = "littlebit_train"
+    private const val KEY_LITTLEBIT_DISTILL    = "littlebit_distill"
+    private const val KEY_LITTLEBIT_DATASET    = "littlebit_dataset"
     private const val KEY_AI_BACKEND           = "ai_backend_mode"
+    private const val KEY_AI_BACKEND_EXPLICIT  = "ai_backend_chosen"
     private const val KEY_INFERENCE_MODE       = "inference_mode"
     private const val KEY_NEBULA_INTERVAL_HOURS = "nebula_generation_interval_hours"
     private const val KEY_AGENTIC_ENABLED       = "agentic_tools_enabled"
@@ -4001,6 +4587,7 @@ object PrismSettings {
     private const val KEY_DNS_PROXY_MODE     = "dns_proxy_mode"
     
     private const val KEY_MESH_ENABLED       = "mesh_enabled"
+    private const val KEY_MESH_SEAL_STRICT   = "mesh_seal_strict"
     private const val KEY_HOST_DIRECTORY_SERVER = "host_directory_server"
 
     private const val KEY_AETHER_BIOTRAIN    = "aether_biotrain_enabled"
@@ -4070,6 +4657,14 @@ object PrismSettings {
     private const val KEY_PAGE_PICKER_OPEN_REQUEST = "page_picker_open_request"
     const val WIRELESS_DISPLAY_EXTEND = "extend"
     const val WIRELESS_DISPLAY_MIMIC = "mimic"
+
+    /**
+     * The third mode: the same screen as mimic, presented full screen in both eyes with the
+     * controller aimed at the far device. See `com.prism.launcher.stereo.Stereoscopy`.
+     */
+    const val WIRELESS_DISPLAY_STEREO = "stereo"
+    private const val KEY_CONTROLLER_MAP       = "controller_map"
+    private const val KEY_CUSTOM_ACTIONS       = "controller_custom_actions"
     private const val KEY_WIRELESS_DISPLAY_MODE   = "wireless_display_mode"
     private const val KEY_WIRELESS_DISPLAY_IP     = "wireless_display_ip"
     private const val KEY_WIRELESS_DISPLAY_NAME   = "wireless_display_name"
@@ -4089,6 +4684,7 @@ object PrismSettings {
     private const val KEY_DURESS_ACTIVE          = "duress_active"
     private const val KEY_LOCKSCREEN             = "lockscreen_enabled"
     private const val KEY_LOCK_BIOMETRIC         = "lock_biometric"
+    private const val KEY_LOCK_DEPTH_EFFECT      = "lock_depth_effect"
     private const val KEY_MEDICAL_ON_LOCK        = "medical_on_lock"
     private const val KEY_COMPUTE_HOST           = "compute_host"
     private const val KEY_COMPUTE_AUTO           = "compute_auto"
@@ -4130,6 +4726,7 @@ object PrismSettings {
     private const val KEY_VIRT_ISO_PATH          = "virt_iso_path"
     private const val KEY_THEME_MODE             = "theme_mode"
     private const val KEY_THEME_ID               = "theme_id"
+    private const val KEY_RTL_LAYOUT             = "rtl_layout"
     private const val KEY_THEME_REVISION         = "theme_revision"
     private const val KEY_DESKTOP_MOBILE_MODE    = "desktop_mobile_mode"
     private const val KEY_WALLPAPER_PATH         = "wallpaper_path"
@@ -4157,6 +4754,18 @@ object PrismSettings {
 
     fun setCustomFontPath(value: String) =
         prefs().edit().putString(KEY_CUSTOM_FONT_PATH, value).apply()
+
+    /**
+     * The keyboard Prism Writer replaced, so disabling it can put that one back.
+     *
+     * Stored flattened (`pkg/full.class.Name`), which is the form both `ime set` and the secure
+     * setting use, so restoring it needs no conversion back through a component lookup.
+     */
+    fun getWriterPreviousIme(): String =
+        prefs().getString("writer_previous_ime", "") ?: ""
+
+    fun setWriterPreviousIme(value: String) =
+        prefs().edit().putString("writer_previous_ime", value).apply()
 
     fun getWgAllowedIps(): String =
         prefs().getString(KEY_WG_ALLOWED_IPS, "0.0.0.0/0") ?: "0.0.0.0/0"

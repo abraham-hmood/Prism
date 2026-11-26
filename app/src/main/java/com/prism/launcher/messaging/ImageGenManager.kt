@@ -38,9 +38,19 @@ object ImageGenManager {
         } else {
             val modelPath = PrismSettings.getLocalImageModelPath()
             if (modelPath.isBlank()) return@withContext null
-            
-            val bitmap = LocalImageService.generateImage(context, modelPath, prompt)
-            bitmap?.let { saveToPublicStore(context, it) }
+
+            // THE ACTIVE MODEL NAMES THE ENGINE. This used to call MediaPipe unconditionally,
+            // whatever was activated: a `.safetensors` checkpoint was handed to MediaPipe's native
+            // image generator, which faulted in libimagegenerator_gpu.so inside
+            // TextGuidanceBuilder::MakeTextEmbeddings -- a SIGSEGV, not an exception, so the whole
+            // app died before anything could report why. ImageGeneration is the registry that
+            // already knows the difference (a .task bundle is MediaPipe, a checkpoint is
+            // stable-diffusion.cpp, a folder is a ModelCraft artifact), and it never throws: a
+            // failed render comes back as a Result carrying the reason.
+            val result = ImageGeneration.generate(prompt = prompt)
+            result.image?.let {
+                saveToPublicStore(context, com.prism.launcher.platform.AndroidImageCodec.toBitmap(it))
+            }
         }
     }
 

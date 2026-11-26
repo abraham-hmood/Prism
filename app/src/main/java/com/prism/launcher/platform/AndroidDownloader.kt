@@ -33,13 +33,29 @@ class AndroidDownloader(context: Context) : Downloader {
 
     override var onProgress: ((Downloader.Progress) -> Unit)? = null
 
-    private val names = ConcurrentHashMap<Long, String>()
+    /**
+     * What a run of DownloadManager is writing, and where it has to end up.
+     *
+     * THE SYSTEM DOWNLOADER WRITES TO THE DESTINATION DIRECTLY, so a transfer that dies leaves a
+     * truncated file under the model's real name -- a file that looks installed and loads as
+     * garbage. Handing it a `.part` name and moving it only after verifying the byte count is what
+     * makes "complete" true rather than hoped for.
+     */
+    private data class Tracked(val name: String, val destination: File, val part: File)
+
+    private val names = ConcurrentHashMap<Long, Tracked>()
     private val latest = ConcurrentHashMap<Long, Downloader.Progress>()
 
     @Volatile
     private var polling = false
 
     override fun enqueue(name: String, url: String, destination: File): Long {
+        destination.parentFile?.mkdirs()
+        val part = File(destination.parentFile, destination.name + ".part")
+        // A leftover part from an abandoned attempt is not resumable by DownloadManager, and a
+        // stale one would make the new run start on top of it.
+        runCatching { part.delete() }
+
         val request = DownloadManager.Request(Uri.parse(url))
             .setTitle(name)
             .setDescription("Prism model download")
@@ -47,13 +63,13 @@ class AndroidDownloader(context: Context) : Downloader {
                 DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
             )
             // Into the app's own external files dir, which needs no runtime permission on any
-            // supported API level.
-            .setDestinationUri(Uri.fromFile(destination))
+            // supported API level. The `.part` suffix is what keeps a failed transfer from being
+            // mistaken for a finished model.
+            .setDestinationUri(Uri.fromFile(part))
             .setAllowedOverRoaming(false)
 
-        destination.parentFile?.mkdirs()
         val id = manager.enqueue(request)
-        names[id] = name
+        names[id] = Tracked(name, destination, part)
         latest[id] = Downloader.Progress(id, name, 0, -1, Downloader.State.QUEUED)
         startPolling()
         return id
@@ -61,8 +77,10 @@ class AndroidDownloader(context: Context) : Downloader {
 
     override fun cancel(id: Long) {
         manager.remove(id)
-        names[id]?.let { name ->
-            publish(Downloader.Progress(id, name, 0, -1, Downloader.State.CANCELLED))
+        names[id]?.let { tracked ->
+            runCatching { tracked.part.delete() }
+            publish(Downloader.Progress(id, tracked.name, 0, -1, Downloader.State.CANCELLED))
+            names.remove(id)
         }
     }
 
@@ -99,20 +117,44 @@ class AndroidDownloader(context: Context) : Downloader {
 
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(idCol)
-                    val name = names[id] ?: continue
+                    val tracked = names[id] ?: continue
                     val soFar = cursor.getLong(soFarCol)
                     val total = cursor.getLong(totalCol)
-                    val state = when (cursor.getInt(statusCol)) {
+                    var state = when (cursor.getInt(statusCol)) {
                         DownloadManager.STATUS_SUCCESSFUL -> Downloader.State.COMPLETE
                         DownloadManager.STATUS_FAILED -> Downloader.State.FAILED
                         DownloadManager.STATUS_PENDING -> Downloader.State.QUEUED
                         else -> Downloader.State.RUNNING
                     }
-                    val error = if (state == Downloader.State.FAILED) {
+                    var error = if (state == Downloader.State.FAILED) {
                         "DownloadManager reason ${cursor.getInt(reasonCol)}"
                     } else null
 
-                    publish(Downloader.Progress(id, name, soFar, total, state, error))
+                    if (state == Downloader.State.COMPLETE) {
+                        val moved = runCatching {
+                            check(tracked.part.isFile) { "the finished download is missing" }
+                            val size = tracked.part.length()
+                            check(total <= 0 || size == total) { "got $size of $total bytes" }
+                            tracked.destination.delete()
+                            if (!tracked.part.renameTo(tracked.destination)) {
+                                tracked.part.copyTo(tracked.destination, overwrite = true)
+                                tracked.part.delete()
+                            }
+                            check(tracked.destination.isFile && tracked.destination.length() == size) {
+                                "the finished file could not be moved into place"
+                            }
+                        }
+                        if (moved.isFailure) {
+                            state = Downloader.State.FAILED
+                            error = moved.exceptionOrNull()?.message ?: "the download did not arrive complete"
+                            runCatching { tracked.part.delete() }
+                        }
+                    }
+                    if (state == Downloader.State.FAILED) {
+                        runCatching { tracked.part.delete() }
+                    }
+
+                    publish(Downloader.Progress(id, tracked.name, soFar, total, state, error))
 
                     // Stop tracking anything terminal, which is also what lets the poll thread
                     // exit rather than spinning forever on completed downloads.

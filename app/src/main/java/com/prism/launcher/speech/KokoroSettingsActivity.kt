@@ -32,6 +32,7 @@ class KokoroSettingsActivity : PrismBaseActivity() {
     private lateinit var voiceRow: TextView
     private lateinit var cloneRow: TextView
     private lateinit var modelRow: TextView
+    private lateinit var qualityRow: TextView
     private lateinit var speedRow: TextView
 
     /**
@@ -246,7 +247,7 @@ class KokoroSettingsActivity : PrismBaseActivity() {
         val emotions = EmotionSteering.ALL
         val chosen = emotions.indexOfFirst { it.id == PrismSettings.getKokoroTestEmotion() }.coerceAtLeast(0)
         val sound = detailLine(emotions[chosen].sound)
-        val spinner = android.widget.Spinner(this).apply {
+        val spinner = com.prism.launcher.PrismSpinner(this).apply {
             adapter = android.widget.ArrayAdapter(
                 this@KokoroSettingsActivity, android.R.layout.simple_spinner_dropdown_item, emotions.map { it.label },
             )
@@ -520,7 +521,8 @@ class KokoroSettingsActivity : PrismBaseActivity() {
         card.addView(modelRow)
         card.addView(IosUi.hairline(this))
 
-        card.addView(navRow("Quality", "Which published quantisation to use") { pickVariant() })
+        qualityRow = navRow("Quality", "") { pickVariant() }
+        card.addView(qualityRow)
 
         content.addView(card)
         content.addView(
@@ -534,13 +536,38 @@ class KokoroSettingsActivity : PrismBaseActivity() {
     }
 
     private fun pickVariant() {
-        val labels = KokoroInstall.VARIANTS.map { KokoroInstall.variantLabel(it) }.toTypedArray()
-        val current = KokoroInstall.VARIANTS.indexOf(PrismSettings.getKokoroVariant())
+        // TWELVE LEVELS, PLUS THE PUBLISHED BUILDS. A published build is fetched as it is; a level
+        // the repository does not publish is applied on-device to the full-precision build.
+        val published = KokoroInstall.VARIANTS
+        val levels = com.prism.launcher.models.DownloadVariants.choices(published)
+        val labels = levels.map { level ->
+            when {
+                level == com.prism.launcher.models.DownloadVariants.NONE ->
+                    "No quantization — ${KokoroInstall.variantLabel(PrismSettings.getKokoroVariant())}"
+                level in published -> KokoroInstall.variantLabel(level)
+                else -> "$level · quantised on this device"
+            }
+        }.toTypedArray()
+        val stored = KokoroInstall.quantLevel()
+        val current = levels.indexOfFirst { it.equals(stored, ignoreCase = true) }.coerceAtLeast(0)
 
         com.prism.launcher.theme.PrismDialogs.Builder(this)
             .setTitle("Quality")
             .setSingleChoiceItems(labels, current) { dialog, which ->
-                PrismSettings.setKokoroVariant(KokoroInstall.VARIANTS[which])
+                val level = levels[which]
+                when {
+                    level in published -> {
+                        PrismSettings.setKokoroVariant(level)
+                        KokoroInstall.setQuantLevel(com.prism.launcher.models.DownloadVariants.NONE)
+                    }
+                    level == com.prism.launcher.models.DownloadVariants.NONE ->
+                        KokoroInstall.setQuantLevel(com.prism.launcher.models.DownloadVariants.NONE)
+                    else -> {
+                        // The on-device pass wants the most faithful source to start from.
+                        PrismSettings.setKokoroVariant(PrismSettings.KOKORO_VARIANT_FULL)
+                        KokoroInstall.setQuantLevel(level)
+                    }
+                }
                 // The engine is keyed on the variant, so it has to be rebuilt to pick up the change.
                 PrismSpeaker.invalidate()
                 dialog.dismiss()
@@ -573,13 +600,24 @@ class KokoroSettingsActivity : PrismBaseActivity() {
         downloading = true
         refresh()
 
-        val variant = PrismSettings.getKokoroVariant()
+        val level = KokoroInstall.quantLevel()
+        val variant = if (level == com.prism.launcher.models.DownloadVariants.NONE) {
+            PrismSettings.getKokoroVariant()
+        } else {
+            PrismSettings.KOKORO_VARIANT_FULL
+        }
         Thread({
-            val error = KokoroInstall.downloadModel(variant) { copied, total ->
-                if (total > 0) {
-                    val pct = (copied * 100 / total).toInt()
-                    runOnUiThread { modelRow.text = "Downloading Kokoro… $pct%" }
-                }
+            val error = KokoroInstall.downloadModel(
+                variant,
+                onProgress = { copied, total ->
+                    if (total > 0) {
+                        val pct = (copied * 100 / total).toInt()
+                        runOnUiThread { modelRow.text = "Downloading Kokoro… $pct%" }
+                    }
+                },
+                quantLevel = level,
+            ) { layer ->
+                runOnUiThread { modelRow.text = "Quantising Kokoro — ${layer.text}" }
             }
             // The chosen voice is useless without its tensor, so it comes along with the model
             // rather than waiting for the user to open the picker again.
@@ -615,6 +653,15 @@ class KokoroSettingsActivity : PrismBaseActivity() {
             }
         }
 
+        val level = KokoroInstall.quantLevel()
+        setRowDetail(
+            qualityRow, "Quality",
+            if (level == com.prism.launcher.models.DownloadVariants.NONE) {
+                KokoroInstall.variantLabel(PrismSettings.getKokoroVariant())
+            } else {
+                "$level on-device · from ${KokoroInstall.variantLabel(PrismSettings.KOKORO_VARIANT_FULL)}"
+            },
+        )
         setRowDetail(voiceRow, "Voice", KokoroVoicePicker.summaryFor(this, PrismSettings.VOICE_SPEAKER_SAM))
         setRowDetail(cloneRow, "Clone a voice", "Opens the cloning studio")
         setRowDetail(speedRow, "Speed", "${PrismSettings.getKokoroSpeed()}×")

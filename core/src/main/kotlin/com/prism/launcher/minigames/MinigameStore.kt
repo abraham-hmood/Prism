@@ -37,6 +37,7 @@ object MinigameStore {
     private const val KEY_ECHO_BEST = "echo_best_v1"
     private const val KEY_PINBALL_BEST = "pinball_best_v1"
     private const val KEY_ARCADE_BEST = "arcade_best_v1_"
+    private const val KEY_STRINGLAB = "stringlab_solved_v1"
     private const val KEY_CHESS_RECORD = "chess_record_v1"
     private const val KEY_PONG_RECORD = "pong_record_v1"
     private const val KEY_CHESS_DIFFICULTY = "chess_difficulty_v1"
@@ -491,6 +492,18 @@ object MinigameStore {
     fun recordArcade(id: String, score: Int) {
         if (score <= arcadeBest(id)) return
         prefs().edit().putInt(KEY_ARCADE_BEST + id, score).apply()
+    }
+
+    /** String Lab: the challenges solved so far, by id. */
+    fun stringLabSolved(): Set<String> =
+        (prefs().getString(KEY_STRINGLAB, "") ?: "").split(',').filter { it.isNotBlank() }.toSet()
+
+    /** Returns true the first time a challenge is solved. */
+    fun markStringLabSolved(id: String): Boolean {
+        val solved = stringLabSolved()
+        if (id in solved) return false
+        prefs().edit().putString(KEY_STRINGLAB, (solved + id).joinToString(",")).apply()
+        return true
     }
 
     private fun recordOf(key: String): Pair<Int, Int> {

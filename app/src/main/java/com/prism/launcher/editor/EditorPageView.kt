@@ -18,6 +18,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -28,6 +29,10 @@ import androidx.webkit.WebViewAssetLoader
 import com.prism.core.json.JSONArray
 import com.prism.core.json.JSONObject
 import com.prism.launcher.PrismLogger
+import com.prism.launcher.PrismSettings
+import com.prism.launcher.R
+import com.prism.launcher.media.DocumentImport
+import com.prism.launcher.messaging.SamPopupActivity
 import com.prism.launcher.nora.IosUi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -78,6 +83,9 @@ class EditorPageView(context: Context) : FrameLayout(context) {
     private val tree = FileTreePanel(context)
     private val terminal = TerminalPanel(context)
     private val treeToggle = TextView(context)
+    private val tabsScroll = HorizontalScrollView(context)
+    private val tabsBar = LinearLayout(context)
+    private val documentImport = DocumentImport(context)
     private val setupPanel = LinearLayout(context)
     private val setupStatus = TextView(context)
     private val setupDetail = TextView(context)
@@ -94,6 +102,9 @@ class EditorPageView(context: Context) : FrameLayout(context) {
 
     /** Path of the buffer on screen. A path under [scratchRoot] means "never saved anywhere". */
     private var activePath: String? = null
+
+    /** Files open in Monaco, in tab order. */
+    private val openTabPaths = LinkedHashSet<String>()
 
     private var autoSave = false
     private var wordWrap = false
@@ -126,6 +137,9 @@ class EditorPageView(context: Context) : FrameLayout(context) {
     private val extensionErrors = mutableMapOf<String, String>()
     private var extensionLoadJob: Job? = null
     private var extensionRailShown = false
+
+    /** The Sam entry in the rail, shown only when a text model is available. */
+    private var samRow: View? = null
 
     /** The floating extension view, if one is open. Only one at a time. */
     private var extensionPopup: View? = null
@@ -204,6 +218,7 @@ class EditorPageView(context: Context) : FrameLayout(context) {
         buildSetupPanel()
         renderSetup()
         refreshExtensionButtons()
+        refreshSamEntry()
     }
 
     // ── Layout ─────────────────────────────────────────────────────────────
@@ -241,6 +256,14 @@ class EditorPageView(context: Context) : FrameLayout(context) {
                 false
             }
         }
+
+        centre.addView(
+            buildTabStrip(),
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                IosUi.dp(context, 36f),
+            ),
+        )
 
         val editorArea = FrameLayout(context)
         editorArea.addView(webView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -324,6 +347,15 @@ class EditorPageView(context: Context) : FrameLayout(context) {
             row.addView(label)
             rail.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         }
+
+        samRow = buildSamRow()
+        rail.addView(
+            samRow,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ),
+        )
 
         // Installed extensions live below the menus, so they are reachable whether the rail is
         // collapsed to glyphs or expanded to labels.
@@ -1337,6 +1369,7 @@ class EditorPageView(context: Context) : FrameLayout(context) {
             setPadding(0, pad, 0, pad)
         }
 
+        com.prism.launcher.PrismDirection.apply(content)
         val popup = android.widget.PopupWindow(
             ScrollView(context).apply { addView(content) },
             IosUi.dp(context, MENU_WIDTH_DP),
@@ -2210,10 +2243,18 @@ class EditorPageView(context: Context) : FrameLayout(context) {
         val theme = if (IosUi.isDark(context)) "prism-ios-dark" else "prism-ios-light"
         js("PrismEditor.setTheme(" + jsString(theme) + ")")
         js("PrismEditor.setOption('wordWrap', ${if (wordWrap) "'on'" else "'off'"})")
-        activePath?.let { path ->
-            val file = File(path)
-            if (file.isFile) openFile(file)
+        val active = activePath
+        val paths = openTabPaths.toList().ifEmpty { listOfNotNull(active) }
+        paths.forEach { path ->
+            File(path).takeIf { it.isFile }?.let {
+                openFile(it, remember = false, pushBackStack = false)
+            }
         }
+        if (active != null && File(active).isFile) {
+            activePath = active
+            js("PrismEditor.focusFile(${jsString(active)})")
+        }
+        refreshOpenTabs()
     }
 
     /** Runs a snippet in the page. Everything the menus do in Monaco goes through here. */
@@ -2328,6 +2369,7 @@ class EditorPageView(context: Context) : FrameLayout(context) {
         val name = "untitled-${System.currentTimeMillis().toString().takeLast(5)}.$extension"
         val path = File(scratchRoot, name).absolutePath
         activePath = path
+        trackOpenTab(path)
         js("PrismEditor.newFile(${jsString(path)}, null, ${jsString(starter)})")
         setupPanel.visibility = View.GONE
     }
@@ -2344,7 +2386,7 @@ class EditorPageView(context: Context) : FrameLayout(context) {
             .show()
     }
 
-    private fun openFile(file: File) {
+    private fun openFile(file: File, remember: Boolean = true, pushBackStack: Boolean = true) {
         if (!file.isFile) { toast("${file.name} is not a file"); return }
         if (file.length() > MAX_OPEN_BYTES) {
             toast("${file.name} is larger than ${MAX_OPEN_BYTES / (1024 * 1024)} MB")
@@ -2354,10 +2396,14 @@ class EditorPageView(context: Context) : FrameLayout(context) {
             toast("Could not read ${file.name}: ${it.message}")
             return
         }
-        activePath?.let { previous -> backStack.addLast(previous to cursorLine) }
-        forwardStack.clear()
+        if (pushBackStack) {
+            activePath?.let { previous -> backStack.addLast(previous to cursorLine) }
+            forwardStack.clear()
+        }
         activePath = file.absolutePath
         setupPanel.visibility = View.GONE
+        trackOpenTab(file.absolutePath)
+        if (remember) EditorFolderHistory.rememberOpenFile(context, openFolder, file)
         js("PrismEditor.openFile(${jsString(file.absolutePath)}, ${jsString(text)})")
         com.prism.launcher.history.PrismHistory.record(
             kind = com.prism.launcher.history.PrismHistory.Kind.FILE,
@@ -2368,6 +2414,110 @@ class EditorPageView(context: Context) : FrameLayout(context) {
         )
     }
 
+    private fun buildTabStrip(): View {
+        tabsBar.orientation = LinearLayout.HORIZONTAL
+        tabsBar.gravity = Gravity.CENTER_VERTICAL
+        tabsBar.setPadding(
+            IosUi.dp(context, 4f), 0,
+            IosUi.dp(context, 4f), 0,
+        )
+        tabsScroll.isHorizontalScrollBarEnabled = false
+        tabsScroll.setBackgroundColor(IosUi.cardBackground(context))
+        tabsScroll.visibility = View.GONE
+        tabsScroll.addView(
+            tabsBar,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        return tabsScroll
+    }
+
+    private fun trackOpenTab(path: String) {
+        openTabPaths.remove(path)
+        openTabPaths.add(path)
+        refreshOpenTabs()
+    }
+
+    private fun refreshOpenTabs() {
+        tabsBar.removeAllViews()
+        if (openTabPaths.isEmpty()) {
+            tabsScroll.visibility = View.GONE
+            return
+        }
+        tabsScroll.visibility = View.VISIBLE
+        openTabPaths.forEach { path ->
+            val active = path == activePath
+            val tab = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                isClickable = true
+                setPadding(IosUi.dp(context, 10f), 0, IosUi.dp(context, 2f), 0)
+                setBackgroundColor(if (active) IosUi.fill(context) else Color.TRANSPARENT)
+                setOnClickListener { focusOpenTab(path) }
+            }
+            tab.addView(TextView(context).apply {
+                text = File(path).name
+                textSize = 12f
+                maxLines = 1
+                maxWidth = IosUi.dp(context, 140f)
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setTextColor(if (active) IosUi.accent(context) else IosUi.secondaryLabel(context))
+            })
+            tab.addView(TextView(context).apply {
+                text = "×"
+                textSize = 16f
+                gravity = Gravity.CENTER
+                setTextColor(IosUi.secondaryLabel(context))
+                setPadding(IosUi.dp(context, 7f), 0, IosUi.dp(context, 5f), 0)
+                contentDescription = "Close ${File(path).name}"
+                isClickable = true
+                setOnClickListener { closeOpenTab(path) }
+            })
+            tabsBar.addView(
+                tab,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                ).apply { marginEnd = IosUi.dp(context, 2f) },
+            )
+        }
+    }
+
+    private fun focusOpenTab(path: String) {
+        activePath = path
+        EditorFolderHistory.rememberOpenFile(context, openFolder, File(path))
+        js("PrismEditor.focusFile(${jsString(path)})")
+        refreshOpenTabs()
+    }
+
+    private fun closeOpenTab(path: String) {
+        jsAsk("PrismEditor.isDirty(${jsString(path)})") { dirty ->
+            if (dirty == "true") {
+                com.prism.launcher.theme.PrismDialogs.Builder(context)
+                    .setTitle("Close ${File(path).name}?")
+                    .setMessage("This file has unsaved changes.")
+                    .setPositiveButton("Close") { _, _ -> closeOpenTabNow(path) }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            } else {
+                closeOpenTabNow(path)
+            }
+        }
+    }
+
+    private fun closeOpenTabNow(path: String) {
+        js("PrismEditor.closeFile(${jsString(path)})")
+        openTabPaths.remove(path)
+        EditorFolderHistory.forgetOpenFile(context, openFolder, File(path))
+        if (activePath == path) {
+            activePath = openTabPaths.lastOrNull()
+            activePath?.let { js("PrismEditor.focusFile(${jsString(it)})") }
+        }
+        refreshOpenTabs()
+    }
+
     private fun chooseFile() {
         FileChooser.pick(context, startAt = openFolder ?: defaultRoot(), directories = false) { chosen ->
             openFile(chosen)
@@ -2375,14 +2525,150 @@ class EditorPageView(context: Context) : FrameLayout(context) {
     }
 
     private fun chooseFolder() {
-        FileChooser.pick(context, startAt = openFolder ?: defaultRoot(), directories = true) { chosen ->
-            openFolder = chosen
-            tree.open(chosen)
-            treeToggle.visibility = View.VISIBLE
-            if (!treeVisible) toggleTree()
-            scope.launch(Dispatchers.Default) { CompletionEngine.indexFolder(chosen) }
-            toast("Opened ${chosen.name}")
+        val history = EditorFolderHistory.entries(context)
+        if (history.isEmpty()) {
+            pickFolderFromDevice()
+        } else {
+            showFolderHistory(history)
         }
+    }
+
+    /** Opens the system folder picker and maps its tree URI back to the real path the editor uses. */
+    private fun pickFolderFromDevice() {
+        val launched = documentImport.openFolder { uri ->
+            if (uri != null) {
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                    )
+                }.onFailure {
+                    runCatching {
+                        context.contentResolver.takePersistableUriPermission(
+                            uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    }
+                }
+                val folder = FileChooser.resolveTreePath(uri)
+                if (folder == null) {
+                    toast("Choose a folder stored on this device")
+                } else {
+                    openWorkspace(folder)
+                }
+            }
+        }
+        if (!launched) toast("The system folder picker is not available here")
+    }
+
+    /**
+     * The Open Folder popup: workspaces the user has opened, plus a way to choose another.
+     *
+     * It is shown only once there is history. A first-time open goes straight to Android's own
+     * picker rather than the old in-app browser that always started at /storage/emulated/0.
+     */
+    private fun showFolderHistory(history: List<EditorFolderHistory.Entry>) {
+        val pad = IosUi.dp(context, 18f)
+        val content = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, IosUi.dp(context, 4f), pad, pad)
+        }
+        var dialogRef: androidx.appcompat.app.AlertDialog? = null
+
+        history.forEachIndexed { index, entry ->
+            if (index > 0) {
+                content.addView(
+                    View(context).apply { setBackgroundColor(IosUi.separator(context)) },
+                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1),
+                )
+            }
+            val available = entry.folder.isDirectory
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                isClickable = true
+                alpha = if (available) 1f else 0.45f
+                setPadding(0, IosUi.dp(context, 10f), 0, IosUi.dp(context, 10f))
+                setOnClickListener {
+                    if (!entry.folder.isDirectory) {
+                        toast("${entry.folder.name} is no longer available")
+                    } else {
+                        dialogRef?.dismiss()
+                        openWorkspace(entry.folder)
+                    }
+                }
+            }
+            row.addView(TextView(context).apply {
+                text = entry.folder.name.ifBlank { entry.folder.absolutePath }
+                textSize = 15f
+                setTextColor(IosUi.label(context))
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            })
+            row.addView(TextView(context).apply {
+                text = buildString {
+                    append(entry.folder.absolutePath)
+                    if (entry.openFiles.isNotEmpty()) {
+                        append("  ·  ")
+                        append(entry.openFiles.size)
+                        append(if (entry.openFiles.size == 1) " file" else " files")
+                    }
+                    if (!available) append("  ·  missing")
+                }
+                textSize = 11f
+                setTextColor(IosUi.secondaryLabel(context))
+                maxLines = 2
+            })
+            content.addView(
+                row,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+        }
+
+        content.addView(
+            IosUi.tintedButton(context, "Open another folder…").apply {
+                setOnClickListener {
+                    dialogRef?.dismiss()
+                    pickFolderFromDevice()
+                }
+            },
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = IosUi.dp(context, 14f) },
+        )
+
+        dialogRef = com.prism.launcher.theme.PrismDialogs.Builder(context)
+            .setTitle("Open Folder")
+            .setView(ScrollView(context).apply { addView(content) })
+            .setNegativeButton("Cancel", null)
+            .create()
+        dialogRef.show()
+    }
+
+    /** Switches workspace and restores the files that were open in it last time. */
+    private fun openWorkspace(folder: File) {
+        if (!folder.isDirectory) { toast("${folder.name} is not available"); return }
+        val restored = EditorFolderHistory.openFiles(context, folder)
+            .filter { it.isFile && EditorFolderHistory.isInside(folder, it) }
+        openFolder = folder
+        tree.open(folder)
+        treeToggle.visibility = View.VISIBLE
+        if (!treeVisible) toggleTree()
+        EditorFolderHistory.rememberFolder(context, folder)
+        scope.launch(Dispatchers.Default) { CompletionEngine.indexFolder(folder) }
+        if (restored.isEmpty()) {
+            toast("Opened ${folder.name}")
+            return
+        }
+        restored.forEach { openFile(it, remember = false, pushBackStack = false) }
+        // The first entry is the file most recently opened in this workspace.
+        val active = restored.first()
+        activePath = active.absolutePath
+        js("PrismEditor.focusFile(${jsString(active.absolutePath)})")
+        refreshOpenTabs()
+        toast("Opened ${folder.name} · restored ${restored.size} file(s)")
     }
 
     private fun defaultRoot(): File =
@@ -2421,7 +2707,11 @@ class EditorPageView(context: Context) : FrameLayout(context) {
                     jsAsk("PrismEditor.contentOf(${jsString(path)})") { content ->
                         runCatching { target.writeText(content) }
                             .onSuccess {
+                                openTabPaths.remove(path)
                                 activePath = target.absolutePath
+                                trackOpenTab(target.absolutePath)
+                                EditorFolderHistory.forgetOpenFile(context, openFolder, File(path))
+                                EditorFolderHistory.rememberOpenFile(context, openFolder, target)
                                 js("PrismEditor.openFile(${jsString(target.absolutePath)}, ${jsString(content)})")
                                 if (openFolder != null) tree.refresh()
                                 toast("Saved ${target.name}")
@@ -2884,6 +3174,62 @@ class EditorPageView(context: Context) : FrameLayout(context) {
         )
     }
 
+    private fun buildSamRow(): View {
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            setPadding(
+                IosUi.dp(context, 12f), IosUi.dp(context, 11f),
+                IosUi.dp(context, 8f), IosUi.dp(context, 11f),
+            )
+            setOnClickListener { openSamPopup() }
+        }
+        row.addView(ImageView(context).apply {
+            setImageResource(R.drawable.ic_sam_24)
+            setColorFilter(IosUi.accent(context), android.graphics.PorterDuff.Mode.SRC_IN)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = "Sam"
+            layoutParams = LinearLayout.LayoutParams(
+                IosUi.dp(context, 26f), IosUi.dp(context, 22f)
+            )
+        })
+        row.addView(TextView(context).apply {
+            text = "Sam"
+            textSize = 15f
+            setTextColor(IosUi.label(context))
+            visibility = View.GONE
+            tag = "label"
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { marginStart = IosUi.dp(context, 8f) }
+        })
+        return row
+    }
+
+    /** Sam is offered only while there is an active text model to answer with. */
+    private fun refreshSamEntry() {
+        samRow?.visibility = if (PrismSettings.hasTextGenerator()) View.VISIBLE else View.GONE
+    }
+
+    /**
+     * Opens Sam as the same movable, resizable floating conversation the nav-bar long press uses.
+     *
+     * [SamPopupActivity] owns the presentation; this page only supplies the entry point, so the
+     * two ways of opening Sam cannot drift apart.
+     */
+    private fun openSamPopup() {
+        val intent = Intent(context, SamPopupActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        if (context !is android.app.Activity) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(intent) }
+            .onFailure { toast("Could not open Sam: ${it.message}") }
+    }
+
     private fun openInPrismBrowser() {
         val host = context as? com.prism.launcher.LauncherActivity ?: return
         val position = host.slotPreferences.getAssignments()
@@ -2914,8 +3260,9 @@ class EditorPageView(context: Context) : FrameLayout(context) {
 
     override fun onVisibilityAggregated(isVisible: Boolean) {
         super.onVisibilityAggregated(isVisible)
-        // Deliberately does no work here: rebuilding on every visibility callback is what made the
-        // models page loop, and this page has nothing that needs refreshing on a swipe.
+        // Only the Sam entry is capability-gated: a model may have been selected on another page
+        // while this one was off screen. The rest of the page deliberately does no work here.
+        if (isVisible) refreshSamEntry()
     }
 
     /**
@@ -2925,12 +3272,16 @@ class EditorPageView(context: Context) : FrameLayout(context) {
      */
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
-        if (hasWindowFocus) refreshExtensionButtons()
+        if (hasWindowFocus) {
+            refreshExtensionButtons()
+            refreshSamEntry()
+        }
     }
 
     override fun onDetachedFromWindow() {
         closeExtensionPopup()
         extensionLoadJob?.cancel()
+        documentImport.release()
         scope.cancel()
         terminal.stop()
         super.onDetachedFromWindow()

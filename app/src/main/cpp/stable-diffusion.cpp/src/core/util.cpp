@@ -375,6 +375,8 @@ int32_t sd_get_num_physical_cores() {
 
 static sd_progress_cb_t sd_progress_cb = nullptr;
 void* sd_progress_cb_data              = nullptr;
+static sd_progress_cb_t sd_sample_progress_cb = nullptr;
+void* sd_sample_progress_cb_data              = nullptr;
 
 static sd_preview_info_t sd_preview_info = {};
 static sd_preview_cb_t sd_preview_cb     = nullptr;
@@ -594,6 +596,14 @@ static void print_progress_line(int step, int steps, const std::string& speed_te
 static int show_eta      = -1;  // -1 - estimate duration, 0 - hide, 1 - show
 static float passed_time = 0.f;
 
+void pretty_sample_progress(int step, int steps, float time) {
+    if (sd_sample_progress_cb) {
+        sd_sample_progress_cb(step, steps, time, sd_sample_progress_cb_data);
+        return;
+    }
+    pretty_progress(step, steps, time);
+}
+
 void pretty_progress(int step, int steps, float time) {
     if (sd_progress_cb) {
         sd_progress_cb(step, steps, time, sd_progress_cb_data);
@@ -720,6 +730,10 @@ void sd_set_log_callback(sd_log_cb_t cb, void* data) {
 void sd_set_progress_callback(sd_progress_cb_t cb, void* data) {
     sd_progress_cb      = cb;
     sd_progress_cb_data = data;
+}
+void sd_set_sample_progress_callback(sd_progress_cb_t cb, void* data) {
+    sd_sample_progress_cb      = cb;
+    sd_sample_progress_cb_data = data;
 }
 void sd_set_preview_callback(sd_preview_cb_t cb, preview_t mode, int interval, bool denoised, bool noisy, void* data) {
     sd_preview_info     = {};

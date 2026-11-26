@@ -271,12 +271,28 @@ class WirelessDisplaysActivity : PrismBaseActivity() {
                 "Extend the next page",
                 "Tap: the next page becomes a second monitor there. Long-press: its next page comes here.",
             ))
-            check(if (WirelessDisplay.isExtend()) MODE_EXTEND else MODE_MIMIC)
+            // The third mode. Its press semantics are the same inverse pair as the other two: a tap
+            // sends this screen there, a hold asks that screen to come here.
+            addView(radioRow(
+                MODE_STEREO,
+                "Stereoscopic",
+                "Tap: this screen fills that headset, in both eyes, with your controller aimed at it. " +
+                    "Long-press: its screen fills this one the same way.",
+            ))
+            check(
+                when {
+                    WirelessDisplay.isStereo() -> MODE_STEREO
+                    WirelessDisplay.isExtend() -> MODE_EXTEND
+                    else -> MODE_MIMIC
+                },
+            )
             setOnCheckedChangeListener { _, checkedId ->
-                val extend = checkedId == MODE_EXTEND
                 PrismSettings.setWirelessDisplayMode(
-                    if (extend) PrismSettings.WIRELESS_DISPLAY_EXTEND
-                    else PrismSettings.WIRELESS_DISPLAY_MIMIC,
+                    when (checkedId) {
+                        MODE_STEREO -> PrismSettings.WIRELESS_DISPLAY_STEREO
+                        MODE_EXTEND -> PrismSettings.WIRELESS_DISPLAY_EXTEND
+                        else -> PrismSettings.WIRELESS_DISPLAY_MIMIC
+                    },
                 )
                 // A live link was set up for the other transport. Switching under it would leave
                 // a capture running for a display that is no longer expecting frames, so the
@@ -396,8 +412,13 @@ class WirelessDisplaysActivity : PrismBaseActivity() {
                 screens.size.toString() + " system display(s)."
         }
         disconnect.visibility = if (connected) View.VISIBLE else View.GONE
-        if (modeGroup.checkedRadioButtonId != (if (WirelessDisplay.isExtend()) MODE_EXTEND else MODE_MIMIC)) {
-            modeGroup.check(if (WirelessDisplay.isExtend()) MODE_EXTEND else MODE_MIMIC)
+        val checkedMode = when {
+            WirelessDisplay.isStereo() -> MODE_STEREO
+            WirelessDisplay.isExtend() -> MODE_EXTEND
+            else -> MODE_MIMIC
+        }
+        if (modeGroup.checkedRadioButtonId != checkedMode) {
+            modeGroup.check(checkedMode)
         }
 
         list.removeAllViews()
@@ -528,6 +549,7 @@ class WirelessDisplaysActivity : PrismBaseActivity() {
             addView(TextView(this@WirelessDisplaysActivity).apply {
                 text = when {
                     connected -> "Disconnect"
+                    WirelessDisplay.isStereo() -> "Stereoscopic there  ›"
                     WirelessDisplay.isExtend() -> "Extend there  ›"
                     else -> "Mirror there  ›"
                 }
@@ -795,6 +817,7 @@ class WirelessDisplaysActivity : PrismBaseActivity() {
     companion object {
         private const val MODE_MIMIC = 1
         private const val MODE_EXTEND = 2
+        private const val MODE_STEREO = 3
 
         fun intent(context: Context): Intent = Intent(context, WirelessDisplaysActivity::class.java)
     }

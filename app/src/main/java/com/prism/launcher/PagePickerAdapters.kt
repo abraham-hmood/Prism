@@ -40,15 +40,19 @@ sealed interface PagePickChoice {
     data object ModelCraft : PagePickChoice
     data object DatasetCraft : PagePickChoice
     data object AssetCraft : PagePickChoice
+    data object MeshCraft : PagePickChoice
     data object EmailServer : PagePickChoice
     data object EmailClient : PagePickChoice
     data object AppStore : PagePickChoice
     data object Podcasts : PagePickChoice
+    data object MalScan : PagePickChoice
     data object Journal : PagePickChoice
     data object TimeMachine : PagePickChoice
     data object TaskManager : PagePickChoice
     data object Helper : PagePickChoice
     data object Vpn : PagePickChoice
+    data object Wallpaper : PagePickChoice
+    data object Circuits : PagePickChoice
 }
 
 class PositionPickerAdapter(
@@ -205,15 +209,26 @@ class VerticalPageOptionsAdapter(
         add(Option("ModelCraft", "Build text, image, audio, interpolator and video models from your own datasets", PagePickChoice.ModelCraft))
         add(Option("DatasetCraft", "Build the datasets those models train on — files, columns and rows, kept as a CSV", PagePickChoice.DatasetCraft))
         add(Option("AssetCraft", "A prompted 3D asset viewport, using an active game model and a text model", PagePickChoice.AssetCraft))
+        add(
+            Option(
+                "MeshCraft",
+                "A prompt expanded by a text model and drawn by a mesh model, plus procedural mesh, " +
+                    "texture and shader upscaling that uses no model at all",
+                PagePickChoice.MeshCraft,
+            ),
+        )
         add(Option("Email server", "Serve inbound mail, submission and IMAP, with a live dashboard", PagePickChoice.EmailServer))
         add(Option("Email", "Inbox, folders, filters, several accounts and text alerts", PagePickChoice.EmailClient))
         add(Option("App Store", "Mesh-gated apps, games, tools and your publisher listings", PagePickChoice.AppStore))
         add(Option("Podcasts", "AI-made shows your characters host, researched from this week's news", PagePickChoice.Podcasts))
+        add(Option("MalScan", "On-device malware and spyware scanner, with a sandbox and Mobile Verification Toolkit", PagePickChoice.MalScan))
         add(Option("Journal", "Dated diary entries, and the recipes kept beside them", PagePickChoice.Journal))
         add(Option("Time Machine", "Snapshots of Prism and your installed apps, ready to restore", PagePickChoice.TimeMachine))
         add(Option("Task Manager", "Running tasks, their memory, and the files they hold open", PagePickChoice.TaskManager))
         add(Option("Helper", "Bills the mesh can pay toward — ask for part of one, or help someone else", PagePickChoice.Helper))
         add(Option("VPN", "Route through the fastest devices in a country, paid in PrismCoin", PagePickChoice.Vpn))
+        add(Option("Wallpapers", "Gallery, lock-screen widgets, and wallpapers sold on your meshnet", PagePickChoice.Wallpaper))
+        add(Option("Circuits", "Endless breadboard, component catalogue, meter, and programmable parts", PagePickChoice.Circuits))
         for (p in plugins) add(Option(p.label, p.packageName, PagePickChoice.PluginPage(p)))
     }
 

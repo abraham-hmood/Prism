@@ -857,6 +857,11 @@ bool ModelManager::can_mmap_storage(const TensorState& state) const {
     if (state.sources.size() > 1 || state.source_file != 0 || !enable_mmap_ || state.residency_mode != ResidencyMode::ParamBackend) {
         return false;
     }
+    // A LittleBit weight is a stub: mapped, its bytes would land in a tensor declared dense, with nowhere to
+    // register the factors that are the rest of the weight.
+    if (!state.sources.empty() && state.sources.front().type == GGML_TYPE_LB) {
+        return false;
+    }
     if (state.compute_backend == nullptr || state.params_backend == nullptr) {
         return false;
     }

@@ -55,6 +55,7 @@ class NoraCommandPopup(private val context: Context) {
             )
         }
 
+        com.prism.launcher.PrismDirection.apply(scroll)
         popup = PopupWindow(
             scroll,
             ViewGroup.LayoutParams.MATCH_PARENT,

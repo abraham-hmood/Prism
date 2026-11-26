@@ -10,6 +10,7 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.LinearGradient
+import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.net.Uri
@@ -19,6 +20,7 @@ import android.view.MotionEvent
 import android.view.View
 import com.prism.launcher.PrismLogger
 import com.prism.launcher.PrismSettings
+import com.prism.launcher.theme.PrismThemes
 import com.prism.launcher.writer.Key
 import com.prism.launcher.writer.KeyboardLayout
 import com.prism.launcher.writer.SwipeDecoder
@@ -45,6 +47,9 @@ class PrismKeyboardView(context: Context) : View(context) {
      */
     var onHoldStart: ((Key) -> Unit)? = null
     var onHoldEnd: (() -> Unit)? = null
+
+    /** A long press that is not an accent choice, such as the search key's keyboard picker. */
+    var onLongPressKey: ((Key) -> Unit)? = null
 
     var layout: KeyboardLayout = KeyboardLayout.qwerty()
         set(value) {
@@ -75,6 +80,8 @@ class PrismKeyboardView(context: Context) : View(context) {
     /** The key whose alternates are showing, and which one the finger is over. */
     private var alternatesFor: Key? = null
     private var alternateIndex = 0
+    /** Set when a long press consumed the stroke, so lifting cannot also fire the short action. */
+    private var longPressFired = false
 
     private val longPress = Handler(Looper.getMainLooper())
     private var longPressPending: Runnable? = null
@@ -84,7 +91,12 @@ class PrismKeyboardView(context: Context) : View(context) {
     private val panelFill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val keyFill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val actionFill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val accentFill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val pressedFill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val keyStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val keyGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private var skin: WriterSkin = WriterSkins.current(false)
+    private var currentKeyFill: Int = Color.BLACK
     private val keyShadow = Paint(Paint.ANTI_ALIAS_FLAG)
     /**
      * ASKED FOR EXPLICITLY, NOT INHERITED. Paint defaults to the system typeface, and on a phone
@@ -197,50 +209,55 @@ class PrismKeyboardView(context: Context) : View(context) {
     fun applyTheme(isDark: Boolean) {
         dark = isDark
 
-        // THE SELECTED THEME IS THE BASE, and the Writer's own overrides sit on top of it.
+        // THE THEME'S WRITER FACE IS THE BASE, and the Writer's own overrides sit on top.
         //
-        // The keyboard used to fall back to four hard-coded greys, so a custom theme reached every
-        // screen except the one the user types on. Reading the palette here makes the Writer part
-        // of the theme without a second theming system: an explicit Writer colour still wins,
-        // because someone who picked one meant it, and "unset" now means "follow Prism" rather
-        // than "follow nothing".
-        val palette = com.prism.launcher.theme.PrismThemes.modeFor(isDark).palette
-        val themePanel = palette.card.toInt()
-        val themeKey = palette.raised.toInt()
-        val themeText = palette.text.toInt()
-        val themeAccent = palette.accent.toInt()
+        // WriterSkins resolves the palette, the theme's material and the user's WriterSpec in one
+        // place. The keyboard used to fall back to four hard-coded greys, so a custom theme reached
+        // every screen except the one the user types on. An explicit Writer colour still wins,
+        // because someone who picked one meant it.
+        val active = PrismThemes.active()
+        val mode = if (isDark) active.dark else active.light
+        val next = WriterSkins.resolve(active.id, mode, isDark)
+        skin = next
 
-        val panel = PrismSettings.getWriterPanelColor()
-            .takeIf { it != 0 } ?: themePanel
-        val key = PrismSettings.getWriterKeyColor()
-            .takeIf { it != 0 } ?: themeKey.let { if (it == panel) palette.surface.toInt() else it }
-        val text = PrismSettings.getWriterKeyTextColor()
-            .takeIf { it != 0 } ?: themeText
-        val accent = PrismSettings.getWriterAccentColor()
-            .takeIf { it != 0 } ?: themeAccent
+        val panel = PrismSettings.getWriterPanelColor().takeIf { it != 0 } ?: next.panel
+        val key = PrismSettings.getWriterKeyColor().takeIf { it != 0 } ?: next.key
+        val text = PrismSettings.getWriterKeyTextColor().takeIf { it != 0 } ?: next.text
+        val accent = PrismSettings.getWriterAccentColor().takeIf { it != 0 } ?: next.accent
+        val action = PrismSettings.getWriterAccentColor().takeIf { it != 0 } ?: next.action
 
         panelFill.color = panel
         keyFill.color = key
-        actionFill.color = accent
+        actionFill.color = action
+        accentFill.color = accent
         pressedFill.color = blend(key, if (isDark) Color.WHITE else Color.BLACK, 0.18f)
         keyText.color = text
         popupFill.color = key
         popupText.color = text
+        selectionFill.color = accent
 
-        // A key's lift comes from a soft shadow, not an outline: an outline reads as a box, and the
-        // whole point of this shape language is that keys look like they sit ON the panel.
-        keyShadow.color = Color.argb(if (isDark) 90 else 45, 0, 0, 0)
-        keyShadow.maskFilter = BlurMaskFilter(dp(3f), BlurMaskFilter.Blur.NORMAL)
+        keyShadow.color = Color.argb(next.shadowAlpha, 0, 0, 0)
+        keyShadow.maskFilter = if (next.shadow) {
+            BlurMaskFilter(dp(3f), BlurMaskFilter.Blur.NORMAL)
+        } else null
+        keyStroke.color = next.stroke
+        keyStroke.strokeWidth = dp(next.strokeDp)
+        keyGlowPaint.color = (accent and 0x00FFFFFF) or 0x55000000
+        keyGlowPaint.strokeWidth = dp(2f)
+        keyGlowPaint.maskFilter = if (next.glow) {
+            BlurMaskFilter(dp(4f), BlurMaskFilter.Blur.NORMAL)
+        } else null
 
-        hairline.color = palette.divider.toInt()
+        hairline.color = mode.palette.divider.toInt()
 
-        // The shape definition is the theme's too: a square theme gets square keys, a pill theme
-        // gets pill keys. Derived from the card radius so the keyboard never contradicts the rest
-        // of the interface it sits in.
-        keyCornerRadius = com.prism.launcher.nora.IosUi.dp(
-            context,
-            com.prism.launcher.theme.PrismThemes.modeFor(isDark).shape.card.toFloat(),
-        ).toFloat()
+        keyCornerRadius = dp(next.radiusDp)
+        keyText.typeface = when (next.font) {
+            "mono" -> Typeface.MONOSPACE
+            "serif" -> Typeface.SERIF
+            "condensed" -> Typeface.create("sans-serif-condensed", Typeface.NORMAL)
+            "rounded" -> Typeface.create("sans-serif", Typeface.NORMAL)
+            else -> writerTypeface ?: Typeface.DEFAULT
+        }
 
         loadBackground()
         invalidate()
@@ -316,21 +333,21 @@ class PrismKeyboardView(context: Context) : View(context) {
         // Rebuilt lazily: the blur is sized to the view, which is unknown until the first layout.
         if (blurred == null && background != null && width > 0) blurred = buildBlur(background!!)
 
-        val panelTop = popupHeadroom.toInt()
         val bg = background
         if (bg != null) {
-            bg.setBounds(0, panelTop, width, height)
+            bg.setBounds(0, 0, width, height)
             bg.draw(canvas)
             // Dimmed, or light labels vanish over a bright photo. The amount is the user's call.
             val dim = PrismSettings.getWriterBackgroundDim()
             if (dim > 0) {
                 dimPaint.color = Color.argb((dim * 255 / 100), 0, 0, 0)
-                canvas.drawRect(0f, popupHeadroom, width.toFloat(), height.toFloat(), dimPaint)
+                canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), dimPaint)
             }
         } else {
-            canvas.drawRect(0f, popupHeadroom, width.toFloat(), height.toFloat(), panelFill)
+            // THE TRAY IS THE WHOLE WINDOW. The old panel started below the popup headroom, which
+            // left a bare stripe above the keys; on xOS that stripe is the keyboard's grey tray.
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), panelFill)
         }
-        canvas.drawRect(0f, popupHeadroom, width.toFloat(), popupHeadroom + dp(0.5f), hairline)
 
         // iOS key corners are small relative to the key: ~5dp on a ~42dp key. A larger radius is
         // what makes a keyboard look like a row of pills instead of keys. The active theme's corner
@@ -344,17 +361,29 @@ class PrismKeyboardView(context: Context) : View(context) {
                 fx(key.centerX - key.width / 2), fy(key.centerY - key.height / 2),
                 fx(key.centerX + key.width / 2), fy(key.centerY + key.height / 2),
             )
+            val accentKey = key.action == Key.Action.RETURN || key.action == Key.Action.SEARCH
             val fill = when {
                 key === pressedKey -> pressedFill
-                key.action == Key.Action.RETURN -> actionFill
+                accentKey -> accentFill
                 key.action == Key.Action.CHARACTER || key.action == Key.Action.SPACE -> keyFill
                 else -> actionFill
             }
+            currentKeyFill = fill.color
+            keyText.color = if (accentKey) skin.onAccent else
+                (PrismSettings.getWriterKeyTextColor().takeIf { it != 0 } ?: skin.text)
 
-            canvas.drawRoundRect(
-                RectF(rect.left, rect.top + dp(1f), rect.right, rect.bottom + dp(1f)),
-                radius, radius, keyShadow,
-            )
+            if (skin.glow) {
+                canvas.drawRoundRect(
+                    RectF(rect.left - dp(1.5f), rect.top - dp(1.5f), rect.right + dp(1.5f), rect.bottom + dp(1.5f)),
+                    radius + dp(1.5f), radius + dp(1.5f), keyGlowPaint,
+                )
+            }
+            if (skin.shadow) {
+                canvas.drawRoundRect(
+                    RectF(rect.left, rect.top + dp(1f), rect.right, rect.bottom + dp(1f)),
+                    radius, radius, keyShadow,
+                )
+            }
 
             val frost = blurred
             if (frost != null) {
@@ -370,6 +399,9 @@ class PrismKeyboardView(context: Context) : View(context) {
                 canvas.restore()
             } else {
                 canvas.drawRoundRect(rect, radius, radius, fill)
+            }
+            if (skin.strokeDp > 0f) {
+                canvas.drawRoundRect(rect, radius, radius, keyStroke)
             }
 
             // DRAWN, NOT TYPED. Every action key is a path, so none of them can overflow its key
@@ -455,7 +487,9 @@ class PrismKeyboardView(context: Context) : View(context) {
 
         // The cross is punched out in the key's own colour, which is what makes it read as a hole.
         val cross = Paint(iconStroke).apply {
-            color = if (dark) DARK_ACTION else LIGHT_ACTION
+            // The hole is the key's own fill, whatever material the theme uses -- not a hard-coded
+            // grey that only worked on the original iOS-style keyboard.
+            color = currentKeyFill
             strokeWidth = size * 0.16f
         }
         val arm = size * 0.24f
@@ -466,7 +500,7 @@ class PrismKeyboardView(context: Context) : View(context) {
     private fun drawReturnIcon(canvas: Canvas, rect: RectF) {
         val size = beginIcon(rect)
         // The return key is filled with the accent, so its glyph has to sit on that, not on the key.
-        iconStroke.color = android.graphics.Color.WHITE
+        // beginIcon() has already taken the per-key label colour set above.
         val cx = rect.centerX()
         val cy = rect.centerY()
         iconPath.reset()
@@ -708,14 +742,14 @@ class PrismKeyboardView(context: Context) : View(context) {
                 // colour as the shift and backspace keys, so the highlight did not read as a
                 // selection at all -- it looked like one cell had simply gone a different shade.
                 selectionFill.color = PrismSettings.getWriterAccentColor().takeIf { it != 0 }
-                    ?: SELECTION_BLUE
+                    ?: skin.accent
                 canvas.drawRoundRect(
                     RectF(cellRect.left + dp(3f), cellRect.top + dp(3f), cellRect.right - dp(3f), cellRect.bottom - dp(3f)),
                     radius * 1.2f, radius * 1.2f, selectionFill,
                 )
             }
             val previous = popupText.color
-            if (selected) popupText.color = android.graphics.Color.WHITE
+            if (selected) popupText.color = skin.onAccent
             canvas.drawText(
                 option, cellRect.centerX(),
                 cellRect.centerY() - (popupText.descent() + popupText.ascent()) / 2, popupText,
@@ -743,6 +777,7 @@ class PrismKeyboardView(context: Context) : View(context) {
                 path.clear()
                 gestureActive = false
                 alternatesFor = null
+                longPressFired = false
                 path.add(SwipeDecoder.Point(x, y))
                 startKey = layout.keyAt(x, y)
                 pressedKey = startKey
@@ -754,6 +789,7 @@ class PrismKeyboardView(context: Context) : View(context) {
 
             MotionEvent.ACTION_MOVE -> {
                 path.add(SwipeDecoder.Point(x, y))
+                if (longPressFired) return true
 
                 if (alternatesFor != null) {
                     trackAlternate(x)
@@ -796,7 +832,7 @@ class PrismKeyboardView(context: Context) : View(context) {
                     alternates != null ->
                         alternates.alternates.getOrNull(alternateIndex)?.let { onAlternate?.invoke(it) }
                     gestureActive -> onGesture?.invoke(path.toList())
-                    else -> pressedKey?.let { onKey?.invoke(it) }
+                    else -> if (!longPressFired) pressedKey?.let { onKey?.invoke(it) }
                 }
                 reset()
                 return true
@@ -816,6 +852,7 @@ class PrismKeyboardView(context: Context) : View(context) {
         pressedKey = null
         startKey = null
         alternatesFor = null
+        longPressFired = false
         gestureActive = false
         path.clear()
         invalidate()
@@ -823,17 +860,27 @@ class PrismKeyboardView(context: Context) : View(context) {
 
     private fun scheduleLongPress() {
         cancelAlternatesTimer()
+        if (longPressFired) return
         val key = pressedKey ?: return
-        if (key.alternates.isEmpty()) return
+        val opensPicker = key.action == Key.Action.SEARCH
+        if (key.alternates.isEmpty() && !opensPicker) return
 
         val runnable = Runnable {
             // Only if the stroke is still a press: a glide that started in the meantime owns the
             // finger, and opening a popup under it would steal the word.
             if (!gestureActive) {
-                alternatesFor = key
-                alternateIndex = 0
-                performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-                invalidate()
+                if (opensPicker) {
+                    longPressFired = true
+                    pressedKey = null
+                    performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                    onLongPressKey?.invoke(key)
+                    invalidate()
+                } else {
+                    alternatesFor = key
+                    alternateIndex = 0
+                    performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                    invalidate()
+                }
             }
         }
         longPressPending = runnable

@@ -2,6 +2,7 @@ package com.prism.launcher.music
 
 import com.prism.core.PrismPlatform
 import com.prism.launcher.PrismSettings
+import com.prism.launcher.models.DownloadVariants
 import com.prism.launcher.models.ModelDownloads
 import com.prism.launcher.models.ModelDownloads.hf
 import com.prism.launcher.speech.KokoroInstall
@@ -15,8 +16,9 @@ import java.io.File
  * and the Models page alike. It holds one of:
  *  - `music:<id>` -- a generator from this catalogue, downloaded on its own page;
  *  - `craft:<id>` -- a music model trained in ModelCraft;
- *  - [PrismSettings.BUILTIN_AUDIO_GEN] -- Prism Score, the built-in synth;
  *  - an imported `.onnx` path or the active cloud audio model, as VideoCraft has always taken.
+ *
+ * The old `builtin:prism-score` value is not a generator any more; it is reported as unavailable.
  */
 object MusicModels {
 
@@ -182,7 +184,46 @@ object MusicModels {
     fun root(): File = File(KokoroInstall.homeDir().parentFile, "music")
     fun dir(engine: Engine): File = File(root(), engine.id)
     fun isInstalled(engine: Engine): Boolean = ModelDownloads.isInstalled(dir(engine))
-    fun download(engine: Engine) = ModelDownloads.start(engine.key, engine.approxBytes, engine.sources, dir(engine))
+
+    // ── The quantisation to download ─────────────────────────────────────
+    //
+    // Published levels are read from the engine's own download plan (see [DownloadVariants]) --
+    // never a file name rewritten into something the repository may not have. An engine that
+    // publishes one build falls back to the levels Prism can apply on-device; the page still shows
+    // a dropdown, including the explicit No quantization choice.
+
+    private fun publishedLevels(engine: Engine): List<String> = DownloadVariants.levels(engine.sources)
+
+    /** Every picker row: No quantization, all twelve levels, then published extras. */
+    fun quantLevels(engine: Engine): List<String> =
+        DownloadVariants.choices(publishedLevels(engine))
+
+    fun selectedQuant(engine: Engine): String {
+        val published = publishedLevels(engine)
+        val stored = PrismSettings.getDownloadQuant(engine.key)
+        if (stored == DownloadVariants.NONE) return stored
+        if (stored.isNotBlank() && (stored in published || stored in DownloadVariants.LEVELS)) {
+            return stored
+        }
+        return published.firstOrNull() ?: DownloadVariants.NONE
+    }
+
+    fun setQuant(engine: Engine, level: String) {
+        if (level.isNotBlank()) PrismSettings.setDownloadQuant(engine.key, level)
+    }
+
+    /** The files to fetch for the quantisation chosen on this engine's page. */
+    fun sourcesFor(engine: Engine): List<ModelDownloads.Source> =
+        DownloadVariants.resolve(engine.sources, selectedQuant(engine)).sources
+
+    fun download(engine: Engine) {
+        val plan = DownloadVariants.resolve(engine.sources, selectedQuant(engine))
+        ModelDownloads.start(
+            engine.key, engine.approxBytes, plan.sources, dir(engine),
+            quantizeLevel = plan.onDeviceLevel,
+        )
+    }
+
     fun progress(engine: Engine) = ModelDownloads.progress(engine.key)
 
     fun uninstall(engine: Engine) {
@@ -216,7 +257,7 @@ object MusicModels {
         return when {
             key.startsWith(PREFIX) -> find(key)?.takeIf { isInstalled(it) }?.name
             key.startsWith(CRAFT_PREFIX) -> crafted().firstOrNull { it.first == key.removePrefix(CRAFT_PREFIX) }?.second?.let { "$it (ModelCraft)" }
-            key == PrismSettings.BUILTIN_AUDIO_GEN -> "Prism Score"
+            key == PrismSettings.BUILTIN_AUDIO_GEN -> null
             key == PrismSettings.CLOUD_MODEL_SENTINEL -> PrismSettings.getActiveCloudModel(PrismSettings.KIND_AUDIO)?.modelId?.let { "$it (cloud)" }
             key.isNotEmpty() && File(key).isFile -> File(key).nameWithoutExtension
             else -> null
@@ -231,6 +272,9 @@ object MusicModels {
             val engine = find(key) ?: return "The active music model is not one this build knows."
             if (!isInstalled(engine)) return "${engine.name} is active but not downloaded."
         }
+        if (key == PrismSettings.BUILTIN_AUDIO_GEN) {
+            return "Prism Score was removed. Choose a real music model or a cloud audio endpoint."
+        }
         if (activeName() == null) return "The active music model is no longer installed."
         return null
     }
@@ -244,7 +288,6 @@ object MusicModels {
             when {
                 key.startsWith(PREFIX) -> find(key)?.let { open(it, threads, lean) }
                 key.startsWith(CRAFT_PREFIX) -> CraftedMusic.open(key.removePrefix(CRAFT_PREFIX))
-                key == PrismSettings.BUILTIN_AUDIO_GEN -> ScoreMusic
                 else -> ExternalMusic(activeName() ?: "Audio model")
             }
         }.onFailure { PrismPlatform.log.error(TAG, "Could not open the music model", it) }.getOrNull()
@@ -324,30 +367,6 @@ private class CraftedMusic(override val name: String, private val trained: com.p
             val trained = com.prism.launcher.modelcraft.MusicTrainer.load(com.prism.launcher.modelcraft.ModelCraft.Store.datasetDir(id)) ?: return null
             return CraftedMusic(model.name, trained)
         }
-    }
-}
-
-/** Prism Score, the built-in synth: the prompt is its mood. */
-private object ScoreMusic : MusicModel {
-    override val name = "Prism Score"
-    override val sampleRate = com.prism.launcher.videocraft.VideoCraftAudio.SAMPLE_RATE
-    override val channels = 1
-    override val maxSeconds = 600
-    override fun compose(prompt: String, seconds: Float, seed: Long, sink: (FloatArray) -> Unit,
-                         progress: (Float, String) -> Unit, shouldContinue: () -> Boolean): Long {
-        val scene = com.prism.launcher.videocraft.Scene(1, "music", "", emptyList(), prompt, prompt, seconds)
-        var tail = FloatArray(0)
-        var written = 0L
-        val total = (seconds * sampleRate).toInt()
-        while (written < total) {
-            if (!shouldContinue()) throw MusicCancelled()
-            val n = minOf(sampleRate * 10, (total - written).toInt())
-            val chunk = com.prism.launcher.videocraft.ScoreSynth.music(scene, n, seed + written, tail)
-            tail = chunk.copyOfRange(maxOf(0, chunk.size - sampleRate), chunk.size)
-            sink(chunk); written += chunk.size
-            progress(written.toFloat() / total, "Composing")
-        }
-        return written
     }
 }
 

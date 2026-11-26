@@ -208,6 +208,74 @@ typedef struct {
 } block_q5_q0;
 static_assert(sizeof(block_q5_q0) == sizeof(ggml_half) + (QK5_Q0 + 2) / 3, "wrong q5_q0 block size/padding");
 
+// Kolmogorov-coded (KC) weights: each 64-weight tile is stored as a short PROGRAM, not as its values.
+//
+// The program is: "take the sign pattern grown from generator seed `seed` (a 16-bit LFSR), the
+// orthonormal 64-point Walsh-Hadamard transform, and these `bits`-bit coordinates scaled by `d`;
+// the tile is signs * H * coordinates." The encoder searches the seeds for the one whose rotation
+// makes the tile's coordinates cheapest to describe (smallest error at the same length -- a two-part
+// MDL code over a family of generators); the decoder (ggml_kc_decode) regenerates the tile, and the
+// CPU dot product does so right before multiplying it with the activations, then discards it. No
+// tile of weights is ever held in memory beyond the multiply that uses it.
+//
+// Lengths per weight: KC3 3.5 bits, KC4 4.5, KC5 5.5 (a 16-bit scale and a 16-bit seed per 64 weights).
+#define QK_KC 64
+typedef struct {
+    ggml_half d;           // coordinate scale
+    uint16_t seed;         // generator seed (the 16-bit LFSR's starting state family index)
+    uint8_t ql[QK_KC/4];   // coordinates, low 2 bits (4 per byte: i, i+16, i+32, i+48)
+    uint8_t qh[QK_KC/8];   // coordinates, bit 2
+} block_kc3;
+static_assert(sizeof(block_kc3) == sizeof(ggml_half) + 2 + QK_KC/4 + QK_KC/8, "wrong kc3 block size/padding");
+typedef struct {
+    ggml_half d;
+    uint16_t seed;
+    uint8_t qs[QK_KC/2];   // coordinates, 4 bits (i in the low nibble, i+32 in the high)
+} block_kc4;
+static_assert(sizeof(block_kc4) == sizeof(ggml_half) + 2 + QK_KC/2, "wrong kc4 block size/padding");
+typedef struct {
+    ggml_half d;
+    uint16_t seed;
+    uint8_t qs[QK_KC/2];   // coordinates, low 4 bits
+    uint8_t qh[QK_KC/8];   // coordinates, bit 4
+} block_kc5;
+static_assert(sizeof(block_kc5) == sizeof(ggml_half) + 2 + QK_KC/2 + QK_KC/8, "wrong kc5 block size/padding");
+
+// Thermodynamic / mean-field weights (TH3): a 256-weight tile as a mixed phase. The tile's mean (the macroscopic
+// field), its five largest deviations stored exactly (the frozen condensate, ~2 %), and the thermalised bulk: after a
+// fixed seeded sign pattern and the 256-point Walsh-Hadamard transform the bulk's coordinates are ~ Gaussian, and each
+// is described by the 3-bit Lloyd-Max code for a Gaussian; `d` is the bulk's scale times the gain that preserves its
+// variance. See com.prism.launcher.thermo.ThermodynamicMatrix for the 2-D form and the physics.
+#define QK_TH 256
+
+// LittleBit (Lee et al., NeurIPS 2025) and LittleBit-2 (Lee & Kim, ICML 2026): a weight W [d_out x d_in] is
+// sum over two paths of diag(h) U_sign diag(l) V_sign^T diag(g), U_sign in {+-1}^(d_out x r), V_sign in {+-1}^(d_in x r).
+// The GGML_TYPE_LB tensor is only a stub (one byte per QK_LB weights) whose address identifies the layer; the factors
+// live in companion tensors and are registered with ggml_lb_register. Signs are packed as in the reference
+// implementation (SamsungLabs/LittleBit binary_packer): bit 1 = -1, bit 0 = +1, LSB first, 32 per uint32 word.
+#define QK_LB 256
+#define TH_OUT 5
+typedef struct {
+    ggml_half d;              // bulk scale (sigma x variance-preserving gain)
+    ggml_half m;              // tile mean
+    uint8_t oi[TH_OUT];       // condensate positions
+    uint8_t pad;
+    ggml_half ov[TH_OUT];     // condensate corrections (exact value minus the field and bulk there)
+    uint8_t ql[QK_TH/4];      // codes, low 2 bits (4 per byte: i, i+64, i+128, i+192)
+    uint8_t qh[QK_TH/8];      // codes, bit 2
+} block_th3;
+static_assert(sizeof(block_th3) == 4 + TH_OUT + 1 + 2*TH_OUT + QK_TH/4 + QK_TH/8, "wrong th3 block size/padding");
+// TH4: the same mixed phase with the 4-bit Lloyd-Max code for the bulk.
+typedef struct {
+    ggml_half d;
+    ggml_half m;
+    uint8_t oi[TH_OUT];
+    uint8_t pad;
+    ggml_half ov[TH_OUT];
+    uint8_t qs[QK_TH/2];      // codes, 4 bits (i in the low nibble, i+128 in the high)
+} block_th4;
+static_assert(sizeof(block_th4) == 4 + TH_OUT + 1 + 2*TH_OUT + QK_TH/2, "wrong th4 block size/padding");
+
 #define QK4_0 32
 typedef struct {
     ggml_half d;           // delta

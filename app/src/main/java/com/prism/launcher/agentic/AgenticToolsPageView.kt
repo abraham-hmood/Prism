@@ -2,6 +2,8 @@ package com.prism.launcher.agentic
 
 import android.content.Context
 import android.content.res.ColorStateList
+import android.os.Handler
+import android.os.Looper
 import android.util.AttributeSet
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -14,6 +16,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
+import androidx.core.widget.addTextChangedListener
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.prism.launcher.AppDatabase
@@ -52,6 +55,38 @@ class AgenticToolsPageView @JvmOverloads constructor(
     )
 
     private val viewScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private var loadedTools: List<AgenticToolEntity> = emptyList()
+    private var loadedSyntaxes: List<AgenticSyntaxEntity> = emptyList()
+    private var activeSyntaxId: String? = null
+    private var availableItems: List<AgenticListItem> = emptyList()
+    private var featuredItems: List<AgenticListItem> = emptyList()
+
+    /** What the adapter was last handed, so an unchanged list is not re-announced to it. */
+    private var renderedItems: List<AgenticListItem> = emptyList()
+
+    /** True while a database read is in flight: a second request would only race the first. */
+    private var refreshing = false
+
+    /** How many tools the current featured set was drawn from, to notice an import or a delete. */
+    private var featuredFromCount = -1
+
+    private val handler = Handler(Looper.getMainLooper())
+
+    /**
+     * The discovery rotation: ten different tools every five seconds, which is what the featured list
+     * is for. It is a timer rather than a side effect of [refreshList], because that runs on every
+     * visibility change and every search keystroke -- and a visibility change can be delivered in a
+     * tight loop by an ancestor relaying out, which turned "every five seconds" into a list that
+     * reshuffled continuously.
+     */
+    private val rotateFeatured = object : Runnable {
+        override fun run() {
+            if (!isAttachedToWindow) return
+            pickFeatured()
+            renderList()
+            handler.postDelayed(this, FEATURED_ROTATE_MS)
+        }
+    }
 
     init {
         binding.agenticRecycler.layoutManager = LinearLayoutManager(context)
@@ -69,41 +104,107 @@ class AgenticToolsPageView @JvmOverloads constructor(
         }
 
         binding.agenticAddBtn.setOnClickListener { showAddPopup() }
+        binding.agenticSearch.addTextChangedListener { renderList() }
 
         refreshList()
     }
 
     override fun onVisibilityAggregated(isVisible: Boolean) {
         super.onVisibilityAggregated(isVisible)
-        if (isVisible) refreshList()
+        if (isVisible) {
+            refreshList()
+            // One clock, restarted on every visit: leaving and coming back to the page starts the
+            // five seconds again instead of firing two rotations at once.
+            handler.removeCallbacks(rotateFeatured)
+            handler.postDelayed(rotateFeatured, FEATURED_ROTATE_MS)
+        } else {
+            handler.removeCallbacks(rotateFeatured)
+        }
     }
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
+        handler.removeCallbacks(rotateFeatured)
         viewScope.cancel()
     }
 
     private fun dao() = AppDatabase.get().agenticDao()
 
     private fun refreshList() {
+        if (refreshing) return
+        refreshing = true
         viewScope.launch {
-            val tools = withContext(Dispatchers.IO) { dao().getAllTools() }
-            val syntaxes = withContext(Dispatchers.IO) { dao().getAllSyntaxes() }
-            val activeSyntaxId = PrismSettings.getActiveAgenticSyntaxId()
-
-            val items = mutableListOf<AgenticListItem>()
-            items.add(AgenticListItem.Header("Built-in Tools"))
-            AgenticBuiltinTools.ALL.forEach { items.add(AgenticListItem.BuiltinTool(it)) }
-
-            items.add(AgenticListItem.Header("Imported Tools"))
-            tools.forEach { items.add(AgenticListItem.ImportedTool(it)) }
-
-            items.add(AgenticListItem.Header("Imported Syntaxes"))
-            syntaxes.forEach { items.add(AgenticListItem.SyntaxRow(it, it.id == activeSyntaxId)) }
-
-            adapter.setItems(items)
-            binding.agenticEmptyState.visibility = if (tools.isEmpty() && syntaxes.isEmpty()) View.VISIBLE else View.GONE
+            loadedTools = withContext(Dispatchers.IO) { dao().getAllTools() }
+            loadedSyntaxes = withContext(Dispatchers.IO) { dao().getAllSyntaxes() }
+            activeSyntaxId = PrismSettings.getActiveAgenticSyntaxId()
+            availableItems = buildList {
+                AgenticBuiltinTools.ALL.forEach { add(AgenticListItem.BuiltinTool(it)) }
+                loadedTools.forEach { add(AgenticListItem.ImportedTool(it)) }
+            }
+            // The tools this build has do not change between rotations, only which ten are shown --
+            // but an import or a delete changes the inventory, and the new tool belongs in the
+            // rotation now rather than at the next five-second tick.
+            if (featuredItems.isEmpty() || featuredFromCount != availableItems.size) pickFeatured()
+            refreshing = false
+            renderList()
         }
+    }
+
+    private fun pickFeatured() {
+        featuredItems = availableItems.shuffled().take(FEATURED_COUNT)
+        featuredFromCount = availableItems.size
+    }
+
+    /**
+     * One list for built-ins and imports, capped at ten random entries until the user searches.
+     *
+     * The built-in catalogue is deliberately large, so rendering all of it made the useful user
+     * tools disappear below a wall of text. A blank query is therefore a discovery view, not an
+     * inventory: ten randomly chosen tools from both sources, plus every matching syntax profile.
+     * Typing searches the complete inventory, including descriptions and HTTP endpoints.
+     */
+    private fun renderList() {
+        val query = binding.agenticSearch.text?.toString()?.trim().orEmpty()
+        val tools = availableItems
+        val shown = if (query.isEmpty()) featuredItems else tools.filter { matches(it, query) }
+        val syntaxes = if (query.isEmpty()) {
+            loadedSyntaxes
+        } else {
+            loadedSyntaxes.filter { it.name.contains(query, ignoreCase = true) }
+        }
+
+        val items = mutableListOf<AgenticListItem>()
+        items.add(AgenticListItem.Header(
+            if (query.isEmpty()) "Featured Tools · ${shown.size} of ${tools.size}" else "Search Results · ${shown.size}",
+        ))
+        if (shown.isEmpty()) {
+            items.add(AgenticListItem.Header("No matching tools"))
+        } else {
+            items.addAll(shown)
+        }
+        if (syntaxes.isNotEmpty()) {
+            items.add(AgenticListItem.Header("Syntaxes"))
+            syntaxes.forEach { items.add(AgenticListItem.SyntaxRow(it, it.id == activeSyntaxId)) }
+        }
+        binding.agenticEmptyState.visibility = View.GONE
+        // An identical list is not news. Announcing it anyway re-lays out the RecyclerView, whose
+        // layout reports the page visible again, whose visibility callback refreshes the list: that
+        // circle is the "seizure" -- a reshuffle and a redraw as fast as the layout pass can run.
+        if (items == renderedItems) return
+        renderedItems = items
+        adapter.setItems(items)
+    }
+
+    private fun matches(item: AgenticListItem, query: String): Boolean = when (item) {
+        is AgenticListItem.BuiltinTool ->
+            item.def.name.contains(query, ignoreCase = true) ||
+                item.def.description.contains(query, ignoreCase = true)
+        is AgenticListItem.ImportedTool ->
+            item.entity.name.contains(query, ignoreCase = true) ||
+                item.entity.description.contains(query, ignoreCase = true) ||
+                item.entity.httpUrl.contains(query, ignoreCase = true) ||
+                item.entity.httpMethod.contains(query, ignoreCase = true)
+        else -> false
     }
 
     private fun toggleTool(entity: AgenticToolEntity, enabled: Boolean) {
@@ -434,6 +535,12 @@ class AgenticToolsPageView @JvmOverloads constructor(
 
     companion object {
         private const val TEST_RESULT_PREVIEW_CHARS = 100
+
+        /** How many tools the discovery view shows at a time. */
+        private const val FEATURED_COUNT = 10
+
+        /** How long one set of featured tools stays up before the next ten are drawn. */
+        private const val FEATURED_ROTATE_MS = 5000L
 
         private val EXAMPLE_TOOL_JSON = """
             {

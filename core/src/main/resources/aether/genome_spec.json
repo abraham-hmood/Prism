@@ -1,0 +1,205 @@
+{
+  "format": 1,
+  "name": "AetherCortex first genome",
+  "version": "1.0.0",
+  "about": "Authored half of the genome. tools/build_genome.py merges it with measured BrainSpan expression into genome/aether_genome.json, which both ports read. Every number here is either cited or marked evidence=guess. Integers only: the development simulator is fixed-point so Python and Kotlin grow the same brain bit for bit.",
+
+  "coordinates": {
+    "sheet": 1000,
+    "grid": 50,
+    "midline_offset": 100,
+    "cortex_z": 1000,
+    "um_per_unit": 150,
+    "note": "One hemisphere's cortex is flattened onto a 1000x1000 sheet: x runs rostral (0) to caudal (1000), y lateral (0) to medial (1000). Globally Y = hemisphere * (midline_offset + sheet - y), so medial cortex sits next to the midline at Y = 0. 150 um per unit makes the sheet 150 mm across, the order of a flattened human hemisphere. evidence=guess"
+  },
+
+  "age_bins": [
+    {"id": "early_fetal", "label": "8-12 pcw", "ages": ["8 pcw", "9 pcw", "12 pcw"]},
+    {"id": "early_mid_fetal", "label": "13-18 pcw", "ages": ["13 pcw", "16 pcw", "17 pcw"]},
+    {"id": "late_mid_fetal", "label": "19-24 pcw", "ages": ["19 pcw", "21 pcw", "24 pcw"]},
+    {"id": "late_fetal", "label": "25-38 pcw", "ages": ["25 pcw", "26 pcw", "35 pcw", "37 pcw"]},
+    {"id": "infancy", "label": "0-12 months", "ages": ["4 mos", "10 mos"]},
+    {"id": "childhood", "label": "1-11 years", "ages": ["1 yrs", "2 yrs", "3 yrs", "4 yrs", "8 yrs", "11 yrs"]},
+    {"id": "adolescence", "label": "12-19 years", "ages": ["13 yrs", "15 yrs", "18 yrs", "19 yrs"]},
+    {"id": "adulthood", "label": "20-40 years", "ages": ["21 yrs", "23 yrs", "30 yrs", "36 yrs", "37 yrs", "40 yrs"]}
+  ],
+  "age_bins_source": "Developmental periods of Kang et al. (2011) Nature 478:483-489, the BrainSpan donors' own staging.",
+
+  "structures": {
+    "OFC": {"kind": "cortex", "sheet": [80, 400], "aliases": []},
+    "DFC": {"kind": "cortex", "sheet": [180, 780], "aliases": []},
+    "VFC": {"kind": "cortex", "sheet": [230, 230], "aliases": []},
+    "MFC": {"kind": "cortex", "sheet": [120, 950], "aliases": []},
+    "M1C": {"kind": "cortex", "sheet": [400, 720], "aliases": ["M1C-S1C"]},
+    "S1C": {"kind": "cortex", "sheet": [500, 680], "aliases": ["M1C-S1C"]},
+    "IPC": {"kind": "cortex", "sheet": [680, 560], "aliases": ["PCx"]},
+    "A1C": {"kind": "cortex", "sheet": [560, 230], "aliases": ["TCx"]},
+    "STC": {"kind": "cortex", "sheet": [680, 130], "aliases": ["TCx"]},
+    "ITC": {"kind": "cortex", "sheet": [820, 220], "aliases": ["TCx"]},
+    "V1C": {"kind": "cortex", "sheet": [950, 760], "aliases": ["Ocx"]},
+    "STR": {"kind": "nucleus", "centre": [380, 450, 600], "radius": 120, "aliases": ["LGE"]},
+    "HIP": {"kind": "nucleus", "centre": [650, 550, 500], "radius": 110, "aliases": []},
+    "AMY": {"kind": "nucleus", "centre": [520, 600, 450], "radius": 70, "aliases": []},
+    "CBC": {"kind": "nucleus", "centre": [1000, 450, 150], "radius": 160, "aliases": ["CB"]},
+    "MD": {"kind": "nucleus", "centre": [550, 120, 600], "radius": 60, "aliases": ["DTH"]},
+    "URL": {"kind": "nucleus", "centre": [800, 150, 250], "radius": 50, "aliases": []}
+  },
+  "structures_note": "Sheet anchors are approximate positions of each BrainSpan sampling site on a flattened hemisphere; nucleus centres are approximate positions in the same units. evidence=guess. URL (upper rhombic lip) stands in for the pontine relay its neurons become.",
+
+  "genes": {
+    "EMX2":   {"role": "patterning", "age": "early_fetal", "evidence": "mouse", "source": "Bishop et al. 2000; Mallamaci et al. 2000", "effect": "Graded transcription factor of the protomap; part of the combinatorial code each cortical position reads its area identity from."},
+    "PAX6":   {"role": "patterning", "age": "early_fetal", "evidence": "mouse", "source": "Bishop et al. 2000", "effect": "Graded transcription factor of the protomap."},
+    "SP8":    {"role": "patterning", "age": "early_fetal", "evidence": "mouse", "source": "Sahara et al. 2007", "effect": "Graded transcription factor of the protomap."},
+    "NR2F1":  {"role": "patterning", "age": "early_fetal", "evidence": "mouse", "source": "Armentano et al. 2007 (COUP-TFI)", "effect": "Graded transcription factor of the protomap."},
+    "FGF8":   {"role": "patterning", "age": "early_fetal", "evidence": "mouse", "source": "Fukuchi-Shimogori & Grove 2001", "effect": "Anterior signalling-centre morphogen of the protomap."},
+    "NTN1":   {"role": "midline_cue", "age": "early_mid_fetal", "evidence": "mouse", "source": "Serafini et al. 1996", "effect": "Netrin at the midline: the attractant commissural growth cones climb."},
+    "DCC":    {"role": "netrin_receptor", "age": "early_mid_fetal", "evidence": "human", "source": "Srour et al. 2010; Marsh et al. 2017", "effect": "Attraction toward netrin; scales how fast a commissural growth cone closes on the midline."},
+    "SLIT2":  {"role": "midline_barrier", "age": "early_mid_fetal", "evidence": "mouse", "source": "Long et al. 2004", "effect": "Slit at the hindbrain floor plate: repels Robo1-bearing growth cones."},
+    "ROBO1":  {"role": "slit_receptor", "age": "early_mid_fetal", "evidence": "mouse", "source": "Long et al. 2004", "effect": "Repulsion from Slit."},
+    "ROBO3":  {"role": "slit_silencer", "age": "early_mid_fetal", "evidence": "human", "source": "Jen et al. 2004; Marillat et al. 2004", "effect": "Silences Robo1 before crossing so hindbrain commissural axons can enter the Slit-rich midline."},
+    "EPHA4":  {"role": "topographic_receptor", "axis": 0, "age": "early_mid_fetal", "evidence": "mouse", "source": "Sperry 1963; Feldheim & O'Leary 2010", "effect": "Graded receptor setting how precisely an axon's first label axis is matched to the target."},
+    "EFNA5":  {"role": "topographic_ligand", "axis": 0, "age": "early_mid_fetal", "evidence": "mouse", "source": "Feldheim & O'Leary 2010", "effect": "Graded target ligand for label axis 0."},
+    "EPHA7":  {"role": "topographic_receptor", "axis": 1, "age": "early_mid_fetal", "evidence": "mouse", "source": "Miller et al. 2006", "effect": "Graded receptor for label axis 1."},
+    "EFNA2":  {"role": "topographic_ligand", "axis": 1, "age": "early_mid_fetal", "evidence": "mouse", "source": "Feldheim & O'Leary 2010", "effect": "Graded target ligand for label axis 1."},
+    "RELN":   {"role": "migration_signal", "age": "early_mid_fetal", "evidence": "mouse", "source": "D'Arcangelo et al. 1995", "effect": "Reelin at the marginal zone lets each arriving neuron pass the earlier-born ones: inside-out layering."},
+    "DAB1":   {"role": "migration_transducer", "age": "early_mid_fetal", "evidence": "mouse", "source": "Howell et al. 1997", "effect": "Reelin's intracellular transducer; without it Reelin is not read."},
+    "TBR1":   {"role": "fate_L6", "age": "late_mid_fetal", "evidence": "human", "source": "Molyneaux et al. 2007", "effect": "Earliest-born deep-layer (L6) fate; sets L6's share of an area."},
+    "BCL11B": {"role": "fate_L5", "age": "late_mid_fetal", "evidence": "human", "source": "Molyneaux et al. 2007 (CTIP2)", "effect": "Subcerebral L5 fate; with FEZF2 sets L5's share."},
+    "FEZF2":  {"role": "fate_L5", "age": "late_mid_fetal", "evidence": "mouse", "source": "Molyneaux et al. 2005", "effect": "Subcerebral L5 fate."},
+    "RORB":   {"role": "fate_L4", "age": "late_mid_fetal", "evidence": "human", "source": "Nakagawa & O'Leary 2003", "effect": "Granular L4 fate; sets L4's share (thick in V1)."},
+    "CUX2":   {"role": "fate_L23", "age": "late_mid_fetal", "evidence": "mouse", "source": "Molyneaux et al. 2007", "effect": "Upper-layer L2/3 fate."},
+    "SATB2":  {"role": "fate_callosal", "age": "late_mid_fetal", "evidence": "mouse", "source": "Alcamo et al. 2008; Britanova et al. 2008", "effect": "Callosal identity: scales how many upper-layer neurons send a commissural axon. Without it they project subcortically."},
+    "FOXP2":  {"role": "arbor_growth", "age": "early_mid_fetal", "evidence": "human", "source": "Lai et al. 2001; Vernes et al. 2011; Groszer et al. 2008", "effect": "Promotes neurite outgrowth and corticostriatal plasticity: scales dendritic arbor reach and developmental Hebbian gain where expressed."},
+    "GAP43":  {"role": "growth_cone_speed", "age": "early_mid_fetal", "evidence": "mouse", "source": "Strittmatter et al. 1995", "effect": "Growth-cone motility: scales commissural growth-cone speed."},
+    "L1CAM":  {"role": "fasciculation", "age": "early_mid_fetal", "evidence": "human", "source": "Kenwrick et al. 2000", "effect": "Axon fasciculation: keeps one axon's branches landing close together."},
+    "C1QA":   {"role": "complement_tag", "age": "infancy", "evidence": "mouse", "source": "Stevens et al. 2007", "effect": "Tags weak synapses for elimination."},
+    "C3":     {"role": "complement_tag", "age": "infancy", "evidence": "mouse", "source": "Stevens et al. 2007; Schafer et al. 2012", "effect": "Tags weak synapses for elimination."},
+    "CX3CR1": {"role": "microglial_engulfment", "age": "infancy", "evidence": "mouse", "source": "Paolicelli et al. 2011", "effect": "Microglial fractalkine receptor: sets the engulfment rate of tagged synapses."},
+    "PCDHGC3":{"role": "self_avoidance", "age": "early_mid_fetal", "evidence": "mouse", "source": "Lefebvre et al. 2012", "effect": "Clustered protocadherin self-recognition: a neuron's axon avoids its own dendrites, so no autapses form."},
+    "CDH8":   {"role": "circuit_adhesion", "age": "late_mid_fetal", "evidence": "mouse", "source": "Friedman et al. 2015", "effect": "Cadherin-8 matching between corticostriatal neurons and striatal targets raises synapse formation on that projection."},
+    "BDNF":   {"role": "activity_gain", "age": "infancy", "evidence": "mouse", "source": "Huang et al. 1999; Hensch 2005", "effect": "Activity-dependent strengthening: scales the developmental Hebbian rate."},
+    "ARHGAP11B": {"role": "progenitor_amplification", "age": "early_mid_fetal", "evidence": "human", "source": "Florio et al. 2015", "effect": "Human-specific basal-progenitor amplification: enlarges the upper-layer (L2/3) share."},
+    "SRGAP2":  {"role": "spine_maturation", "age": "late_fetal", "evidence": "mouse", "source": "Charrier et al. 2012", "effect": "Ancestral SRGAP2 speeds spine maturation and limits spine density."},
+    "SRGAP2C": {"role": "spine_neoteny", "age": "late_fetal", "brainspan_symbol": "SRGAP2P1", "evidence": "human", "source": "Charrier et al. 2012; Dennis et al. 2012", "effect": "Human-specific paralog that inhibits SRGAP2: raises adult cortical synapse density. Annotated SRGAP2P1 in BrainSpan's Gencode v10."}
+  },
+
+  "populations": {
+    "retina_map":  {"structure": "MD", "kind": "input", "labels": "retinotopic", "note": "V3 feature map (8x8xfilters), each feature at its visual-field position. Thalamic relay expression stands in for LGN, which BrainSpan does not sample."},
+    "cochlea":     {"structure": "MD", "kind": "input", "labels": "tonotopic", "note": "Auditory tokens. The articulatory mel band carries cochlear frequency; the symbolic bands are diffuse. Thalamic expression stands in for MGN."},
+    "v3":          {"structure": "V1C", "kind": "cortex"},
+    "a1":          {"structure": "A1C", "kind": "cortex"},
+    "wernicke":    {"structure": "STC", "kind": "cortex"},
+    "vwfa":        {"structure": "ITC", "kind": "cortex"},
+    "parietal":    {"structure": "IPC", "kind": "cortex"},
+    "pfc1":        {"structure": "MFC", "kind": "cortex"},
+    "pfc2":        {"structure": "DFC", "kind": "cortex"},
+    "pfc3":        {"structure": "OFC", "kind": "cortex"},
+    "broca":       {"structure": "VFC", "kind": "cortex"},
+    "motor_strip": {"structure": "M1C", "kind": "cortex"},
+    "hippocampus": {"structure": "HIP", "kind": "nucleus"},
+    "amygdala":    {"structure": "AMY", "kind": "nucleus"},
+    "striatum":    {"structure": "STR", "kind": "nucleus"},
+    "cerebellum":  {"structure": "CBC", "kind": "nucleus"}
+  },
+
+  "laminar_rules": {
+    "layers": ["L6", "L5", "L4", "L23"],
+    "origin": {
+      "feedforward":     {"L6": 250, "L5": 450, "L4": 300, "L23": 1000},
+      "feedback":        {"L6": 1000, "L5": 800, "L4": 150, "L23": 350},
+      "local":           {"L6": 700, "L5": 800, "L4": 900, "L23": 1000},
+      "corticostriatal": {"L6": 300, "L5": 1000, "L4": 150, "L23": 400},
+      "corticopontine":  {"L6": 200, "L5": 1000, "L4": 100, "L23": 150},
+      "thalamocortical": {"L6": 1000, "L5": 1000, "L4": 1000, "L23": 1000},
+      "nuclear":         {"L6": 1000, "L5": 1000, "L4": 1000, "L23": 1000}
+    },
+    "target": {
+      "feedforward":     {"L6": 300, "L5": 450, "L4": 1000, "L23": 600},
+      "thalamocortical": {"L6": 450, "L5": 350, "L4": 1000, "L23": 300},
+      "feedback":        {"L6": 900, "L5": 500, "L4": 200, "L23": 1000},
+      "local":           {"L6": 800, "L5": 900, "L4": 800, "L23": 1000},
+      "nuclear":         {"L6": 700, "L5": 700, "L4": 1000, "L23": 700},
+      "corticostriatal": {"L6": 1000, "L5": 1000, "L4": 1000, "L23": 1000},
+      "corticopontine":  {"L6": 1000, "L5": 1000, "L4": 1000, "L23": 1000}
+    },
+    "source": "Felleman & Van Essen 1991; Douglas & Martin 2004; Harris & Shepherd 2015. Permille preference of a projection class for each fate (origin) or depth (target). evidence=guess for the exact values."
+  },
+
+  "projections": [
+    {"layer": "visual.dense", "post": "v3", "class": "thalamocortical", "sources": [{"pop": "retina_map", "route": "chiasm"}],
+     "density": 200, "branches": 3, "lambda": 120, "topography": 950, "commissural": 0},
+    {"layer": "temporal.primary_auditory", "post": "a1", "class": "thalamocortical", "sources": [{"pop": "cochlea", "route": "bilateral"}],
+     "density": 200, "branches": 3, "lambda": 120, "topography": 900, "commissural": 0},
+    {"layer": "temporal.wernickes_area", "post": "wernicke", "class": "feedforward", "sources": [{"pop": "a1", "route": "ipsilateral"}],
+     "density": 200, "branches": 3, "lambda": 130, "topography": 600, "commissural": 100},
+    {"layer": "temporal.wernickes_area.recurrent", "post": "wernicke", "class": "local", "sources": [{"pop": "wernicke", "route": "local"}],
+     "density": 180, "branches": 2, "lambda": 100, "topography": 700, "commissural": 200},
+    {"layer": "vwfa", "post": "vwfa", "class": "feedforward", "sources": [{"pop": "v3", "route": "ipsilateral"}],
+     "density": 200, "branches": 3, "lambda": 130, "topography": 600, "commissural": 100},
+    {"layer": "parietal", "post": "parietal", "class": "feedforward", "sources": [{"pop": "v3", "route": "ipsilateral"}, {"pop": "wernicke", "route": "ipsilateral"}],
+     "density": 200, "branches": 3, "lambda": 130, "topography": 500, "commissural": 100},
+    {"layer": "parietal.recurrent", "post": "parietal", "class": "local", "sources": [{"pop": "parietal", "route": "local"}],
+     "density": 180, "branches": 2, "lambda": 100, "topography": 700, "commissural": 250},
+    {"layer": "hippocampus", "post": "hippocampus", "class": "nuclear", "sources": [{"pop": "parietal", "route": "ipsilateral"}],
+     "density": 220, "branches": 3, "lambda": 120, "topography": 300, "commissural": 0},
+    {"layer": "hippocampus.recurrent", "post": "hippocampus", "class": "local", "sources": [{"pop": "hippocampus", "route": "local"}],
+     "density": 180, "branches": 3, "lambda": 100, "topography": 200, "commissural": 120},
+    {"layer": "executive.layer1", "post": "pfc1", "class": "feedforward", "sources": [{"pop": "hippocampus", "route": "ipsilateral"}],
+     "density": 200, "branches": 3, "lambda": 130, "topography": 300, "commissural": 0},
+    {"layer": "executive.layer2", "post": "pfc2", "class": "feedforward", "sources": [{"pop": "pfc1", "route": "ipsilateral"}],
+     "density": 200, "branches": 3, "lambda": 130, "topography": 500, "commissural": 150},
+    {"layer": "executive.layer2.recurrent", "post": "pfc2", "class": "local", "sources": [{"pop": "pfc2", "route": "local"}],
+     "density": 180, "branches": 2, "lambda": 100, "topography": 700, "commissural": 250},
+    {"layer": "executive.layer3", "post": "pfc3", "class": "feedforward", "sources": [{"pop": "pfc2", "route": "ipsilateral"}],
+     "density": 200, "branches": 3, "lambda": 130, "topography": 500, "commissural": 150},
+    {"layer": "amygdala", "post": "amygdala", "class": "nuclear", "sources": [{"pop": "v3", "route": "ipsilateral"}, {"pop": "wernicke", "route": "ipsilateral"}],
+     "density": 220, "branches": 2, "lambda": 120, "topography": 200, "commissural": 0},
+    {"layer": "basal_ganglia", "post": "striatum", "class": "corticostriatal", "sources": [{"pop": "pfc3", "route": "ipsilateral"}],
+     "density": 220, "branches": 3, "lambda": 120, "topography": 600, "commissural": 0},
+    {"layer": "broca", "post": "broca", "class": "nuclear", "sources": [{"pop": "striatum", "route": "ipsilateral"}],
+     "density": 220, "branches": 3, "lambda": 120, "topography": 400, "commissural": 0},
+    {"layer": "cerebellum", "post": "cerebellum", "class": "corticopontine", "sources": [{"pop": "broca", "route": "pontine", "offset": "cerebellum_band_low"}],
+     "density": 200, "branches": 3, "lambda": 120, "topography": 600, "commissural": 950},
+    {"layer": "motor_strip.dense", "post": "motor_strip", "class": "feedforward", "sources": [{"pop": "pfc3", "route": "ipsilateral"}],
+     "density": 200, "branches": 3, "lambda": 130, "topography": 300, "commissural": 100}
+  ],
+  "projections_note": "The first genome: today's hand-designed region graph (brain/connectome.py) written as growth rules. Each projection names its connectome layer, its class (laminar_rules), how many terminal branches each axon makes, the arbor length constant lambda (sheet units), topographic precision (permille), the share of axons that are commissural (permille) and the adult synapse density (permille of all possible pairs). Densities are scaled up from the ~10% of real local cortex because these populations are 10^4-10^6 times smaller than real areas; evidence=guess. Not grown: the phoneme articulator (its weights are the analytic articulation prior, an innate map), the preSMA and lexical-context projections (plain matrices with no structural mask), and the imagery deconvolutions.",
+
+  "conv_footprints": {
+    "visual.conv1": {"kernel": 7, "radius_min": 200, "radius_max": 360},
+    "visual.conv2": {"kernel": 5, "radius_min": 150, "radius_max": 260},
+    "visual.conv3": {"kernel": 3, "radius_min": 100, "radius_max": 150},
+    "note": "Each filter's dendritic field, in hundredths of a kernel tap, drawn per filter. Taps outside the field get no synapse. evidence=guess, after the growth of receptive-field size along the visual hierarchy (Hubel & Wiesel 1962)."
+  },
+
+  "development": {
+    "overproduction": 1600,
+    "synaptogenesis_substeps": 4,
+    "descent_steps": 48,
+    "descent_noise_base": 15,
+    "descent_noise_scale": 600,
+    "branch_spread": 120,
+    "crossing": {"steps": 96, "base_speed": 3, "attract_gain": 60, "netrin_width": 600, "slit_width": 70, "slit_gain": 110, "jitter": 8},
+    "waves": {"count": 32, "retina_radius_min": 150, "retina_radius_max": 330, "cochlea_width_min": 60, "cochlea_width_max": 160, "level": 256},
+    "activity": {"threshold": 12, "gain": 640, "eta": 48, "strength_init": 128, "strength_max": 255},
+    "pruning": {"tag_threshold": 104, "passes": 4, "engulf": 420},
+    "handoff_age_days": 180,
+    "source": "Synapse overproduction then elimination (Huttenlocher & Dabholkar 1997); spontaneous retinal and cochlear activity (Katz & Shatz 1996; Kirkby et al. 2013; Tritsch et al. 2007); complement tagging and microglial engulfment (Stevens et al. 2007; Schafer et al. 2012). Rates are evidence=guess."
+  },
+
+  "structural": {
+    "eta": 400,
+    "growth_rate": 2,
+    "new_weight_scale": 100,
+    "lambda": 70,
+    "source": "Butz & van Ooyen 2013: each neuron grows synaptic elements while its activity is between eta*epsilon and its set point epsilon and retracts them outside that band; vacant axonal and dendritic elements pair up by proximity. Rates are evidence=guess."
+  },
+
+  "knockout_expectations": {
+    "RELN": "Layers fill outside-in (D'Arcangelo et al. 1995).",
+    "ROBO3": "Hindbrain (pontine) axons fail to cross the midline (Jen et al. 2004).",
+    "DCC": "Commissural crossing collapses with incomplete penetrance (Srour et al. 2010; Marsh et al. 2017).",
+    "EMX2": "The visual area shrinks and frontal areas grow (Bishop et al. 2000).",
+    "FOXP2": "Articulation is worse after the same calibration (Lai et al. 2001)."
+  }
+}

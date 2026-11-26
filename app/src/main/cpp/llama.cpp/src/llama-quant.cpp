@@ -2,6 +2,8 @@
 #include "llama-model.h"
 #include "llama-model-loader.h"
 #include "llama-ext.h"
+#include "llama-littlebit.h"
+#include "ggml-cpp.h"
 
 #include <algorithm>
 #include <cmath>
@@ -11,6 +13,7 @@
 #include <mutex>
 #include <regex>
 #include <thread>
+#include <chrono>
 #include <unordered_map>
 
 // result of parsing --tensor-type option
@@ -387,12 +390,17 @@ static ggml_type tensor_type_fallback(quantize_state_impl & qs, const ggml_tenso
             // nothing had driven a model through this path yet.
             case GGML_TYPE_Q1_0:
             case GGML_TYPE_Q5_Q0:
+            case GGML_TYPE_KC3:
+            case GGML_TYPE_TH3:
+            case GGML_TYPE_TH4:
             case GGML_TYPE_Q2_0:
             case GGML_TYPE_Q2_K:
             case GGML_TYPE_Q3_K:
             case GGML_TYPE_TQ1_0:
             case GGML_TYPE_TQ2_0:   return_type = GGML_TYPE_Q4_0;   break;
-            case GGML_TYPE_Q4_K:    return_type = GGML_TYPE_Q5_0;   break;
+            case GGML_TYPE_Q4_K:
+            case GGML_TYPE_KC4:     return_type = GGML_TYPE_Q5_0;   break;
+            case GGML_TYPE_KC5:     return_type = GGML_TYPE_Q8_0;   break;
             case GGML_TYPE_Q5_K:    return_type = GGML_TYPE_Q5_1;   break;
             case GGML_TYPE_Q6_K:    return_type = GGML_TYPE_Q8_0;   break;
             default:
@@ -462,10 +470,23 @@ static ggml_type llama_tensor_get_type_impl(quantize_state_impl & qs, ggml_type 
                      ftype == LLAMA_FTYPE_MOSTLY_IQ1_M) {
                 new_type = GGML_TYPE_Q5_K;
             }
+            else if (ftype == LLAMA_FTYPE_MOSTLY_KC3 || ftype == LLAMA_FTYPE_MOSTLY_KC4 || ftype == LLAMA_FTYPE_MOSTLY_KC5 || ftype == LLAMA_FTYPE_MOSTLY_KC_AUTO) {
+                // Kolmogorov-coded models keep every matrix a program; the output head gets the
+                // longest one, as every quantisation scheme gives it its best type.
+                new_type = GGML_TYPE_KC5;
+            }
             else if (new_type != GGML_TYPE_Q8_0) {
                 new_type = GGML_TYPE_Q6_K;
             }
         }
+    } else if ((ftype == LLAMA_FTYPE_MOSTLY_KC3 || ftype == LLAMA_FTYPE_MOSTLY_KC4 || ftype == LLAMA_FTYPE_MOSTLY_KC_AUTO) &&
+               (category_is_attn_v(category) || category == tensor_category::FFN_DOWN)) {
+        // As Q4_K_M does for its sensitive tensors: one step longer programs for V and the FFN down
+        // projection, whose errors reach the residual stream undamped.
+        new_type = ftype == LLAMA_FTYPE_MOSTLY_KC3 ? GGML_TYPE_KC4 : GGML_TYPE_KC5;
+    } else if (ftype == LLAMA_FTYPE_MOSTLY_TH3 && (category_is_attn_v(category) || category == tensor_category::FFN_DOWN)) {
+        // The thermodynamic mix: a warmer (4-bit) bulk where errors reach the residual stream undamped.
+        new_type = GGML_TYPE_TH4;
     } else if (ftype == LLAMA_FTYPE_MOSTLY_MXFP4_MOE) {
         // MoE   tensors -> MXFP4
         // other tensors -> Q8_0
@@ -714,6 +735,136 @@ static ggml_type llama_tensor_get_type(quantize_state_impl & qs, const llama_mod
 // quantization implementation
 //
 
+// Kolmogorov-coded weights: the encoder's search width and the user's time budget (ggml-quants.c).
+extern "C" {
+    void ggml_kc_set_search_seeds(int seeds);
+    void ggml_kc_set_palette(const uint16_t * seeds, int n);
+    double ggml_kc_get_budget(void);
+}
+
+static bool kc_type(ggml_type t) { return t == GGML_TYPE_KC3 || t == GGML_TYPE_KC4 || t == GGML_TYPE_KC5; }
+
+/**
+ * The time-budgeted search for one tensor's programs (LLAMA_FTYPE_MOSTLY_KC_AUTO). Kolmogorov complexity cannot be
+ * computed, so this is the computable version: spend this tensor's share of the user's seconds searching generator
+ * seeds, try program lengths shortest first (3, 4, 5 bits per coordinate) on a sample of rows, and keep the shortest
+ * whose error is within [target]. Returns the type to encode with; sets the encoder's seed count.
+ */
+struct kc_search_state {
+    double budget = 0.0;          // seconds for the whole model (0: no limit -- all 256 seeds)
+    int64_t left = 0;             // KC elements not yet encoded
+    double rate = -1.0;           // measured seconds per (tile x seed)
+    std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+};
+
+static double kc_rel_error(ggml_type t, const float * x, int64_t rows, int64_t n, std::vector<uint8_t> & q, std::vector<float> & y) {
+    q.resize(ggml_row_size(t, n) * rows);
+    y.resize((size_t) rows * n);
+    ggml_quantize_chunk(t, x, q.data(), 0, rows, n, nullptr);
+    ggml_get_type_traits(t)->to_float(q.data(), y.data(), rows * n);
+    double num = 0, den = 0;
+    for (int64_t i = 0; i < rows * n; ++i) { const double d = (double) y[i] - x[i]; num += d * d; den += (double) x[i] * x[i]; }
+    return den > 0 ? std::sqrt(num / den) : 0.0;
+}
+
+/**
+ * Levin's version: a program is charged for its length AND its running time. For each tensor the candidates are a
+ * program length (KC4, KC5: bits per coordinate) and a seed palette -- how many distinct generator seeds its tiles may
+ * use, 1, 2, 4 ... 256. A bigger palette searches more programs per tile (lower error) but costs inference one more
+ * input transform per distinct seed per segment per thread. Among the candidates within the error target, the one
+ * with the smallest length x decode time wins (equal weight to both, in log terms: log length + log time).
+ *
+ * The decode-time model is measured, not guessed (a 2048 x 11008 layer on a PC, KC4: 1 seed 1.05 ms, 16 seeds
+ * 1.13 ms, 64 seeds 1.46 ms, 256 seeds 2.59 ms): one dot product per tile per row, plus about 4.3 dot products' worth
+ * per (segment, distinct seed) per thread. KC3 is not a candidate: it has no SIMD kernel (14 ms on the same layer) and
+ * misses every accuracy target.
+ *
+ * Each layer gets its OWN palette: its sample is first searched with all 256 seeds, and the palettes tried are that
+ * layer's most-used seeds (top 1, 2, 4 ...) rather than seeds 0, 1, 2 ... -- seeds that fit this layer, so a smaller
+ * palette meets the target and inference prepares fewer transforms.
+ *
+ * The user's seconds are an UPPER limit. Palettes are tried cheapest first (Levin order); the search stops when the
+ * tensor's share of the time is spent, or as soon as a bigger palette can no longer give a shorter or faster program
+ * (once KC4 meets the target, every bigger palette is strictly slower). A lower limit would only force larger palettes
+ * that this objective rejects -- longer encodes, the same or a slower model.
+ */
+static double kc_decode_cost(int64_t rows, int64_t n_per_row, int seeds, int threads) {
+    const double tiles = (double) rows * n_per_row / 64.0;
+    const double segs = (double) n_per_row / 64.0;
+    const double rows_per_thread = (double) rows / threads;
+    const double distinct = seeds * (1.0 - std::exp(-rows_per_thread / seeds));   // seeds a thread meets per segment
+    return tiles / threads + 4.3 * segs * distinct;
+}
+
+static ggml_type kc_choose(kc_search_state & st, const float * f32, int64_t nrows, int64_t n_per_row, bool sensitive, const char * name) {
+    const int64_t elems = nrows * n_per_row;
+    const int64_t srows = std::min<int64_t>(nrows, 48);
+    std::vector<float> sample((size_t) srows * n_per_row);
+    for (int64_t r = 0; r < srows; ++r) {
+        const int64_t src = r * nrows / srows;
+        std::memcpy(sample.data() + r * n_per_row, f32 + src * n_per_row, n_per_row * sizeof(float));
+    }
+    std::vector<uint8_t> q; std::vector<float> y;
+    const double tiles = (double) elems / 64.0, stiles = (double) srows * n_per_row / 64.0;
+    const int threads = std::max(1, (int) std::thread::hardware_concurrency());
+    if (st.rate < 0) {
+        ggml_kc_set_palette(nullptr, 0);
+        ggml_kc_set_search_seeds(8);
+        const auto a = std::chrono::steady_clock::now();
+        kc_rel_error(GGML_TYPE_KC4, sample.data(), srows, n_per_row, q, y);
+        st.rate = std::chrono::duration<double>(std::chrono::steady_clock::now() - a).count() / (stiles * 8.0);
+    }
+    const double spent0 = std::chrono::duration<double>(std::chrono::steady_clock::now() - st.t0).count();
+    const double share = st.budget > 0 ? std::max(0.0, st.budget - spent0) * (double) elems / (double) std::max<int64_t>(st.left, elems)
+                                       : 1e300;
+    const double target = sensitive ? 0.045 : 0.085;
+    struct Best { ggml_type t = GGML_TYPE_KC5; int seeds = 1; double score = 1e300; double err = 1; bool feasible = false; } best;
+    double trials = 0.0;
+    // The layer's palette: which of the 256 seeds its tiles prefer, most used first (when there is time to ask).
+    std::vector<uint16_t> order(256);
+    for (int i = 0; i < 256; ++i) order[i] = (uint16_t) i;
+    if (256.0 * stiles * st.rate < share * 0.25) {
+        ggml_kc_set_palette(nullptr, 0);
+        ggml_kc_set_search_seeds(256);
+        const auto a = std::chrono::steady_clock::now();
+        q.resize(ggml_row_size(GGML_TYPE_KC4, n_per_row) * srows);
+        ggml_quantize_chunk(GGML_TYPE_KC4, sample.data(), q.data(), 0, srows, n_per_row, nullptr);
+        trials += std::chrono::duration<double>(std::chrono::steady_clock::now() - a).count();
+        int count[256] = { 0 };
+        const size_t bsz = ggml_type_size(GGML_TYPE_KC4);
+        for (size_t b = 0; b + bsz <= q.size(); b += bsz) { uint16_t sd; std::memcpy(&sd, q.data() + b + 2, 2); count[sd % 256]++; }
+        std::stable_sort(order.begin(), order.end(), [&](uint16_t x, uint16_t y) { return count[x] > count[y]; });
+    }
+    double err5_best = 1.0; int seeds5_best = 1;
+    for (int seeds = 1; seeds <= 256; seeds *= 2) {
+        // Within the upper limit? This palette's two sample trials plus the full encode it would need.
+        const double need = trials + (2.0 * stiles + tiles) * seeds * st.rate;
+        if (seeds > 1 && need > share) break;
+        ggml_kc_set_palette(order.data(), seeds);
+        const double cost = kc_decode_cost(nrows, n_per_row, seeds, threads);
+        for (ggml_type t : { GGML_TYPE_KC4, GGML_TYPE_KC5 }) {
+            const auto a = std::chrono::steady_clock::now();
+            const double err = kc_rel_error(t, sample.data(), srows, n_per_row, q, y);
+            const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - a).count();
+            trials += secs;
+            st.rate = 0.7 * st.rate + 0.3 * secs / (stiles * seeds);
+            if (t == GGML_TYPE_KC5 && err < err5_best) { err5_best = err; seeds5_best = seeds; }
+            if (err > target) continue;
+            const double bits = t == GGML_TYPE_KC4 ? 4.5 : 5.5;
+            const double score = bits * cost;           // length x time
+            if (score < best.score) best = { t, seeds, score, err, true };
+        }
+        // Once a 4-bit program meets the target, a bigger palette is only slower: stop.
+        if (best.feasible && best.t == GGML_TYPE_KC4) break;
+    }
+    if (!best.feasible) { best.t = GGML_TYPE_KC5; best.seeds = seeds5_best; best.err = err5_best; }
+    ggml_kc_set_palette(order.data(), best.seeds);
+    LLAMA_LOG_INFO("[kolmogorov %s: %s, layer palette %d, sample error %.3f%s] ", name, ggml_type_name(best.t), best.seeds, best.err,
+        best.feasible ? "" : " (target not met in the time limit)");
+    st.left -= elems;
+    return best.t;
+}
+
 static size_t llama_tensor_quantize_impl(enum ggml_type new_type, const float * f32_data, void * new_data, const int64_t chunk_size, int64_t nrows, int64_t n_per_row, const float * imatrix, std::vector<std::thread> & workers, const int nthread) {
     if (nthread < 2) {
         // single-thread
@@ -810,6 +961,14 @@ ggml_type llama_ftype_get_default_type(llama_ftype ftype) {
         case LLAMA_FTYPE_MOSTLY_Q1_0: return GGML_TYPE_Q1_0;
         case LLAMA_FTYPE_MOSTLY_Q2_0: return GGML_TYPE_Q2_0;
         case LLAMA_FTYPE_MOSTLY_Q5_Q0: return GGML_TYPE_Q5_Q0;
+        case LLAMA_FTYPE_MOSTLY_KC3:   return GGML_TYPE_KC3;
+        case LLAMA_FTYPE_MOSTLY_KC4:   return GGML_TYPE_KC4;
+        case LLAMA_FTYPE_MOSTLY_KC5:   return GGML_TYPE_KC5;
+        case LLAMA_FTYPE_MOSTLY_KC_AUTO: return GGML_TYPE_KC4;
+        case LLAMA_FTYPE_MOSTLY_TH3:   return GGML_TYPE_TH3;
+        case LLAMA_FTYPE_MOSTLY_TH4:   return GGML_TYPE_TH4;
+        case LLAMA_FTYPE_MOSTLY_LITTLEBIT:
+        case LLAMA_FTYPE_MOSTLY_LITTLEBIT2: return GGML_TYPE_LB;
 
         case LLAMA_FTYPE_MOSTLY_MXFP4_MOE: return GGML_TYPE_MXFP4;
 
@@ -1024,6 +1183,44 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
     // flag for --dry-run
     bool will_require_imatrix = false;
 
+    // LittleBit / LittleBit-2: which weights become residual low-rank binary factors, their ranks, and the factor tensors
+    // added to the output right after each stub (".lb{0,1}.{v,u,g,l,h}").
+    const bool lb_ftype = ftype == LLAMA_FTYPE_MOSTLY_LITTLEBIT || ftype == LLAMA_FTYPE_MOSTLY_LITTLEBIT2;
+    double lb_bpw = 1.0, lb_kvf = 4.0;
+    int lb_itq = 50;
+    llama_littlebit_get_params(&lb_bpw, &lb_itq, &lb_kvf);
+    if (ftype == LLAMA_FTYPE_MOSTLY_LITTLEBIT) lb_itq = 0;
+    std::vector<int> lb_rank(tensors.size(), 0);
+    std::vector<std::vector<std::string>> lb_parts(tensors.size());
+    ggml_context_ptr lb_meta;
+    if (lb_ftype) {
+        ggml_init_params ip = { ggml_tensor_overhead() * (tensors.size() * 10 + 8), nullptr, true };
+        lb_meta.reset(ggml_init(ip));
+        LLAMA_LOG_INFO("%s: LittleBit%s at %.2f bits per weight (K/V rank x%.0f for grouped-query attention%s)\n", __func__,
+            lb_itq > 0 ? "-2" : "", lb_bpw, lb_kvf, lb_itq > 0 ? format(", Joint-ITQ %d iterations", lb_itq).c_str() : "");
+    }
+    // EVERY per-layer weight, whatever the architecture.
+    //
+    // llama.cpp names a block's weights `blk.N.<role>.weight` in all of the model types it loads, so the fixed
+    // list of seven Llama projections this used to require was the only thing keeping LittleBit to a Llama
+    // block. It refused MoE routers and experts, MLA's compressed projections (attn_q_a, attn_q_b, kv_a_mqa),
+    // the linear-attention projections of hybrid models (attn_qkv, attn_gate), and every diffusion, audio or
+    // vision transformer whose block names are not on that list -- weights that are ordinary 2-D matrices and
+    // factorise exactly like the rest. What the papers actually keep in full precision is the token embedding,
+    // the output head and the norms, and those are excluded here by their position and their shape:
+    // embeddings and the head are not under `blk.`, biases are 1-D, and norms are 1-D too.
+    auto lb_eligible = [&](const ggml_tensor * t) {
+        if (ggml_n_dims(t) != 2 || t->ne[0] % 256 != 0 || t->type == GGML_TYPE_LB) return false;
+        const std::string n = t->name;
+        if (n.rfind("blk.", 0) != 0) return false;
+        if (n.size() <= 7 || n.compare(n.size() - 7, 7, ".weight") != 0) return false;
+        // The expert ROUTER is a [n_expert x n_embd] table of selection logits, not a projection: its rows are
+        // choices, and binarising it picks experts at random. Likewise DeepSeek's token-to-expert table.
+        if (n.find(".ffn_gate_inp.") != std::string::npos) return false;
+        if (n.find(".ffn_gate_tid2eid.") != std::string::npos) return false;
+        return true;
+    };
+
     //
     // preliminary iteration over all weights
     //
@@ -1046,7 +1243,35 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
             metadata[i].target_type = tensor->type;
         }
 
-        metadata[i].requires_imatrix = tensor_requires_imatrix(tensor->name, metadata[i].target_type, ftype);
+        if (lb_ftype) {
+            // The paper keeps embeddings, the LM head and norms in their original precision; they are copied as they are.
+            if (lb_eligible(tensor)) {
+                metadata[i].target_type = GGML_TYPE_LB;
+                const std::string n = tensor->name;
+                const bool kv = n.find(".attn_k.") != std::string::npos || n.find(".attn_v.") != std::string::npos;
+                const bool gqa = model->hparams.n_head_kv(0) > 0 && model->hparams.n_head_kv(0) < model->hparams.n_head(0);
+                const int r = llama_littlebit_rank(tensor->ne[0], tensor->ne[1], lb_bpw, kv && gqa ? lb_kvf : 1.0);
+                lb_rank[i] = r;
+                for (int p = 0; p < 2; ++p) {
+                    const std::string b = n + ".lb" + std::to_string(p) + ".";
+                    ggml_tensor * tv = ggml_new_tensor_2d(lb_meta.get(), GGML_TYPE_I32, (tensor->ne[0] + 31) / 32, r);
+                    ggml_tensor * tu = ggml_new_tensor_2d(lb_meta.get(), GGML_TYPE_I32, (r + 31) / 32, tensor->ne[1]);
+                    ggml_tensor * tg = ggml_new_tensor_1d(lb_meta.get(), GGML_TYPE_F16, tensor->ne[0]);
+                    ggml_tensor * tl = ggml_new_tensor_1d(lb_meta.get(), GGML_TYPE_F16, r);
+                    ggml_tensor * th = ggml_new_tensor_1d(lb_meta.get(), GGML_TYPE_F16, tensor->ne[1]);
+                    const char * sfx[5] = { "v", "u", "g", "l", "h" };
+                    ggml_tensor * ts[5] = { tv, tu, tg, tl, th };
+                    for (int q = 0; q < 5; ++q) {
+                        ggml_set_name(ts[q], (b + sfx[q]).c_str());
+                        gguf_add_tensor(ctx_outs[i_split].get(), ts[q]);
+                        lb_parts[i].push_back(b + sfx[q]);
+                    }
+                }
+            } else {
+                metadata[i].target_type = tensor->type;
+            }
+        }
+        metadata[i].requires_imatrix = !lb_ftype && tensor_requires_imatrix(tensor->name, metadata[i].target_type, ftype);
 
         if (params->imatrix) {
             metadata[i].remapped_imatrix_name = remap_imatrix(tensor->name, mapped);
@@ -1076,6 +1301,18 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
 
     size_t total_size_org = 0;
     size_t total_size_new = 0;
+
+    kc_search_state kc_st;
+    const bool kc_auto = params->ftype == LLAMA_FTYPE_MOSTLY_KC_AUTO;
+    if (kc_auto) {
+        kc_st.budget = ggml_kc_get_budget();
+        for (size_t k = 0; k < metadata.size(); ++k) if (kc_type(metadata[k].target_type)) kc_st.left += ggml_nelements(tensors[k]->tensor);
+        LLAMA_LOG_INFO("%s: Kolmogorov search over %" PRId64 " weights, budget %s\n", __func__, kc_st.left,
+            kc_st.budget > 0 ? format("%.0f s", kc_st.budget).c_str() : "unlimited");
+    } else {
+        ggml_kc_set_palette(nullptr, 0);
+        ggml_kc_set_search_seeds(256);
+    }
 
     std::vector<std::thread> workers;
     workers.reserve(nthread);
@@ -1151,7 +1388,7 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
                ggml_type_name(tensor->type));
 
         const ggml_type cur_type = tensor->type;
-        const ggml_type new_type = tm.target_type;
+        ggml_type new_type = tm.target_type;   // the Kolmogorov search may pick a shorter program
 
         // If we've decided to quantize to the same type the tensor is already
         // in then there's nothing to do.
@@ -1246,6 +1483,39 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
                 const int64_t nelements_matrix = tensor->ne[0] * tensor->ne[1];
                 const int64_t nchunk = (nelements_matrix + chunk_size - 1)/chunk_size;
                 const int64_t nthread_use = nthread > 1 ? std::max((int64_t)1, std::min((int64_t)nthread, nchunk)) : 1;
+
+                if (kc_auto && kc_type(new_type) && tensor->ne[2] == 1) {
+                    const bool sensitive = tm.category == tensor_category::OUTPUT || tm.category == tensor_category::TOKEN_EMBD ||
+                        tm.category == tensor_category::FFN_DOWN || category_is_attn_v(tm.category);
+                    new_type = kc_choose(kc_st, f32_data, nrows, n_per_row, sensitive, tensor->name);
+                }
+
+                std::vector<uint8_t> lb_blobs[10];
+                if (new_type == GGML_TYPE_LB) {
+                    const auto t0 = std::chrono::steady_clock::now();
+                    const double err = llama_littlebit_encode(f32_data, n_per_row, nrows, lb_rank[i], lb_itq, nthread, lb_blobs);
+                    new_size = ggml_row_size(GGML_TYPE_LB, n_per_row) * nrows;
+                    memset(new_data, 0, new_size);
+                    size_t parts = 0;
+                    for (auto & b : lb_blobs) parts += b.size();
+                    LLAMA_LOG_INFO("[littlebit rank %d, relative error %.3f, %.1f s] ", lb_rank[i], err,
+                        std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+                    LLAMA_LOG_INFO("size = %8.2f MiB -> %8.2f MiB\n", tensor_size/1024.0/1024.0, (new_size + parts)/1024.0/1024.0);
+                    total_size_org += tensor_size;
+                    total_size_new += new_size + parts;
+                    gguf_set_tensor_type(ctx_outs[cur_split].get(), metadata[i].name.c_str(), new_type);
+                    gguf_set_tensor_data(ctx_outs[cur_split].get(), metadata[i].name.c_str(), new_data);
+                    fout.write((const char *) new_data, new_size);
+                    zeros(fout, GGML_PAD(new_size, align) - new_size);
+                    for (size_t q = 0; q < lb_parts[i].size(); ++q) {
+                        const std::string & pn = lb_parts[i][q];
+                        GGML_ASSERT(gguf_get_tensor_size(ctx_outs[cur_split].get(), gguf_find_tensor(ctx_outs[cur_split].get(), pn.c_str())) == lb_blobs[q].size());
+                        gguf_set_tensor_data(ctx_outs[cur_split].get(), pn.c_str(), lb_blobs[q].data());
+                        fout.write((const char *) lb_blobs[q].data(), lb_blobs[q].size());
+                        zeros(fout, GGML_PAD(lb_blobs[q].size(), align) - lb_blobs[q].size());
+                    }
+                    continue;
+                }
 
                 // quantize each expert separately since they have different importance matrices
                 new_size = 0;

@@ -80,6 +80,19 @@ class StableDiffusionSizingTest {
     }
 
     @Test
+    fun `an explicit step budget is not clamped by a distilled checkpoint's default`() {
+        // A distilled checkpoint defaults to eight steps. That is the right default when the caller
+        // has no opinion, but it is not a ceiling on the ImageCraft field: typing 60 used to be
+        // silently reduced to eight, so the progress line said "at 8 steps" after the user set 60.
+        val sampling = StableDiffusion.plan("models/sd-turbo.safetensors", 16, 7f)
+        assertEquals(8, sampling.steps, "the model's own default stays short")
+        assertEquals(60, StableDiffusion.renderSteps(60, sampling.steps))
+        assertEquals(12, StableDiffusion.renderSteps(12, sampling.steps))
+        assertEquals(8, StableDiffusion.renderSteps(null, sampling.steps))
+        assertEquals(60, StableDiffusion.renderSteps(90, sampling.steps), "the engine's upper bound is 60")
+    }
+
+    @Test
     fun `no size asked for means the checkpoint's own default`() {
         val base = StableDiffusion.planSize("models/sd-v1-5.safetensors", null)
         assertEquals(512, base.width)

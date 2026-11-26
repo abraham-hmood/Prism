@@ -124,6 +124,10 @@ object DisplayPageFactory {
             // GameCraft takes a plain Context: a display can browse saved games and run the maker
             // on this phone, with its model gates evaluated on this device.
             SlotAssignment.GameCraft -> com.prism.launcher.gamecraft.GameCraftPageView(context)
+            // MeshCraft takes a plain Context: a display, and a panel in a headset, get the same
+            // two tabs. The procedural bench is arithmetic done on the device drawing the page; the
+            // prompt tab reads whatever models this device has active.
+            SlotAssignment.MeshCraft -> com.prism.launcher.meshcraft.MeshCraftPageView(context)
             SlotAssignment.ModelStore -> com.prism.launcher.ModelStorePageView(context)
             SlotAssignment.AgenticTools -> com.prism.launcher.agentic.AgenticToolsPageView(context)
             SlotAssignment.Wallet -> WalletPageView(context)
@@ -138,6 +142,7 @@ object DisplayPageFactory {
             SlotAssignment.TimeMachine -> com.prism.launcher.timemachine.TimeMachinePageView(context)
             SlotAssignment.Journal -> com.prism.launcher.journal.JournalPageView(context)
             SlotAssignment.Podcasts -> com.prism.launcher.podcasts.PodcastsPageView(context)
+            SlotAssignment.MalScan -> com.prism.launcher.security.MalScanPageView(context)
             // The store can be browsed from a television; publishing needs a file picker and is
             // therefore a phone or desktop action, which the page gates on its own.
             SlotAssignment.AppStore -> com.prism.launcher.appstore.AppStorePageView(context)
@@ -149,6 +154,8 @@ object DisplayPageFactory {
             // A television can inspect the same process table and files as the phone; the kill
             // result is reported on the page either way.
             SlotAssignment.TaskManager -> com.prism.launcher.taskmanager.TaskManagerPageView(context)
+            SlotAssignment.Wallpaper -> com.prism.launcher.wallpaper.WallpaperPageView(context)
+            SlotAssignment.Circuits -> com.prism.launcher.circuits.CircuitPageView(context)
 
             // The social surface is the one page whose constructor requires the launcher itself.
             SlotAssignment.NebulaSocial ->

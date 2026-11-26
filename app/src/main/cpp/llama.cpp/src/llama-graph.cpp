@@ -1561,6 +1561,8 @@ llm_graph_qkv llm_graph_context::build_qkv(
 }
 
 
+extern int32_t llama_prism_ffn_skip_every;
+
 ggml_tensor * llm_graph_context::build_ffn(
          ggml_tensor * cur,
          ggml_tensor * up,
@@ -1591,6 +1593,12 @@ ggml_tensor * llm_graph_context::build_ffn(
         }
         return false;
     };
+
+    // Prism's prefill layer skipping (llama_prism_set_prefill): while a prompt batch is processed, every Nth layer's
+    // feed-forward block contributes nothing -- the residual stream passes through -- and costs nothing.
+    if (llama_prism_ffn_skip_every > 1 && n_tokens > 1 && il >= 0 && il % llama_prism_ffn_skip_every == llama_prism_ffn_skip_every - 1) {
+        return ggml_scale(ctx0, cur, 0.0f);
+    }
 
     GGML_ASSERT(!up_s   || !up_b   || !up   || up->type   != GGML_TYPE_NVFP4);
     GGML_ASSERT(!gate_s || !gate_b || !gate || gate->type != GGML_TYPE_NVFP4);

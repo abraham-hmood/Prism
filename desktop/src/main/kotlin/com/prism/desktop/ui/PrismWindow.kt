@@ -429,11 +429,13 @@ private fun PageContent(
         PageId.DATASETCRAFT -> DatasetCraftPage()
         PageId.ASSETCRAFT -> AssetCraftPage()
         PageId.GAMECRAFT -> GameCraftPage()
+        PageId.MESHCRAFT -> MeshCraftPage()
         PageId.EMAIL_SERVER -> EmailServerPage()
         PageId.EMAIL_CLIENT -> EmailClientPage()
         PageId.TIME_MACHINE -> TimeMachinePage()
         PageId.JOURNAL -> JournalPage()
         PageId.PODCASTS -> PodcastsPage()
+        PageId.MALSCAN -> MalScanDesktopPage()
         PageId.APP_STORE -> AppStorePage()
         PageId.TASK_MANAGER -> TaskManagerPage()
         PageId.NORA_TOOLS -> NoraExtrasPage()
@@ -459,6 +461,7 @@ private fun PageContent(
         PageId.GAMES -> MinigamesPage()
         PageId.EDITOR -> EditorPage()
         PageId.SCIENCE -> SciencePage()
+        PageId.CIRCUITS -> CircuitPage()
         PageId.PROTEINS -> ProteinPage()
         PageId.LOCK -> LockPage()
         PageId.LYKE -> LykePage()
@@ -496,6 +499,7 @@ private fun railSlot(page: PageId): SlotAssignment = when (page) {
     PageId.WALLET, PageId.WALLET_EXTRAS -> SlotAssignment.Wallet
     PageId.EDITOR -> SlotAssignment.Editor
     PageId.SCIENCE, PageId.PROTEINS -> SlotAssignment.Science
+    PageId.CIRCUITS -> SlotAssignment.Circuits
     PageId.NOTIFICATIONS -> SlotAssignment.Notifications
     PageId.LANGUAGE -> SlotAssignment.Language
     PageId.GAMES, PageId.GAME_HOST -> SlotAssignment.Minigames
@@ -514,12 +518,14 @@ private fun railSlot(page: PageId): SlotAssignment = when (page) {
     PageId.TIME_MACHINE -> SlotAssignment.TimeMachine
     PageId.JOURNAL -> SlotAssignment.Journal
     PageId.PODCASTS -> SlotAssignment.Podcasts
+    PageId.MALSCAN -> SlotAssignment.MalScan
     PageId.APP_STORE -> SlotAssignment.AppStore
     PageId.TASK_MANAGER -> SlotAssignment.TaskManager
     PageId.MODELCRAFT -> SlotAssignment.ModelCraft
     PageId.DATASETCRAFT -> SlotAssignment.DatasetCraft
     PageId.ASSETCRAFT -> SlotAssignment.AssetCraft
     PageId.GAMECRAFT -> SlotAssignment.GameCraft
+    PageId.MESHCRAFT -> SlotAssignment.MeshCraft
     PageId.VIRTUALIZATION -> SlotAssignment.VirtualizationOs
     else -> SlotAssignment.Default
 }
@@ -560,11 +566,13 @@ enum class PageId(
     DATASETCRAFT("DatasetCraft", Icons.Filled.Storage),
     ASSETCRAFT("AssetCraft", Icons.Filled.SportsEsports),
     GAMECRAFT("GameCraft", Icons.Filled.SportsEsports),
+    MESHCRAFT("MeshCraft", Icons.Filled.ViewInAr),
     EMAIL_SERVER("Email server", Icons.Filled.Dns),
     EMAIL_CLIENT("Email", Icons.Filled.Mail),
     TIME_MACHINE("Time Machine", Icons.Filled.History),
     JOURNAL("Journal", Icons.Filled.MenuBook),
     PODCASTS("Podcasts", Icons.Filled.Podcasts),
+    MALSCAN("MalScan", Icons.Filled.Security),
     APP_STORE("App Store", Icons.Filled.Storefront),
     TASK_MANAGER("Task Manager", Icons.Filled.Build),
     NEBULA("Nebula", Icons.Filled.Groups),
@@ -598,6 +606,7 @@ enum class PageId(
     GAMES("Games", Icons.Filled.SportsEsports),
     EDITOR("Editor", Icons.Filled.Code),
     SCIENCE("Science", Icons.Filled.Biotech),
+    CIRCUITS("Circuits", Icons.Filled.Memory),
     PROTEINS("Proteins", Icons.Filled.Hub),
     LOCK("Lock", Icons.Filled.Lock),
     LYKE("Lyke", Icons.Filled.Videocam),

@@ -33,6 +33,13 @@ object AetherIpcClient {
     private var remote: Messenger? = null
     private var bound = false
 
+    /**
+     * How many screens hold the connection. Reference-counted because they overlap: the call screen
+     * starts over the conversation and is shown before the conversation is stopped, so a plain flag
+     * let the conversation's unbind cut the call's connection right after the call made it.
+     */
+    private var users = 0
+
     private val incomingHandler = Handler(Looper.getMainLooper()) { msg ->
         val b = msg.data
         when (msg.what) {
@@ -54,6 +61,17 @@ object AetherIpcClient {
             Ipc.MSG_CHAT_PROGRESS -> AetherChatState.progress(b.getString(Ipc.KEY_STATUS, ""))
             Ipc.MSG_CHAT_IDLE -> AetherChatState.markIdle()
             Ipc.MSG_CHAT_REVISION_BUMP -> AetherChatState.bumpRevision()
+            Ipc.MSG_POSE -> {
+                val angles = b.getFloatArray(Ipc.KEY_POSE_ANGLES); val gaze = b.getFloatArray(Ipc.KEY_POSE_GAZE)
+                val eyes = b.getFloatArray(Ipc.KEY_POSE_EYES); val face = b.getFloatArray(Ipc.KEY_POSE_FACE)
+                if (angles != null && gaze != null && eyes != null && face != null) AetherPoseBus.publish(AetherPoseBus.Pose(angles, gaze, eyes, face))
+            }
+            Ipc.MSG_LOCOMOTION -> b.getFloatArray(Ipc.KEY_LOCOMOTION)?.takeIf { it.size >= 3 }?.let { v ->
+                AetherPoseBus.publishLocomotion(AetherPoseBus.Locomotion(v[0], v[1], v[2] > 0.5f))
+            }
+            Ipc.MSG_BODY -> b.getFloatArray(Ipc.KEY_BODY)?.takeIf { it.size >= 4 }?.let { v ->
+                AetherPoseBus.publishBody(AetherPoseBus.Body(v[0], v[1], v[2], v[3], v.getOrElse(4) { 0f }))
+            }
         }
         true
     }
@@ -78,13 +96,33 @@ object AetherIpcClient {
     }
 
     fun bind(context: Context) {
-        if (bound) return
+        users++
+        if (users > 1 || bound) return
         val intent = Intent(context, AetherService::class.java)
         context.applicationContext.bindService(intent, connection, Context.BIND_AUTO_CREATE)
     }
 
+    /** Sends [what] with [data] to the service; dropped when it is not connected (a frame or two is not worth a queue). */
+    fun send(what: Int, data: android.os.Bundle? = null) {
+        val target = remote ?: return
+        try {
+            target.send(Message.obtain(null, what).apply { if (data != null) this.data = data })
+        } catch (e: RemoteException) {
+            // The service died; onServiceDisconnected will clear it.
+        }
+    }
+
+    /** Whether the service is connected (so [send] would deliver). */
+    fun isConnected(): Boolean = remote != null
+
     fun unbind(context: Context) {
-        if (!bound) return
+        if (users > 0) users--
+        if (users > 0) return
+        if (!bound) {
+            // Bound but not yet connected: still release the platform's binding.
+            try { context.applicationContext.unbindService(connection) } catch (e: IllegalArgumentException) { }
+            return
+        }
         try {
             remote?.send(Message.obtain(null, Ipc.MSG_UNREGISTER_CLIENT).apply { replyTo = clientMessenger })
         } catch (e: RemoteException) {

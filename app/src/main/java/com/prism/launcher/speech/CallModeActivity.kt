@@ -76,6 +76,27 @@ class CallModeActivity : PrismBaseActivity() {
     /** Everything said so far, so Sam's replies follow the conversation rather than each line. */
     private val history = mutableListOf<String>()
 
+    /** A call to Aether opens her senses: she sees through the chosen camera and hears through the chosen microphone. */
+    private val isAether: Boolean get() = speaker == PrismSettings.VOICE_SPEAKER_AETHER
+
+    /**
+     * Whether the recogniser takes its audio from her capture (Android 13+, see
+     * [com.prism.launcher.aether.AetherSenseCapture.openRecognizerTap]); turned off for the rest of
+     * the call the first time a recogniser refuses that, which hands it the microphone back.
+     */
+    private var feedRecognizer = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    /** The pipe the current recognition reads from, while one is open. */
+    private var recognizerTap: android.os.ParcelFileDescriptor? = null
+    /** Whether the current recognition has heard speech start (a refusal comes before that). */
+    private var heardSpeech = false
+    /** When the current recognition started (ms). */
+    private var listeningSince = 0L
+
+    /** The camera is asked for once when a call to Aether starts; the call goes on without it. */
+    private val cameraPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { _ -> openAetherSenses() }
+
     private val micPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
@@ -248,7 +269,26 @@ class CallModeActivity : PrismBaseActivity() {
             micPermission.launch(Manifest.permission.RECORD_AUDIO)
             return
         }
+        if (isAether && !com.prism.launcher.aether.AetherSenseCapture.hasCameraPermission(this)) {
+            cameraPermission.launch(Manifest.permission.CAMERA)
+        } else {
+            openAetherSenses()
+        }
         listen()
+    }
+
+    /** For a call to Aether: her senses open for the length of the call. */
+    private fun openAetherSenses() {
+        if (!isAether || state == State.ENDED) return
+        com.prism.launcher.aether.AetherSenseCapture.muted = muted
+        com.prism.launcher.aether.AetherSenseCapture.acquire(this, SENSE_OWNER)
+    }
+
+    /** Ends the current recognition's pipe, if it had one. */
+    private fun closeRecognizerTap() {
+        com.prism.launcher.aether.AetherSenseCapture.closeRecognizerTap()
+        runCatching { recognizerTap?.close() }
+        recognizerTap = null
     }
 
     private fun listen() {
@@ -282,7 +322,7 @@ class CallModeActivity : PrismBaseActivity() {
 
         recognizerInstance.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) = Unit
-            override fun onBeginningOfSpeech() = setStatus("Listening…")
+            override fun onBeginningOfSpeech() { heardSpeech = true; setStatus("Listening…") }
             override fun onRmsChanged(rmsdB: Float) = Unit
             override fun onBufferReceived(buffer: ByteArray?) = Unit
             override fun onEndOfSpeech() = setStatus("…")
@@ -290,6 +330,7 @@ class CallModeActivity : PrismBaseActivity() {
             override fun onEvent(eventType: Int, params: Bundle?) = Unit
 
             override fun onResults(results: Bundle?) {
+                closeRecognizerTap()
                 val said = results
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull()
@@ -308,7 +349,21 @@ class CallModeActivity : PrismBaseActivity() {
             }
 
             override fun onError(error: Int) {
+                val tapped = recognizerTap != null
+                closeRecognizerTap()
                 if (state == State.ENDED) return
+                // A recogniser that ignored the supplied audio and opened the microphone beside her
+                // capture can be handed silence: speech her capture heard but it never noticed.
+                val deaf = tapped && !heardSpeech && error in QUIET_ERRORS &&
+                    com.prism.launcher.aether.AetherSenseCapture.lastLoudAt > listeningSince
+                if (tapped && !heardSpeech && (error in REFUSED_SOURCE || deaf)) {
+                    // This recogniser will not read a supplied audio source: it gets the microphone
+                    // itself from now on, and Aether hears the call between its turns.
+                    PrismLogger.logWarning(TAG, "The recogniser refused Aether's audio (error $error); it opens the microphone itself")
+                    feedRecognizer = false
+                    listen()
+                    return
+                }
                 when (error) {
                     // Both mean "the caller said nothing yet", so the call waits rather than ending.
                     SpeechRecognizer.ERROR_NO_MATCH,
@@ -327,6 +382,17 @@ class CallModeActivity : PrismBaseActivity() {
             }
         })
 
+        heardSpeech = false
+        listeningSince = System.currentTimeMillis()
+        closeRecognizerTap()
+        val capture = com.prism.launcher.aether.AetherSenseCapture
+        // On a call to Aether the microphone is already hers: the recogniser reads the same audio.
+        // Otherwise (or once a recogniser refused that) it opens the microphone itself, and her
+        // capture pauses its microphone so the two do not fight over it.
+        val tap = if (isAether && feedRecognizer && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && capture.micOpen())
+            capture.openRecognizerTap() else null
+        recognizerTap = tap
+        if (isAether) capture.pauseMic(tap == null)
         runCatching {
             recognizerInstance.startListening(
                 Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -338,6 +404,12 @@ class CallModeActivity : PrismBaseActivity() {
                     // Ignored by an on-device engine (which is what we bind on 12+), and the
                     // closest thing to a privacy guarantee on older releases.
                     putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                    if (tap != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, tap)
+                        putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+                        putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, android.media.AudioFormat.ENCODING_PCM_16BIT)
+                        putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, com.prism.launcher.aether.AetherTuning.speechSampleRate)
+                    }
                 },
             )
         }.onFailure {
@@ -348,6 +420,8 @@ class CallModeActivity : PrismBaseActivity() {
     }
 
     private fun think(said: String) {
+        // Between turns the microphone is hers again (if the recogniser had to take it).
+        if (isAether) com.prism.launcher.aether.AetherSenseCapture.pauseMic(false)
         state = State.THINKING
         setStatus("Thinking…")
         history.add(said)
@@ -448,6 +522,8 @@ class CallModeActivity : PrismBaseActivity() {
         // The label is now carried by the colour, so it lives in the content description -- which is
         // the only place a screen reader was ever going to read it from anyway.
         muteButton.contentDescription = if (muted) "Unmute" else "Mute"
+        // Muted means the call cannot hear you, and that includes her.
+        com.prism.launcher.aether.AetherSenseCapture.muted = muted
         if (muted) {
             runCatching { recognizer?.cancel() }
             setStatus("Muted")
@@ -460,7 +536,33 @@ class CallModeActivity : PrismBaseActivity() {
         state = State.ENDED
         PrismSpeaker.stop()
         runCatching { recognizer?.cancel() }
+        closeAetherSenses()
         finish()
+    }
+
+    /** The call is over (or off screen): her senses close with it. */
+    private fun closeAetherSenses() {
+        closeRecognizerTap()
+        if (!isAether) return
+        com.prism.launcher.aether.AetherSenseCapture.pauseMic(false)
+        com.prism.launcher.aether.AetherSenseCapture.muted = false
+        com.prism.launcher.aether.AetherSenseCapture.release(SENSE_OWNER)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (isAether) com.prism.launcher.aether.AetherIpcClient.bind(this)
+        // Returning to a call that was put in the background: her senses reopen.
+        if (isAether && state != State.ENDED && state != State.IDLE) openAetherSenses()
+    }
+
+    override fun onStop() {
+        // A call screen that is not shown does not keep the camera: it closes until the call comes back.
+        if (isAether) {
+            closeAetherSenses()
+            com.prism.launcher.aether.AetherIpcClient.unbind(this)
+        }
+        super.onStop()
     }
 
     private fun setStatus(text: String) {
@@ -469,6 +571,7 @@ class CallModeActivity : PrismBaseActivity() {
 
     override fun onDestroy() {
         state = State.ENDED
+        closeAetherSenses()
         PrismSpeaker.stop()
         runCatching { recognizer?.destroy() }
         recognizer = null
@@ -477,6 +580,18 @@ class CallModeActivity : PrismBaseActivity() {
 
     companion object {
         private const val TAG = "PrismSpeech"
+
+        /** This screen's hold on Aether's senses (see AetherSenseCapture). */
+        private const val SENSE_OWNER = "call"
+
+        /** "Nothing was said": from a recogniser that cannot hear, also what refusing looks like. */
+        private val QUIET_ERRORS = setOf(SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+
+        /** What a recogniser answers when it will not read a supplied audio source. */
+        private val REFUSED_SOURCE = setOf(
+            SpeechRecognizer.ERROR_AUDIO, SpeechRecognizer.ERROR_CLIENT,
+            SpeechRecognizer.ERROR_RECOGNIZER_BUSY, SpeechRecognizer.ERROR_SERVER,
+        )
 
         const val EXTRA_SPEAKER = "speaker"
         const val EXTRA_NAME = "name"

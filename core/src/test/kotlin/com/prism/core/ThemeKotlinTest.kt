@@ -95,6 +95,32 @@ class ThemeKotlinTest {
     }
 
     @Test
+    fun `the generated code parses back into the same tree`() {
+        val root = tree(
+            """
+            <layout name="settings">
+              <column gap="8">
+                <text text="Hello &amp; welcome" color="@text" />
+                <row>
+                  <button label="Save" />
+                </row>
+              </column>
+            </layout>
+            """.trimIndent(),
+        )
+        val roundTrip = ThemeKotlin.parse(ThemeKotlin.layout(root)).getOrThrow()
+
+        assertEquals(ThemeXml.toXml(root), ThemeXml.toXml(roundTrip))
+    }
+
+    @Test
+    fun `malformed code is refused instead of saving a partial tree`() {
+        assertTrue(ThemeKotlin.parse("""ThemeNode("layout", children = mutableListOf(""").isFailure)
+        assertTrue(ThemeKotlin.parse("""ThemeNode("layout""").isFailure)
+        assertTrue(ThemeKotlin.parse("""ThemeNode("layout", attrs = linkedMapOf("a" "b"))""").isFailure)
+    }
+
+    @Test
     fun `labels prefer id then readable text`() {
         val root = tree("""<layout><card id="hero" text="ignored" /><text text="Welcome" /><row /></layout>""")
 

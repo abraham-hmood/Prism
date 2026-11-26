@@ -63,15 +63,19 @@ object PageCatalog {
         PrismPageEntry(SlotAssignment.DatasetCraft, "DatasetCraft", "\uD83D\uDDC2", 0xFF8AB66C.toInt()),
         PrismPageEntry(SlotAssignment.AssetCraft, "AssetCraft", "\uD83E\uDDCA", 0xFF5CC2C9.toInt()),
         PrismPageEntry(SlotAssignment.GameCraft, "GameCraft", "\uD83C\uDFAE", 0xFFB06CE0.toInt()),
+        PrismPageEntry(SlotAssignment.MeshCraft, "MeshCraft", "\uD83E\uDDEC", 0xFF6CE0C8.toInt()),
         PrismPageEntry(SlotAssignment.EmailServer, "Email server", "\uD83D\uDCEC", 0xFF5B8DEF.toInt()),
         PrismPageEntry(SlotAssignment.EmailClient, "Email", "\u2709", 0xFF5B8DEF.toInt()),
         PrismPageEntry(SlotAssignment.TimeMachine, "Time Machine", "\u23F1", 0xFF8A9BB0.toInt()),
         PrismPageEntry(SlotAssignment.Journal, "Journal", "\uD83D\uDCD3", 0xFFC98A5B.toInt()),
         PrismPageEntry(SlotAssignment.Podcasts, "Podcasts", "🎙", 0xFF9D4EDD.toInt()),
+        PrismPageEntry(SlotAssignment.MalScan, "MalScan", "🛡", 0xFF8EC5FF.toInt()),
         PrismPageEntry(SlotAssignment.AppStore, "App Store", "\uD83D\uDED2", 0xFF4FB08A.toInt()),
         PrismPageEntry(SlotAssignment.Helper, "Helper", "🤝", 0xFFE07B6C.toInt()),
         PrismPageEntry(SlotAssignment.Vpn, "VPN", "🛡", 0xFF5B8DEF.toInt()),
         PrismPageEntry(SlotAssignment.TaskManager, "Task Manager", "\u2699", 0xFF9A9AB0.toInt()),
+        PrismPageEntry(SlotAssignment.Wallpaper, "Wallpapers", "\uD83D\uDDBC", 0xFF7C6CF0.toInt()),
+        PrismPageEntry(SlotAssignment.Circuits, "Circuits", "⚡", 0xFF7CE2BB.toInt()),
     )
 
     /** The colour and glyph a plugin page gets. Distinct from every built-in mark. */

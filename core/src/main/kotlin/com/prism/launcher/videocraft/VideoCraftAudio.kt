@@ -84,10 +84,9 @@ data class AudioBuildResult(
  * ## The layering
  *
  * - Dialogue is spoken by the speech model and placed at each line's start.
- * - Ambience is per scene, synthesised from the location and mood.
- * - Music is per scene, and each scene's synth receives the tail of the previous scene's music so
- *   the score continues rather than restarting on a cut. This is the "conditioned on the tail"
- *   requirement; a procedural generator can honour it exactly by continuing phase and chord state.
+ * - Ambience is per scene, from the selected audio model; silence when none answers.
+ * - Music is per scene, from the selected audio model; silence when none answers. The old
+ *   procedural score is gone, so the track is never credited to a model that did not run.
  * - Every clip boundary gets a short equal-power crossfade, and dialogue ducks the music under it.
  *
  * ## Why the soundtrack is built in PCM
@@ -132,12 +131,13 @@ object VideoCraftAudio {
         speech: VideoCraftSpeech,
         voiceFor: (speaker: String) -> String? = { null },
         /**
-         * The clip chain's soundtrack: Prism Score only, and never a spoken line.
+         * The clip chain's soundtrack: never a spoken line, and no synthetic score.
          *
          * A FILM MADE FROM THE VIDEO TAB HAS NO VOICE. Its chain has no mouths, and that tab does not
          * require a speech model or an audio generator -- so opening either one here would be work the
          * user did not ask for, on models the gate said were not needed, for samples nothing shows.
-         * The built-in synth is deterministic and needs no model at all.
+         * The track is silence; VideoCraft no longer records a Prism Score placeholder as if it were
+         * a generated soundtrack.
          */
         scoreOnly: Boolean = false,
         onStage: (String) -> Unit = {},
@@ -173,12 +173,10 @@ object VideoCraftAudio {
             // the cut. This is why the length is sceneSamples + fadeSamples.
             val bedSamples = sceneSamples + fadeSamples
 
-            // Ambience: one bed per scene.
-            // Both beds go through the audio-model slot, not directly to ScoreSynth: selecting
-            // Prism Score, an imported model or the cloud entry is a real choice, and the built-in
-            // synth is only what that slot falls back to when no runnable engine answers.
+            // Ambience: one bed per scene. The clip route is silent; the frame route asks the
+            // selected audio model and gets silence when it has none. There is no synthetic bed.
             val ambience = crossfadeEdges(
-                if (scoreOnly) ScoreSynth.ambience(scene, bedSamples, project.seed)
+                if (scoreOnly) FloatArray(bedSamples)
                 else VideoCraftAudioModel.ambience(scene, bedSamples, project.seed),
                 fadeSamples,
             )
@@ -186,7 +184,7 @@ object VideoCraftAudio {
 
             // Music: continues from the previous scene's tail.
             val music = crossfadeEdges(
-                if (scoreOnly) ScoreSynth.music(scene, bedSamples, project.seed, previousTail)
+                if (scoreOnly) FloatArray(bedSamples)
                 else VideoCraftAudioModel.music(scene, bedSamples, project.seed, previousTail),
                 fadeSamples,
             )
@@ -414,157 +412,21 @@ object VideoCraftAudio {
 }
 
 /**
- * The built-in `Prism Score` audio generator.
- *
- * Deterministic synthesis rather than a neural music model: chord pads, a bass pulse, a sparse
- * arpeggio and filtered noise for ambience, all chosen from the scene's mood and description. The
- * point is that a scene always gets a score in the right key and tempo, and that consecutive
- * scenes continue from the previous tail rather than restarting, which is the behaviour the audio
- * model slot exists to provide. A downloaded model can replace this later through
- * [VideoCraftAudioModel]; the rest of the soundtrack builder does not change.
- */
-object ScoreSynth {
-
-    fun music(scene: Scene, samples: Int, seed: Long, tail: FloatArray): FloatArray {
-        val out = FloatArray(samples)
-        val rng = Rng(seed xor scene.slug.hashCode().toLong() xor scene.mood.hashCode().toLong())
-        val mood = scene.mood.lowercase()
-        val minor = mood.contains("dark") || mood.contains("tense") || mood.contains("restless") ||
-            mood.contains("sad") || mood.contains("hushed")
-        val tempo = when {
-            mood.contains("fast") || mood.contains("action") -> 128.0
-            mood.contains("restless") -> 104.0
-            mood.contains("warm") -> 76.0
-            else -> 88.0
-        }
-        val beat = 60.0 / tempo
-        val root = 48 + (rng.nextInt(7) - 3)
-        val scale = if (minor) intArrayOf(0, 3, 5, 7, 10) else intArrayOf(0, 2, 4, 7, 9)
-        val chordRoot = root + scale[rng.nextInt(scale.size)]
-        val third = if (minor) 3 else 4
-        val fifth = 7
-
-        fun freq(semitone: Int) = 440.0 * Math.pow(2.0, (semitone - 69) / 12.0)
-
-        val padFreqs = doubleArrayOf(
-            freq(chordRoot), freq(chordRoot + third), freq(chordRoot + fifth),
-            freq(chordRoot + 12),
-        )
-        // Each scene gets a phase derived from the previous tail, so the pad glides across a cut
-        // instead of restarting at zero and clicking.
-        var phaseA = if (tail.isNotEmpty()) tail[0] * 0.02 else rng.nextDouble()
-        var phaseB = if (tail.size > 8) tail[8] * 0.02 else rng.nextDouble()
-        var phaseC = if (tail.size > 16) tail[16] * 0.02 else rng.nextDouble()
-        val padPhase = doubleArrayOf(phaseA, phaseB, phaseC, 0.0)
-
-        val beats = samples / (beat * VideoCraftAudio.SAMPLE_RATE)
-        for (i in 0 until samples) {
-            val t = i.toDouble() / VideoCraftAudio.SAMPLE_RATE
-            val beatPos = t / beat
-            var v = 0.0
-
-            // Chord pad: slow attack at the scene start, gentle detune.
-            val padEnv = min(1.0, t / 0.9) * (1.0 - 0.15 * (t / max(0.1, samples / VideoCraftAudio.SAMPLE_RATE.toDouble())))
-            for (k in padFreqs.indices) {
-                padPhase[k] += 2 * PI * padFreqs[k] * (1.0 + 0.0015 * k) / VideoCraftAudio.SAMPLE_RATE
-                v += sin(padPhase[k]) * 0.075 * padEnv
-            }
-
-            // Bass: one note per bar, with a soft attack.
-            val bar = (beatPos / 4).toInt()
-            val bassNote = chordRoot - 12 + scale[bar % scale.size]
-            val bassEnv = exp(-((beatPos % 4) * 0.55))
-            v += sin(2 * PI * freq(bassNote) * t) * 0.12 * bassEnv
-
-            // Arpeggio: sparse, only on some beats, so it does not crowd dialogue.
-            if ((beatPos.toInt() % 2) == 0) {
-                val step = scale[(beatPos.toInt() / 2) % scale.size]
-                val env = exp(-((beatPos % 1) * 6.0)) * 0.5
-                v += sin(2 * PI * freq(chordRoot + 12 + step) * t) * 0.045 * env
-            }
-
-            // A soft kick on the bar, and a brushed tick on the backbeat.
-            val barT = (beatPos % 1.0)
-            v += sin(2 * PI * 54 * t) * exp(-barT * 18.0) * 0.09
-            if ((beatPos % 2).toInt() == 1) {
-                v += (rng.nextDouble() - 0.5) * exp(-barT * 25.0) * 0.035
-            }
-            out[i] = v.toFloat()
-        }
-        return out
-    }
-
-    fun ambience(scene: Scene, samples: Int, seed: Long): FloatArray {
-        val out = FloatArray(samples)
-        val rng = Rng(seed xor scene.location.hashCode().toLong() xor 0xBEEF)
-        val text = (scene.summary + " " + scene.location + " " + scene.mood).lowercase()
-        val rain = text.contains("rain") || text.contains("storm")
-        val wind = text.contains("wind") || text.contains("ridge") || text.contains("field")
-        val room = text.contains("room") || text.contains("interior") || text.contains("warm")
-        val water = text.contains("water") || text.contains("river") || text.contains("sea")
-        var lp = 0.0
-        var lp2 = 0.0
-        val cutoff = if (rain) 0.55 else if (wind) 0.08 else 0.18
-        val sampleRate = VideoCraftAudio.SAMPLE_RATE
-        for (i in 0 until samples) {
-            val t = i.toDouble() / sampleRate
-            val white = rng.nextDouble() - 0.5
-            lp += (white - lp) * cutoff
-            lp2 += (lp - lp2) * 0.04
-            var v = lp2 * 0.9
-            if (wind) {
-                v *= 0.55 + 0.45 * sin(2 * PI * 0.11 * t + 1.3)
-                v += sin(2 * PI * 0.05 * t) * 0.02
-            }
-            if (room) {
-                v *= 0.5
-                v += sin(2 * PI * 60 * t) * 0.012
-            }
-            if (water) {
-                v += sin(2 * PI * (0.19 + 0.04 * sin(t * 0.3)) * t) * 0.02
-            }
-            if (rain && rng.nextDouble() < 0.00035) {
-                // Individual droplets, so rain is not just a noise wash.
-                val drop = rng.nextDouble() * 0.06
-                v += drop
-            }
-            out[i] = v.toFloat()
-        }
-        // Bird calls for outdoor scenes, as short descending chirps.
-        if (!room && !rain && rng.nextDouble() < 0.8) {
-            val calls = 1 + rng.nextInt(3)
-            repeat(calls) {
-                val at = (rng.nextDouble() * samples * 0.8).toInt()
-                val len = (0.12 * sampleRate).toInt()
-                val f0 = 1800.0 + rng.nextDouble() * 1600
-                for (j in 0 until min(len, samples - at)) {
-                    val p = j.toDouble() / len
-                    val f = f0 * (1.0 - 0.35 * p)
-                    out[at + j] += (sin(2 * PI * f * j / sampleRate) * exp(-p * 4) * 0.05).toFloat()
-                }
-            }
-        }
-        return out
-    }
-}
-
-/**
  * The soundtrack model slot.
  *
- * A downloaded audio generation model would plug in here. The built-in is used when the slot holds
- * `builtin:prism-score`, a local file that this build cannot drive, or a cloud endpoint without a
- * compatible audio route. Keeping the choice in one object means the page can name what actually
- * played rather than what was selected.
+ * A downloaded audio generation model plugs in here. When none can render a bed, the answer is
+ * silence -- not a deterministic synth credited as if a model wrote it. Keeping the choice in one
+ * object means the page names what actually played rather than what was selected.
  */
 object VideoCraftAudioModel {
 
     fun describeSelection(): String {
         val path = PrismSettings.getLocalAudioGenModelPath()
         return when {
-            path == PrismSettings.BUILTIN_AUDIO_GEN -> "Prism Score (built-in)"
+            path == PrismSettings.BUILTIN_AUDIO_GEN -> "No audio generator selected"
             // A model that is selected is named by what it will actually be asked for, which is what
-            // VideoCraftAudioGen answers: the cloud model id, the ONNX file, or the reason it cannot be
-            // called and Prism Score will write the bed instead.
+            // VideoCraftAudioGen answers: the cloud model id, the ONNX file, or the reason it cannot
+            // be called and this bed stays silent.
             path == PrismSettings.CLOUD_MODEL_SENTINEL -> VideoCraftAudioGen.describe()
             path.isNotEmpty() -> File(path).name + " · " + VideoCraftAudioGen.describe()
             else -> "No audio generator selected"
@@ -572,7 +434,7 @@ object VideoCraftAudioModel {
     }
 
     /**
-     * The music bed, from the selected model when it can render one and [ScoreSynth] when it cannot.
+     * The music bed, from the selected model when it can render one and silence when it cannot.
      *
      * The prompt is the scene's own description rather than a genre list: a music model asked for "a
      * hushed ridge at dawn, the traveller alone" writes something that belongs to that scene, which is
@@ -580,11 +442,11 @@ object VideoCraftAudioModel {
      */
     fun music(scene: Scene, samples: Int, seed: Long, tail: FloatArray): FloatArray =
         VideoCraftAudioGen.render(scorePrompt(scene, "music"), samples.toFloat() / VideoCraftAudio.SAMPLE_RATE, seed)
-            ?: ScoreSynth.music(scene, samples, seed, tail)
+            ?: FloatArray(samples)
 
     fun ambience(scene: Scene, samples: Int, seed: Long): FloatArray =
         VideoCraftAudioGen.render(scorePrompt(scene, "ambience"), samples.toFloat() / VideoCraftAudio.SAMPLE_RATE, seed)
-            ?: ScoreSynth.ambience(scene, samples, seed)
+            ?: FloatArray(samples)
 
     /** One line describing the bed a scene needs, for a model to render. */
     private fun scorePrompt(scene: Scene, kind: String): String {
@@ -594,35 +456,3 @@ object VideoCraftAudioModel {
     }
 }
 
-/** A formant-based stand-in used when a speech model is selected but cannot be opened. */
-object FallbackVoice {
-
-    fun say(text: String): SpeechClip {
-        val rate = VideoCraftAudio.SAMPLE_RATE
-        val words = text.split(Regex("\\s+")).filter { it.isNotBlank() }
-        val perWord = (0.28 * rate).toInt()
-        val samples = FloatArray(max(perWord, words.size * perWord))
-        val rng = Rng(text.hashCode().toLong())
-        var at = 0
-        for (word in words) {
-            val syllables = max(1, word.length / 3)
-            for (s in 0 until syllables) {
-                val vowel = 220.0 + rng.nextDouble() * 160 + s * 12
-                val len = perWord / syllables
-                for (i in 0 until len) {
-                    if (at + i >= samples.size) break
-                    val p = i.toDouble() / len
-                    val env = sin(PI * p).let { it * it } * 0.16
-                    val t = i.toDouble() / rate
-                    samples[at + i] = (
-                        sin(2 * PI * vowel * t) * 0.6 +
-                            sin(2 * PI * vowel * 2 * t) * 0.22 +
-                            sin(2 * PI * vowel * 3 * t) * 0.1
-                        ).toFloat() * env.toFloat()
-                }
-                at += len
-            }
-        }
-        return SpeechClip(samples, rate)
-    }
-}

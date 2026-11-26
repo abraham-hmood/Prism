@@ -296,6 +296,13 @@ object PrismMeshService {
                 // nothing, and one that has either starts its HTTP listener on the first round.
                 runCatching { com.prism.launcher.speech.KokoroMeshShare.announce() }
 
+                // Re-announce wallpaper listings for peers that joined after the seller opened
+                // the page. Small metadata, same cadence as the compute and model shops.
+                if (now - lastWallpaperAnnounce > WALLPAPER_ANNOUNCE_INTERVAL_MS) {
+                    lastWallpaperAnnounce = now
+                    runCatching { com.prism.launcher.wallpaper.WallpaperMarket.announceMine() }
+                }
+
                 // IDLE IS THIRTY SECONDS, NOT FIVE. A phone with no Prism peer on the network --
                 // the ordinary case -- used to wake the Wi-Fi radio twelve times a minute, all
                 // day, for a discovery packet nobody answered. The lease is 45 seconds, so these
@@ -369,6 +376,10 @@ object PrismMeshService {
     private var lastComputeAnnounce = 0L
     private val COMPUTE_ANNOUNCE_INTERVAL_MS = 5 * 60 * 1000L
 
+    /** When this device last offered its wallpaper listings. */
+    private var lastWallpaperAnnounce = 0L
+    private val WALLPAPER_ANNOUNCE_INTERVAL_MS = 5 * 60 * 1000L
+
     /** Stops the listener/gossip loops and releases the socket, so toggling the setting off takes effect immediately rather than only on next process start. */
     fun stop() {
         // Say goodbye while the socket is still usable. A clean shutdown removing itself at once
@@ -433,8 +444,14 @@ object PrismMeshService {
         if (localIps().contains(peerIp)) return
 
         val now = System.currentTimeMillis()
-        val command = data[5]
-        val payload = String(data, 6, data.size - 6)
+        // EVERY PACKET PASSES THROUGH THE SEAL FIRST (see com.prism.core.MeshSeal). What comes out is
+        // the feature opcode and payload a sealed packet carried; handshake traffic, forgeries,
+        // replays and unencrypted feature packets come out as null and stop here.
+        val opened = com.prism.core.MeshSeal.inbound(
+            peerIp, packet.port, data[5], data.copyOfRange(6, data.size), sealSender,
+        ) ?: return
+        val command = opened.first
+        val payload = String(opened.second)
 
         val announcement = PrismNodeWire.parse(payload)
         val knownNodeId = announcement?.nodeId ?: activePeers[peerIp]?.nodeId.orEmpty()
@@ -493,6 +510,18 @@ object PrismMeshService {
             P2pModelRegistry.OPCODE_MODEL_ANNOUNCE -> handleModelAnnounce(payload, peerIp)
             P2pModelListings.OPCODE_LISTINGS -> P2pModelListings.ingestFromPeer(peerIp, payload)
             P2pCoinOffers.OPCODE_OFFERS -> P2pCoinOffers.ingestFromPeer(peerIp, payload)
+
+            // The wallpaper shop. The listing is metadata and previews; chunks read or write a
+            // file, so they are kept off the socket's dispatch thread.
+            com.prism.launcher.wallpaper.WallpaperMarket.OPCODE_LISTING ->
+                com.prism.launcher.wallpaper.WallpaperMarket.onListing(peerIp, payload)
+            com.prism.launcher.wallpaper.WallpaperMarket.OPCODE_GET -> {
+                Thread({
+                    com.prism.launcher.wallpaper.WallpaperMarket.onGet(peerIp, payload)
+                }, "wallpaper-get").apply { isDaemon = true }.start()
+            }
+            com.prism.launcher.wallpaper.WallpaperMarket.OPCODE_DATA ->
+                com.prism.launcher.wallpaper.WallpaperMarket.onData(payload)
 
             // A buyer asking this device to re-check a model it is selling. Handled off the
             // dispatch thread because it makes two blocking HTTP calls, and this thread is the one
@@ -619,6 +648,26 @@ object PrismMeshService {
                 com.prism.launcher.trusted.TrustedDevices.onPresence(peerIp, payload)
             }
 
+            // MalScan: signed positive hits from other devices, and requests for everything held.
+            // Both verify signatures or build a reply, so both leave the dispatch thread.
+            com.prism.launcher.malscan.MalScanMesh.OPCODE_REPORT -> {
+                Thread({ com.prism.launcher.malscan.MalScanMesh.onReport(peerIp, payload) }, "malscan-report").apply { isDaemon = true }.start()
+            }
+            com.prism.launcher.malscan.MalScanMesh.OPCODE_SYNC -> {
+                Thread({ com.prism.launcher.malscan.MalScanMesh.onSync(peerIp) }, "malscan-sync").apply { isDaemon = true }.start()
+            }
+
+            // MeshChat: identity cards, end-to-end encrypted messages, and their acknowledgements.
+            // Cards verify two signatures and messages do a Kyber decapsulation, so off the thread.
+            com.prism.launcher.meshchat.MeshChat.OPCODE_CARD -> {
+                Thread({ com.prism.launcher.meshchat.MeshChat.onCard(peerIp, payload) }, "meshchat-card").apply { isDaemon = true }.start()
+            }
+            com.prism.launcher.meshchat.MeshChat.OPCODE_MSG -> {
+                Thread({ com.prism.launcher.meshchat.MeshChat.onMessage(peerIp, payload) }, "meshchat-msg").apply { isDaemon = true }.start()
+            }
+            com.prism.launcher.meshchat.MeshChat.OPCODE_ACK ->
+                com.prism.launcher.meshchat.MeshChat.onAck(payload)
+
             com.prism.launcher.messaging.SmsRelay.OPCODE_SMS -> {
                 // THE RECEIVE SIDE OF THE SETTING. The preference existed and was read by the
                 // sender's receiver, but nothing wrote it and nothing checked it here, so a
@@ -712,6 +761,9 @@ object PrismMeshService {
             }
 
             com.prism.launcher.aether.AetherMeshSync.OPCODE_AETHER_ANNOUNCE -> handleAetherAnnounce(payload, peerIp)
+            // Other devices' Aethers in the shared city: where they stand, what they wear, how they walk.
+            com.prism.launcher.aether.AetherMeshPresence.OPCODE_AETHER_PRESENCE ->
+                com.prism.launcher.aether.AetherMeshPresence.onPresence(peerIp, payload)
             com.prism.launcher.social.NebulaMeshSync.OPCODE_NEBULA_ANNOUNCE -> handleNebulaAnnounce(payload, peerIp)
 
             // A desktop or phone offering its Kokoro / voice-cloning models. The announcement is
@@ -1176,29 +1228,34 @@ object PrismMeshService {
         }
         meshScope.launch {
             try {
-                val payloadBytes = payload.toByteArray()
-                val data = ByteArray(6 + payloadBytes.size)
-                PROTOCOL_HEADER.toByteArray().copyInto(data)
-                data[5] = command
-                payloadBytes.copyInto(data, 6)
-                
                 // Track sending time for latency measurement
                 if ((command == 0x01.toByte() || command == 0x02.toByte() || command == 0x08.toByte()) &&
                     pendingRequests.size < MAX_PENDING_REQUESTS
                 ) {
                     pendingRequests["$targetIp:$command"] = System.currentTimeMillis()
                 }
-                
-                val packet = DatagramPacket(data, data.size, InetAddress.getByName(targetIp), targetPort)
-                val target = socket
-                if (target == null) {
-                    noteSendFailure("socket is not open (mesh stopped or never started)")
-                    return@launch
-                }
-                target.send(packet)
+                com.prism.core.MeshSeal.outbound(targetIp, targetPort, command, payload.toByteArray(), sealSender)
             } catch (e: Exception) {
                 noteSendFailure(e.message ?: e.javaClass.simpleName)
             }
+        }
+    }
+
+    /** The socket write underneath MeshSeal: header, opcode, body, nothing else. */
+    private val sealSender = com.prism.core.MeshSeal.RawSender { ip, port, opcode, body ->
+        val target = socket
+        if (target == null) {
+            noteSendFailure("socket is not open (mesh stopped or never started)")
+            return@RawSender
+        }
+        try {
+            val data = ByteArray(6 + body.size)
+            PROTOCOL_HEADER.toByteArray().copyInto(data)
+            data[5] = opcode
+            body.copyInto(data, 6)
+            target.send(DatagramPacket(data, data.size, InetAddress.getByName(ip), port))
+        } catch (e: Exception) {
+            noteSendFailure(e.message ?: e.javaClass.simpleName)
         }
     }
 

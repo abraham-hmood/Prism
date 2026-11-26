@@ -88,7 +88,12 @@ function(prism_add_stable_diffusion bridge_target bridge_source)
     endif()
 
     add_library(${bridge_target} SHARED "${bridge_source}")
-    target_include_directories(${bridge_target} PRIVATE "${PRISM_SD_DIR}/include")
+    target_include_directories(${bridge_target} PRIVATE
+        "${PRISM_SD_DIR}/include"
+        # sd_bridge also defines a ggml pseudo-device (Prism Swap for video inference), which needs
+        # ggml's internal device/buffer-type structs. Public ggml headers do not expose them.
+        "${PRISM_GGML_SOURCE_DIR}/ggml/src"
+    )
     foreach (jni_dir ${ARGN})
         target_include_directories(${bridge_target} PRIVATE "${jni_dir}")
     endforeach()

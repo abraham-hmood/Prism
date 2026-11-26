@@ -2242,7 +2242,7 @@ void StableDiffusionGGML::report_sample_progress(int step,
         float step_seconds = last_progress_us != nullptr && *last_progress_us > 0
                                  ? (now - *last_progress_us) / 1000000.f
                                  : 0.f;
-        pretty_progress(showstep, (int)total_steps, step_seconds);
+        pretty_sample_progress(showstep, (int)total_steps, step_seconds);
         if (last_progress_us != nullptr) {
             *last_progress_us = now;
         }
@@ -2438,7 +2438,7 @@ sd::Tensor<float> StableDiffusionGGML::sample(const std::shared_ptr<DiffusionMod
         }
 
         if (step == 1 || step == -1) {
-            pretty_progress(0, (int)steps, 0);
+            pretty_sample_progress(0, (int)steps, 0);
             last_progress_us = ggml_time_us();
         }
 

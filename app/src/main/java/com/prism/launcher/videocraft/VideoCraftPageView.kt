@@ -27,6 +27,7 @@ import android.widget.VideoView
 import androidx.core.content.FileProvider
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.prism.launcher.LauncherActivity
 import com.prism.launcher.PrismSettings
 import com.prism.launcher.SettingsActivity
 import com.prism.launcher.nora.IosUi
@@ -55,6 +56,8 @@ class VideoCraftPageView(context: Context) : FrameLayout(context), com.prism.lau
     private var scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var observeJob: Job? = null
     private var wasRunning = false
+    /** The last aggregate visibility this page saw, so a layout pass cannot rebuild it twice. */
+    private var lastAggregatedVisible: Boolean? = null
 
     private val content = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
@@ -136,11 +139,22 @@ class VideoCraftPageView(context: Context) : FrameLayout(context), com.prism.lau
 
     override fun onVisibilityAggregated(isVisible: Boolean) {
         super.onVisibilityAggregated(isVisible)
-        // A PAGE THAT COMES BACK EMPTY REBUILDS ITSELF. No creator open means the library is what
-        // belongs on screen, and the second clause covers the state this fixed: the view tree emptied
-        // behind the page's back by an offload or a half-finished rebuild, leaving a bare background
-        // that only a swipe away and back would repair.
-        if (isVisible && (creator == null || content.childCount == 0)) showLibrary()
+        // THE LIBRARY IS NOT REBUILT FROM HERE. This callback is delivered while the pager is
+        // laying the page out, and `showLibrary` removes every child before adding new ones. Doing
+        // that on the first visible pass left the page with an empty, black content view until it
+        // was swiped away and back -- and switching tabs did the same, because the rebuild's own
+        // layout pass delivered the callback again and started another rebuild.
+        //
+        // Only an ACTUAL visibility change is interesting, and even then only if the tree is
+        // genuinely empty (a page that was offloaded before it finished building). A page that
+        // already has content is left exactly as it is.
+        if (isVisible == lastAggregatedVisible) return
+        lastAggregatedVisible = isVisible
+        if (isVisible && content.childCount == 0) {
+            content.post {
+                if (isAttachedToWindow && content.childCount == 0) showLibrary()
+            }
+        }
     }
 
     /**
@@ -720,6 +734,14 @@ class VideoCraftPageView(context: Context) : FrameLayout(context), com.prism.lau
             VideoCraftModels.summary(VideoCraftModels.Kind.VIDEO)
         else VideoCraftModels.summary(VideoCraftModels.Kind.IMAGE)
         column.addView(note("Generating with $generating"))
+        if (mode == VideoCraftModels.MODE_VIDEO) {
+            // A clip model has a fixed take length. Long scenes are split automatically; saying so
+            // here keeps the clips-per-scene field from looking ignored.
+            val take = VideoCraftVideoRouter.create()?.maxFrames() ?: Int.MAX_VALUE
+            if (take != Int.MAX_VALUE) {
+                column.addView(note("A take is at most $take frames; longer scenes are split automatically."))
+            }
+        }
 
         // ── FRAMES CHAIN ONLY ────────────────────────────────────────────────────
         // The clip chain has no voice and no mixer: its take plays over a Prism Score bed. The
@@ -798,6 +820,12 @@ class VideoCraftPageView(context: Context) : FrameLayout(context), com.prism.lau
         videoPanel = videoCard()
         column.addView(videoPanel)
 
+        column.addView(pill("Export ComfyUI").apply {
+            setOnClickListener { exportComfy() }
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(48),
+        ).apply { setMargins(dp(16), dp(18), dp(16), dp(0)) })
+
         createButton = pill(
             if (existing?.incomplete == true) "Resume" else "Create film",
             accent = true,
@@ -807,10 +835,101 @@ class VideoCraftPageView(context: Context) : FrameLayout(context), com.prism.lau
         createButton?.setOnClickListener { startRender() }
         column.addView(createButton, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(52),
-        ).apply { setMargins(dp(16), dp(18), dp(16), dp(0)) })
+        ).apply { setMargins(dp(16), dp(8), dp(16), dp(0)) })
 
         renderRunState(VideoCraftRuns.state.value)
         if (project.complete) showVideo(project)
+    }
+
+    /**
+     * Saves the current form as a ComfyUI API prompt.
+     *
+     * The export is a snapshot: it reads the same widgets Create reads, but it does not save the
+     * project or remember the values as last-used settings. Exporting a draft must not turn it into
+     * a render the user did not ask for.
+     */
+    private fun exportComfy() {
+        if (VideoCraftRuns.state.value.running) {
+            Toast.makeText(context, "Wait for the render to finish before exporting", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val project = exportProjectSnapshot()
+        val export = VideoCraftComfy.build(
+            project,
+            mode,
+            characterSwitch?.isChecked ?: PrismSettings.getVideoCraftCharacterInjection(),
+        )
+        val onResult: (Uri?) -> Unit = { uri ->
+            if (uri != null) {
+                val written = runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { stream ->
+                        stream.write(export.json.toByteArray(Charsets.UTF_8))
+                    } ?: error("No output stream")
+                }.isSuccess
+                Toast.makeText(
+                    context,
+                    if (written) "ComfyUI script saved" else "Could not save the ComfyUI script",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
+        val activity = context as? android.app.Activity
+        when (activity) {
+            is LauncherActivity -> activity.createDocument(export.fileName, onResult)
+            is VideoCraftActivity -> activity.createDocument(export.fileName, onResult)
+            else -> Toast.makeText(context, "Could not open the save dialog here", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun exportProjectSnapshot(): VideoCraftProject {
+        val base = currentProject ?: VideoCraftProject.fromSettings()
+        val project = VideoCraftProject.fromJson(base.toJson())
+        project.prompt = promptField?.text?.toString()?.trim().orEmpty()
+        project.style = styleField?.text?.toString()?.trim().orEmpty()
+        project.videoType = VideoCraftStyles.labels
+            .getOrNull(videoTypeSpinner?.selectedItemPosition ?: 0)
+            ?: VideoCraftStyles.none.label
+        project.durationSeconds = (durationField?.text?.toString()?.toFloatOrNull() ?: 20f)
+            .coerceIn(2f, 600f)
+        project.width = (widthField?.text?.toString()?.toIntOrNull() ?: 768).coerceIn(128, 2160)
+        project.height = (heightField?.text?.toString()?.toIntOrNull() ?: 432).coerceIn(128, 2160)
+        project.fps = (fpsField?.text?.toString()?.toIntOrNull() ?: 24).coerceIn(8, 60)
+        project.keyframesPerSecond = (keyframesField?.text?.toString()?.toFloatOrNull() ?: project.keyframesPerSecond)
+            .coerceIn(0.5f, 12f)
+        project.denoise = (denoiseField?.text?.toString()?.toFloatOrNull() ?: project.denoise)
+            .coerceIn(0.05f, 0.95f)
+        project.clipThreshold = (thresholdField?.text?.toString()?.toFloatOrNull() ?: project.clipThreshold)
+            .coerceIn(0f, 1f)
+        project.adaptive = adaptiveSwitch?.isChecked ?: true
+        project.manualKeyframesPerClip = (manualKeyframesField?.text?.toString()?.toIntOrNull() ?: 3)
+            .coerceIn(1, 12)
+        project.manualClipsPerScene = (manualClipsField?.text?.toString()?.toIntOrNull() ?: 1)
+            .coerceIn(1, 12)
+        scopeSpinner?.let { spinner ->
+            project.audioScope = if (spinner.selectedItemPosition == 1) {
+                PrismSettings.AUDIO_SCOPE_SCENE
+            } else PrismSettings.AUDIO_SCOPE_SHOT
+        }
+        project.noDialogue = if (mode == VideoCraftModels.MODE_VIDEO) true
+            else noDialogueSwitch?.isChecked ?: false
+        project.autoVoices = autoVoiceSwitch?.isChecked ?: project.autoVoices
+        if (autoVoiceSwitch != null) {
+            project.voiceIds.clear()
+            project.voiceIds.addAll(chosenVoices)
+        }
+        project.dialogueVolume = dialogueRow?.value?.invoke() ?: project.dialogueVolume
+        project.musicVolume = musicRow?.value?.invoke() ?: project.musicVolume
+        project.ambienceVolume = ambienceRow?.value?.invoke() ?: project.ambienceVolume
+        project.imageSteps = (stepsField?.text?.toString()?.toIntOrNull() ?: 20).coerceIn(1, 60)
+        project.imageGuidance = (guidanceField?.text?.toString()?.toFloatOrNull() ?: 7f)
+            .coerceIn(0f, 20f)
+        project.interpolationQuality =
+            (flowQualityField?.text?.toString()?.toIntOrNull() ?: project.interpolationQuality).coerceIn(1, 3)
+        project.seed = (seedField?.text?.toString()?.toLongOrNull() ?: 1L)
+        project.temperature = (temperatureField?.text?.toString()?.toFloatOrNull() ?: 0.7f)
+            .coerceIn(0f, 2f)
+        project.maxScenes = (maxScenesField?.text?.toString()?.toIntOrNull() ?: 8).coerceIn(1, 12)
+        return project
     }
 
     private fun startRender() {
@@ -900,8 +1019,13 @@ class VideoCraftPageView(context: Context) : FrameLayout(context), com.prism.lau
         project.status = if (project.outputPath.isNotEmpty()) VideoCraftProject.STATUS_DRAFT
             else project.status
         VideoCraftStore.save(project)
+        val startedAt = System.currentTimeMillis()
+        renderStartedAt = startedAt
+        currentProgress = 0f
         VideoCraftRuns.publish(
-            VideoCraftRuns.State(projectId = project.id, running = true, stage = "Starting"),
+            VideoCraftRuns.State(
+                projectId = project.id, running = true, stage = "Starting", startedAt = startedAt,
+            ),
         )
         createButton?.isEnabled = false
         progressPanel?.visibility = View.VISIBLE
@@ -930,6 +1054,8 @@ class VideoCraftPageView(context: Context) : FrameLayout(context), com.prism.lau
     private val stageTicker = Runnable { tickStage() }
     private var stageText = ""
     private var stageStartedAt = 0L
+    private var renderStartedAt = 0L
+    private var currentProgress = 0f
 
     private fun showStage(stage: String) {
         if (stage != stageText) {
@@ -944,8 +1070,16 @@ class VideoCraftPageView(context: Context) : FrameLayout(context), com.prism.lau
     private fun tickStage() {
         val view = progressStage ?: return
         if (stageText.isEmpty()) return
-        val seconds = (System.currentTimeMillis() - stageStartedAt) / 1000
-        view.text = if (seconds < 1) stageText else "$stageText · ${clock(seconds)}"
+        val now = System.currentTimeMillis()
+        val seconds = (now - stageStartedAt) / 1_000
+        val eta = VideoCraftEta.label(
+            VideoCraftEta.remainingSeconds(renderStartedAt, currentProgress, now),
+        ) ?: "—"
+        view.text = buildString {
+            append(stageText)
+            if (seconds >= 1) append(" · ").append(clock(seconds))
+            append(" · ETA ").append(eta)
+        }
         view.removeCallbacks(stageTicker)
         view.postDelayed(stageTicker, 1_000)
     }
@@ -956,6 +1090,10 @@ class VideoCraftPageView(context: Context) : FrameLayout(context), com.prism.lau
         val project = currentProject
         if (project == null || state.projectId != project.id) return
         if (state.running) {
+            if (renderStartedAt == 0L) {
+                renderStartedAt = state.startedAt.takeIf { it > 0L } ?: System.currentTimeMillis()
+            }
+            currentProgress = state.progress
             createButton?.isEnabled = false
             progressPanel?.visibility = View.VISIBLE
             progressBar?.isIndeterminate = false
@@ -972,6 +1110,8 @@ class VideoCraftPageView(context: Context) : FrameLayout(context), com.prism.lau
         } else {
             progressStage?.removeCallbacks(stageTicker)
             stageText = ""
+            renderStartedAt = 0L
+            currentProgress = 0f
             createButton?.isEnabled = true
             if (state.error != null) {
                 progressStage?.text = "Interrupted: ${state.error}"
@@ -1200,7 +1340,7 @@ class VideoCraftPageView(context: Context) : FrameLayout(context), com.prism.lau
      * field and the open list are drawn from the palette, and both dropdowns on this page -- the look
      * and the dialogue scope -- come through here so the two can never diverge.
      */
-    private fun themedSpinner(labels: List<String>, selected: Int): Spinner = Spinner(context).apply {
+    private fun themedSpinner(labels: List<String>, selected: Int): Spinner = com.prism.launcher.PrismSpinner(context).apply {
         adapter = object : ArrayAdapter<String>(context, android.R.layout.simple_spinner_item, labels) {
             private fun row(position: Int, convert: View?): View {
                 val view = convert as? TextView ?: TextView(context).apply {

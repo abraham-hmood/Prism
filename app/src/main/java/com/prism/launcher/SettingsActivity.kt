@@ -104,6 +104,9 @@ class SettingsActivity : PrismBaseActivity() {
                     // The face models Podcasts' portraits use, and the music models MusicCraft uses.
                     "Face Models",
                     "Music Models",
+                    // The local image checkpoints, and the video generators VideoCraft draws clips with.
+                    "Image Models",
+                    "Video Models",
                     "Available LLM Models",
                     "Visual Intelligence (Diffusion)",
                     "Nora (Brain-Based Generation)",
@@ -256,14 +259,9 @@ class SettingsActivity : PrismBaseActivity() {
             val summary = GROUPS.firstOrNull { it.title == title }?.summary
                 ?: members.joinToString(", ") { it.header }
             SettingItem.Nav(title, summary, {
-                if (title == "Themes") {
-                    // One tap, not two: the group contains one destination and it is the gallery.
-                    startActivity(com.prism.launcher.theme.ThemesActivity.intent(this))
-                } else {
-                    startActivity(
-                        Intent(this, SettingsActivity::class.java).putExtra(EXTRA_GROUP, title)
-                    )
-                }
+                startActivity(
+                    Intent(this, SettingsActivity::class.java).putExtra(EXTRA_GROUP, title)
+                )
             })
         }
     }
@@ -571,6 +569,30 @@ class SettingsActivity : PrismBaseActivity() {
 
         row.addView(startButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         row.addView(stopButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        // Phase 7: the battery warning for the server role.
+        //
+        // A VPN server is the one Prism feature that is meant to run for days, and on a headset that
+        // is a battery decision rather than a background one: the compute unit has no mains unless it
+        // is plugged in, and a server role that drains it leaves the room without Prism. The row is
+        // therefore always shown on a headset -- before the role is switched on, not after -- so the
+        // choice is made with the consequence in front of it.
+        if (com.prism.launcher.platform.DeviceClass.onHeadset(this)) {
+            val warning = android.widget.TextView(this).apply {
+                text = "Headsets run on a battery: the server role keeps the radio and the tunnel up " +
+                    "for as long as it is on. Keep the headset on the charger while serving, or the " +
+                    "room loses Prism when it runs out."
+                textSize = 12f
+                alpha = 0.7f
+                setPadding(24, 0, 24, 16)
+            }
+            val body = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(row)
+                addView(warning)
+            }
+            return body
+        }
         return row
     }
 
@@ -587,7 +609,11 @@ class SettingsActivity : PrismBaseActivity() {
      * lie or tear down the context under the model.
      */
     private fun autoSelectInferenceMode() {
-        if (!PrismSettings.hasActiveLocalModel()) return
+        if (!PrismSettings.hasActiveInferenceModel()) return
+        val imageOnly = PrismSettings.hasActiveLocalImageModel() &&
+            !PrismSettings.hasActiveLocalModel()
+        val videoOnly = PrismSettings.hasActiveLocalVideoModel() &&
+            !PrismSettings.hasActiveLocalModel() && !PrismSettings.hasActiveLocalImageModel()
         val progress = com.prism.launcher.theme.PrismDialogs.Builder(this)
             .setTitle("Finding the fastest mode")
             .setMessage("Starting the smoke test…")
@@ -596,32 +622,91 @@ class SettingsActivity : PrismBaseActivity() {
         progress.show()
 
         lifecycleScope.launch(Dispatchers.IO) {
-            val results = com.prism.launcher.messaging.InferenceModeBench.run { index, total, mode ->
-                lifecycleScope.launch(Dispatchers.Main) {
-                    progress.setMessage("Testing ${mode.label}… (${index + 1}/$total)")
+            // AN IMAGE MODEL HAS NO TOKENS PER SECOND. When it is the active model -- or the only
+            // one -- rank modes by a real 128px render instead of handing every diffusion mode the
+            // text benchmark's zero and declaring that nothing completed.
+            val imageResults = if (PrismSettings.hasActiveLocalImageModel()) {
+                com.prism.launcher.messaging.InferenceModeBench.runImages { index, total, mode ->
+                    lifecycleScope.launch(Dispatchers.Main) {
+                        progress.setMessage("Testing ${mode.label} on the image model… (${index + 1}/$total)")
+                    }
                 }
+            } else emptyList()
+            val textResults = if (imageResults.isEmpty() && PrismSettings.hasActiveLocalModel()) {
+                com.prism.launcher.messaging.InferenceModeBench.run { index, total, mode ->
+                    lifecycleScope.launch(Dispatchers.Main) {
+                        progress.setMessage("Testing ${mode.label}… (${index + 1}/$total)")
+                    }
+                }
+            } else emptyList()
+            // A CLIP MODEL IS MEASURED AS A WHOLE TAKE. The benchmark loads it once and renders the
+            // same short clip through every mode; it cannot use the image test's frame path because
+            // a clip model reads its own step budget and emits whole takes.
+            val videoResults = if (
+                imageResults.isEmpty() && textResults.isEmpty() &&
+                PrismSettings.hasActiveLocalVideoModel()
+            ) {
+                com.prism.launcher.messaging.InferenceModeBench.runVideos(
+                    onProgress = { index, total, mode ->
+                        lifecycleScope.launch(Dispatchers.Main) {
+                            progress.setMessage("Rendering ${mode.label} on the clip model… (${index + 1}/$total)")
+                        }
+                    },
+                    onStatus = { status ->
+                        lifecycleScope.launch(Dispatchers.Main) { progress.setMessage(status) }
+                    },
+                )
+            } else emptyList()
+
+            val best = when {
+                imageResults.isNotEmpty() -> com.prism.launcher.messaging.InferenceModeBench.bestImage(imageResults)
+                videoResults.isNotEmpty() -> com.prism.launcher.messaging.InferenceModeBench.bestVideo(videoResults)
+                else -> com.prism.launcher.messaging.InferenceModeBench.best(textResults)
             }
-            val best = com.prism.launcher.messaging.InferenceModeBench.best(results)
             if (best != null) PrismSettings.setInferenceMode(best.id)
 
             withContext(Dispatchers.Main) {
                 progress.dismiss()
-                val ranked = results
-                    .filter { it.tokensPerSecond > 0.0 }
-                    .joinToString("\n") {
-                        "%.1f tok/s  —  %s".format(it.tokensPerSecond, it.mode.label)
-                    }
+                val ranked = when {
+                    imageResults.isNotEmpty() -> imageResults
+                        .filter { it.millis > 0L }
+                        .joinToString("\n") {
+                            "%.1fs  —  %s (%d steps)".format(it.millis / 1000.0, it.mode.label, it.steps)
+                        }
+                    videoResults.isNotEmpty() -> videoResults
+                        .filter { it.millis > 0L }
+                        .joinToString("\n") {
+                            "%.1fs  —  %s (%d frames, %d steps)".format(
+                                it.millis / 1000.0, it.mode.label, it.frames, it.steps,
+                            )
+                        }
+                    else -> textResults
+                        .filter { it.tokensPerSecond > 0.0 }
+                        .joinToString("\n") {
+                            "%.1f tok/s  —  %s".format(it.tokensPerSecond, it.mode.label)
+                        }
+                }
                 val message = when {
-                    best == null ->
-                        "No mode produced tokens. The model may not be loaded; the log says why."
+                    best == null -> when {
+                        videoOnly && videoResults.isNotEmpty() ->
+                            "No mode produced a video clip. The clip model may not be loaded; " +
+                                "the log says why."
+                        videoOnly ->
+                            "The clip benchmark could not run. The active clip model is not " +
+                                "available; the log says why."
+                        imageOnly ->
+                            "No mode produced an image. The checkpoint may not be loaded; the log says why."
+                        else ->
+                            "No mode produced output. The model may not be loaded; the log says why."
+                    }
                     ranked.isBlank() -> "Selected ${best.label}."
                     else -> ranked
                 }
-                PrismDialogFactory.show(
-                    this@SettingsActivity,
-                    best?.let { "Selected ${it.label}" } ?: "No mode completed",
-                    message,
-                )
+                val title = when {
+                    best != null -> "Selected ${best.label}"
+                    else -> "No mode completed"
+                }
+                PrismDialogFactory.show(this@SettingsActivity, title, message)
                 refresh()
             }
         }
@@ -792,6 +877,15 @@ class SettingsActivity : PrismBaseActivity() {
                 progressDialog.dismiss()
                 if (success) {
                     refresh()
+                    // A LittleBit checkpoint is not a runnable model on its own: it is one set of
+                    // factors for a base model. Importing it through the text-model picker is what
+                    // makes it usable, so the next step is choosing the base to graft it onto.
+                    val imported = java.io.File(
+                        com.prism.launcher.messaging.ModelRegistry.directory(), fileName
+                    )
+                    if (com.prism.launcher.quant.PrismQuantizer.isLittleBitCheckpoint(imported)) {
+                        offerLittleBitCheckpointImport(imported)
+                    }
                 } else {
                     Toast.makeText(this, "Import failed: $error Please try again.", Toast.LENGTH_LONG).show()
                 }
@@ -1092,6 +1186,149 @@ class SettingsActivity : PrismBaseActivity() {
      * how often each is used.
      */
     /** Opens the picker for one kind directly, for the dedicated import rows. */
+    /**
+     * Applies an imported LittleBit / LittleBit-2 checkpoint to a base GGUF.
+     *
+     * The reference checkpoint holds only the four factors per projection. The tokenizer, norms,
+     * embeddings and LM head come from a GGUF of the SAME base model, which is why this asks which
+     * one rather than picking silently: a checkpoint applied to the wrong base produces a file that
+     * loads and answers nonsense, and nothing in the checkpoint names its base.
+     *
+     * The checkpoint was registered as a text model by the ordinary import. It is removed once it
+     * has been applied (and on cancel), because it cannot be loaded on its own and leaving it in the
+     * list offers the user a model that can only fail.
+     */
+    /** The checkpoint folder picker, for sharded checkpoints (a file picker sees one shard). */
+    private val littleBitCheckpointPicker =
+        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            if (uri == null) return@registerForActivityResult
+            val folder = resolveTreePath(uri)
+            if (folder == null || !folder.isDirectory) {
+                Toast.makeText(
+                    this,
+                    "That folder cannot be addressed directly. Pick one under Internal storage.",
+                    Toast.LENGTH_LONG,
+                ).show()
+                return@registerForActivityResult
+            }
+            // The folder is read as a REPOSITORY, not as a bag of files: its index names every shard the
+            // checkpoint consists of (229 of them for the published Qwen3.8 LittleBit files), so an
+            // unfinished download is reported as "171 of 229 shards" here instead of failing inside the
+            // native reader after several minutes.
+            val repo = com.prism.launcher.quant.LittleBitCheckpoint.scan(folder)
+            if (repo == null) {
+                Toast.makeText(
+                    this,
+                    "No .safetensors checkpoint in ${folder.name}.",
+                    Toast.LENGTH_LONG,
+                ).show()
+                return@registerForActivityResult
+            }
+            repo.problem()?.let { problem ->
+                Toast.makeText(this, problem, Toast.LENGTH_LONG).show()
+                return@registerForActivityResult
+            }
+            applyLittleBitCheckpoint(repo.shards.map { it.file }, removeFromRegistry = null)
+        }
+
+    private fun offerLittleBitCheckpointImport(checkpoint: java.io.File) {
+        applyLittleBitCheckpoint(listOf(checkpoint), removeFromRegistry = checkpoint)
+    }
+
+    /**
+     * Asks which base the checkpoint belongs to, then applies every shard.
+     *
+     * `removeFromRegistry` is the copy that came through the ordinary model picker: it was
+     * registered as a text model before anyone knew what it was, and a checkpoint that cannot be
+     * loaded on its own must not stay in the list. A folder import has no such row.
+     */
+    private fun applyLittleBitCheckpoint(
+        checkpoints: List<java.io.File>,
+        removeFromRegistry: java.io.File?,
+    ) {
+        val folder = checkpoints.firstOrNull()?.parentFile
+        val repo = folder?.let { com.prism.launcher.quant.LittleBitCheckpoint.scan(it) }
+        // A SHARDED CHECKPOINT IS APPLIED AS A WHOLE OR NOT AT ALL. One shard holds a few dozen of the
+        // factors; applying it alone leaves every other projection at the base model's precision, and the
+        // result looks like a working LittleBit model while being almost entirely the parent. `problem()`
+        // also names the shards that are still downloading.
+        val shards = if (repo != null && repo.expected.size > checkpoints.size) {
+            repo.problem()?.let { problem ->
+                Toast.makeText(this, problem, Toast.LENGTH_LONG).show()
+                return
+            }
+            repo.shards.map { it.file }
+        } else {
+            checkpoints
+        }
+        val checkpoint = shards.first()
+        val bases = PrismSettings.getImportedModels()
+            .filter { model ->
+                model.type == PrismSettings.MODEL_TYPE_TEXT &&
+                    model.path.endsWith(".gguf", ignoreCase = true) &&
+                    java.io.File(model.path).isFile &&
+                    !model.path.equals(checkpoint.absolutePath, ignoreCase = true)
+            }
+            .distinctBy { it.path }
+
+        if (bases.isEmpty()) {
+            removeFromRegistry?.let { PrismSettings.removeImportedModel(it.absolutePath) }
+            Toast.makeText(
+                this,
+                "A LittleBit checkpoint needs a GGUF of the same base model. Import the base first, " +
+                    "then import the checkpoint again.",
+                Toast.LENGTH_LONG,
+            ).show()
+            return
+        }
+
+        val labels = bases.map { model ->
+            model.displayName + "\n" + java.io.File(model.path).name
+        }.toTypedArray()
+
+        com.prism.launcher.theme.PrismDialogs.Builder(this)
+            .setTitle("Base model for ${repo?.describe() ?: checkpoint.name}")
+            .setItems(labels) { _, which ->
+                val base = java.io.File(bases[which].path)
+                val destination = java.io.File(
+                    base.parentFile ?: filesDir,
+                    base.nameWithoutExtension + "-LittleBit.gguf",
+                )
+                Toast.makeText(this, "Applying the checkpoint to ${base.name}…", Toast.LENGTH_LONG).show()
+                lifecycleScope.launch(Dispatchers.IO) {
+                    val problem = com.prism.launcher.quant.PrismQuantizer.importLittleBit(
+                        base, shards, destination
+                    )
+                    withContext(Dispatchers.Main) {
+                        if (problem == null) {
+                            removeFromRegistry?.let { PrismSettings.removeImportedModel(it.absolutePath) }
+                            PrismSettings.removeImportedModel(destination.absolutePath)
+                            PrismSettings.addImportedModel(
+                                PrismSettings.ImportedModel(
+                                    path = destination.absolutePath,
+                                    displayName = destination.nameWithoutExtension + " (LittleBit)",
+                                    type = PrismSettings.MODEL_TYPE_TEXT,
+                                )
+                            )
+                            Toast.makeText(
+                                this@SettingsActivity,
+                                "${destination.name} added to your models",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        } else {
+                            Toast.makeText(this@SettingsActivity, problem, Toast.LENGTH_LONG).show()
+                        }
+                        refresh()
+                    }
+                }
+            }
+            .setNegativeButton("Cancel") { _, _ ->
+                removeFromRegistry?.let { PrismSettings.removeImportedModel(it.absolutePath) }
+                refresh()
+            }
+            .show()
+    }
+
     private fun pickLocalModelOfType(type: String) {
         pendingImportType = type
         isPickingImageModel = type == PrismSettings.MODEL_TYPE_IMAGE
@@ -1283,6 +1520,17 @@ class SettingsActivity : PrismBaseActivity() {
 
     /** Which of the three kinds the open picker is importing. See [pickLocalModel]. */
     private var pendingImportType: String = PrismSettings.MODEL_TYPE_TEXT
+
+    /**
+     * Whether Prism Writer is live by either route.
+     *
+     * On a phone that is the system IME and nothing else. On a headset both count: the IME is what
+     * the system raises, and the Writer bubble is what a Prism page can actually use, so the switch
+     * is on when either one is.
+     */
+    private fun writerEnabled(): Boolean =
+        com.prism.launcher.writer.WriterIme.isActive(this) ||
+            (com.prism.launcher.writer.WriterIme.onHeadset(this) && com.prism.launcher.PrismSettings.getWriterBubble())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -1477,6 +1725,11 @@ class SettingsActivity : PrismBaseActivity() {
                 "Themes",
                 "Browse, create, edit, back up and import interfaces",
                 { startActivity(com.prism.launcher.theme.ThemesActivity.intent(this)) },
+            ),
+            SettingItem.Nav(
+                "System UI",
+                "Preview and arm this theme's shade, quick controls and volume HUD",
+                { startActivity(Intent(this, com.prism.launcher.systemui.SystemUiSetupActivity::class.java)) },
             ),
 
             SettingItem.Header("Launcher"),
@@ -2450,8 +2703,8 @@ class SettingsActivity : PrismBaseActivity() {
                 val modes = com.prism.launcher.messaging.InferenceMode.selectable
                 SettingItem.Picker(
                     "Inference mode",
-                    "How local generation spends model passes. Parallel modes trade sampling " +
-                        "variety for speed; forced diffusion is experimental.",
+                    "How local generation spends model passes, for text and image models alike. " +
+                        "Parallel modes trade sampling variety for speed; forced diffusion is experimental.",
                     modes.map { it.label },
                     modes.indexOfFirst { it.id == PrismSettings.getInferenceMode() }.coerceAtLeast(0),
                     { index ->
@@ -2478,17 +2731,17 @@ class SettingsActivity : PrismBaseActivity() {
                                 .show()
                         }
                     },
-                    isEnabled = PrismSettings.hasActiveLocalModel(),
+                    isEnabled = PrismSettings.hasActiveInferenceModel(),
                 )
             },
             SettingItem.Nav(
                 "Select the fastest inference mode",
-                if (PrismSettings.hasActiveLocalModel())
-                    "Runs a short smoke test on the active local model and keeps the fastest mode"
+                if (PrismSettings.hasActiveInferenceModel())
+                    "Benchmarks the active local model and keeps the fastest mode"
                 else
-                    "Set a local AI model first",
+                    "Set a local AI or image model first",
                 { autoSelectInferenceMode() },
-                isEnabled = PrismSettings.hasActiveLocalModel(),
+                isEnabled = PrismSettings.hasActiveInferenceModel(),
             ),
             SettingItem.Nav(
                 "Messaging apps",
@@ -2633,6 +2886,12 @@ class SettingsActivity : PrismBaseActivity() {
                 "Select a .task, .gguf, or .bin LLM from storage",
                 { pickLocalModel() },
                 isEnabled = PrismSettings.getAiMode() == PrismSettings.AI_MODE_LOCAL
+            ),
+            SettingItem.Nav(
+                "Import LittleBit Checkpoint",
+                "Add a LittleBit / LittleBit-2 safetensors checkpoint and apply it to a base GGUF. " +
+                    "Pick the folder for a sharded checkpoint.",
+                { littleBitCheckpointPicker.launch(null) }
             ),
             SettingItem.Nav(
                 "Import Image Model",
@@ -2838,6 +3097,35 @@ class SettingsActivity : PrismBaseActivity() {
                 )
             }.toTypedArray(),
 
+            // IMAGE MODELS: SD 1.5-class single-file checkpoints chosen to fit the S22's 8 GB of
+            // memory. Each row opens the same download/active page the video models use.
+            SettingItem.Header("Image Models"),
+            *com.prism.launcher.image.ImageModels.ALL.map { model ->
+                SettingItem.Nav(
+                    model.name,
+                    com.prism.launcher.models.LocalModelActivity.summary(
+                        com.prism.launcher.models.LocalModelActivity.IMAGE_MODEL, model.id,
+                    ),
+                    {
+                        com.prism.launcher.models.LocalModelActivity.open(
+                            this,
+                            com.prism.launcher.models.LocalModelActivity.IMAGE_MODEL,
+                            model.id,
+                        )
+                    },
+                )
+            }.toTypedArray(),
+
+            // VIDEO MODELS for VideoCraft: one page each, to download and make the active video model.
+            SettingItem.Header("Video Models"),
+            *com.prism.launcher.video.VideoModels.ALL.map { model ->
+                SettingItem.Nav(
+                    model.name,
+                    com.prism.launcher.models.LocalModelActivity.summary(com.prism.launcher.models.LocalModelActivity.VIDEO, model.id),
+                    { com.prism.launcher.models.LocalModelActivity.open(this, com.prism.launcher.models.LocalModelActivity.VIDEO, model.id) },
+                )
+            }.toTypedArray(),
+
             SettingItem.Header("Available LLM Models"),
             SettingItem.Nav(
                 "Falcon3-1B-Instruct",
@@ -2900,6 +3188,26 @@ class SettingsActivity : PrismBaseActivity() {
                 { downloadModel("SD-1.5", PrismSettings.MODEL_SD_1_5_CPU, isImageModel = true) },
                 isEnabled = PrismSettings.getAiMode() == PrismSettings.AI_MODE_LOCAL
             ),
+            // Every imported image checkpoint gets its own page, exactly as the video models do,
+            // so its quantisation dropdown lives beside the model it belongs to rather than in a
+            // list on the Models page.
+            *PrismSettings.getImportedModels()
+                .filter { it.type == PrismSettings.MODEL_TYPE_IMAGE }
+                .map { model ->
+                    SettingItem.Nav(
+                        model.displayName,
+                        com.prism.launcher.models.LocalModelActivity.summary(
+                            com.prism.launcher.models.LocalModelActivity.IMAGE, model.path,
+                        ),
+                        {
+                            com.prism.launcher.models.LocalModelActivity.open(
+                                this,
+                                com.prism.launcher.models.LocalModelActivity.IMAGE,
+                                model.path,
+                            )
+                        },
+                    )
+                }.toTypedArray(),
 
             SettingItem.Header("AI Images"),
             run {
@@ -3249,16 +3557,165 @@ class SettingsActivity : PrismBaseActivity() {
             ),
 
             // ── Prism Writer ─────────────────────────────────────────────────
-            SettingItem.Header("Prism Writer (Keyboard)"),
+            // ── Prism VR ─────────────────────────────────────────────────────
+            // Ordinary rows, not a hosted Custom view: these have to be visible next to the Writer
+            // switch below, and the standard renderer is the one that is known to draw here.
+            SettingItem.Header("Prism VR"),
             SettingItem.Nav(
-                "Enable Prism Writer",
-                "Opens Android's keyboard settings — a keyboard can only be enabled by the system",
+                "Open Prism VR",
+                "The immersive stage — the Writer bubble is in it, to your right",
                 {
                     runCatching {
                         startActivity(
-                            android.content.Intent(android.provider.Settings.ACTION_INPUT_METHOD_SETTINGS)
+                            android.content.Intent().setClassName(
+                                this,
+                                "com.prism.launcher.vr.VrActivity",
+                            ),
                         )
+                    }.onFailure {
+                        Toast.makeText(this, "This build has no VR stage.", Toast.LENGTH_SHORT).show()
                     }
+                },
+            ),
+            SettingItem.Toggle(
+                "One hand",
+                "The left controller and hand are not pointers in Prism VR",
+                PrismSettings.getVrOneHand(),
+                { PrismSettings.setVrOneHand(it); refresh() },
+            ),
+            SettingItem.Toggle(
+                "Seated",
+                "The arc hangs lower, for a chair rather than a standing user",
+                PrismSettings.getVrSeated(),
+                { PrismSettings.setVrSeated(it); refresh() },
+            ),
+            SettingItem.Toggle(
+                "Reduced motion",
+                "The carousel settles into a slot instead of stopping askew",
+                PrismSettings.getVrReducedMotion(),
+                { PrismSettings.setVrReducedMotion(it); refresh() },
+            ),
+            SettingItem.Toggle(
+                "Hold to select",
+                "A page press must be held before it counts, for a tremor",
+                PrismSettings.getVrHoldToSelect(),
+                { PrismSettings.setVrHoldToSelect(it); refresh() },
+            ),
+            SettingItem.Toggle(
+                "Allow mining in a headset",
+                "Off by default: hashing spends the frame budget and the battery Prism VR needs",
+                PrismSettings.getMiningOnHeadset(),
+                { PrismSettings.setMiningOnHeadset(it); refresh() },
+            ),
+            SettingItem.Toggle(
+                "Passthrough",
+                "The real room behind Prism's windows; off shows the theme's virtual room",
+                PrismSettings.getVrPassthrough(),
+                { PrismSettings.setVrPassthrough(it); refresh() },
+            ),
+            SettingItem.Toggle(
+                "High-contrast panels",
+                "Panel text at the theme's primary colour, 12% larger",
+                PrismSettings.getVrHighContrast(),
+                { PrismSettings.setVrHighContrast(it); refresh() },
+            ),
+            SettingItem.Nav(
+                "Set up my room",
+                if (PrismSettings.getVrRoomAnchor().isBlank()) "Choose the desk or the wall Prism's windows belong to"
+                else "Anchored to your room — choose another surface, or forget it",
+                {
+                    runCatching {
+                        startActivity(
+                            android.content.Intent().setClassName(
+                                this,
+                                "com.prism.launcher.vr.VrActivity",
+                            ).putExtra("com.prism.launcher.vr.ROOM_SETUP", true),
+                        )
+                    }.onFailure {
+                        Toast.makeText(this, "This build has no VR stage.", Toast.LENGTH_SHORT).show()
+                    }
+                },
+            ),
+            SettingItem.Nav(
+                "VR theme",
+                run {
+                    val id = PrismSettings.getVrThemeId()
+                    val stage = com.prism.launcher.theme.PrismThemes.stageTheme()
+                    if (id == com.prism.launcher.theme.PrismThemes.VR_THEME_FOLLOW) {
+                        "Follows your theme (${stage.name}) — change it in Themes"
+                    } else {
+                        "${stage.name} — the stage's material, room and controls"
+                    }
+                },
+                {
+                    val all = com.prism.launcher.theme.PrismThemes.all()
+                    val labels = ArrayList<String>()
+                    labels += "Follow my theme (${com.prism.launcher.theme.PrismThemes.active().name})"
+                    labels += all.map { it.name + " — " + it.description.take(56) }
+                    com.prism.launcher.theme.PrismDialogs.Builder(this)
+                        .setTitle("VR theme")
+                        .setMessage(
+                            "Workshop is the default: card stock panels, a felt bench and brushed " +
+                                "aluminium keys. Follow applies whichever theme Prism is using.",
+                        )
+                        .setItems(labels.toTypedArray()) { _, which ->
+                            val id = if (which == 0) {
+                                com.prism.launcher.theme.PrismThemes.VR_THEME_FOLLOW
+                            } else {
+                                all[which - 1].id
+                            }
+                            com.prism.launcher.theme.PrismThemes.setStageTheme(id)
+                            refresh()
+                        }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                },
+            ),
+            SettingItem.Header("Prism Writer (Keyboard)"),
+            // The switch IS the feature: on makes Prism Writer the active keyboard, off puts the
+            // previous one back. Both go through the headset's own PDB shell (`ime enable` / `ime
+            // set`), with a privileged secure-settings write for a system install and the system
+            // picker as the honest last resort. See WriterIme.
+            SettingItem.Toggle(
+                if (writerEnabled()) "Disable Prism Writer" else "Enable Prism Writer",
+                if (com.prism.launcher.writer.WriterIme.onHeadset(this))
+                    "PDB's the headset into itself: `ime enable` then `ime set` make Prism Writer the " +
+                        "keyboard everywhere, bubble or no bubble. The Writer bubble is switched on too."
+                else com.prism.launcher.writer.WriterIme.summary(this),
+                writerEnabled(),
+                { enable ->
+                    // The switch spawns a shell (`ime enable`/`ime set`) and may wait for it, so it
+                    // runs off the UI thread; the row is rebuilt when the answer is known.
+                    Thread({
+                        // THE SAME TWO COMMANDS ON BOTH, because the headset does not need the
+                        // bubble any more: PDB runs the `ime enable` / `ime set` pair locally, and
+                        // the IME that comes up is Prism Writer's own multi-touch key surface. The
+                        // bubble is still turned on by `enable` (and off by `disable`), so both
+                        // routes exist; neither depends on the other.
+                        val done = if (enable) {
+                            com.prism.launcher.writer.WriterIme.enable(this)
+                        } else {
+                            com.prism.launcher.writer.WriterIme.disable(this)
+                        }
+                        runOnUiThread {
+                            Toast.makeText(
+                                this,
+                                if (done) {
+                                    if (enable) "Prism Writer is now your keyboard" else "Prism Writer is off"
+                                } else {
+                                    // Neither PDB nor a secure-settings write moved it, which on a
+                                    // sideload means the `ime` command was refused this app's uid.
+                                    if (com.prism.launcher.writer.WriterIme.onHeadset(this)) {
+                                        "PDB could not select the keyboard; the Writer bubble is on in VR"
+                                    } else {
+                                        "Android did not allow the switch; the keyboard settings are open"
+                                    }
+                                },
+                                Toast.LENGTH_LONG,
+                            ).show()
+                            refresh()
+                        }
+                    }, "prism-writer-ime").start()
                 }
             ),
             SettingItem.Picker(
@@ -3702,12 +4159,30 @@ class SettingsActivity : PrismBaseActivity() {
                 }
             ),
 
-            // ── Medical ──────────────────────────────────────────────────────
+            // ── Handedness ───────────────────────────────────────────────────
             //
-            // Everything here is shown on the lock screen to whoever is holding the phone. That is
-            // the point -- the reader is a stranger giving first aid -- but it means the section
-            // says so before the first field rather than after.
-            SettingItem.Header("Medical"),
+            // Outside every group above, so it lands under Other with the lock-screen controls.
+            // This changes the direction of the whole app, not one screen; the switch applies to
+            // the current window immediately and every other screen picks it up on resume.
+            SettingItem.Header("Handedness"),
+            SettingItem.Toggle(
+                "Right-to-left layout",
+                "Left-handed mode. Mirrors navigation, rows, sheets, dialogs and controls; text " +
+                    "keeps its normal reading direction.",
+                PrismSettings.getRtlLayout(),
+                { enabled ->
+                    PrismSettings.setRtlLayout(enabled)
+                    PrismDirection.apply(this)
+                    refresh()
+                }
+            ),
+
+            // ── Lock screen ──────────────────────────────────────────────────
+            //
+            // Outside every group above, so it lands under Other. The credential controls come
+            // first; the medical card follows in its own section because it is readable without
+            // unlocking, and a reader is usually a stranger giving first aid.
+            SettingItem.Header("Lock screen"),
             SettingItem.Nav(
                 "Lock screen",
                 when {
@@ -3738,7 +4213,7 @@ class SettingsActivity : PrismBaseActivity() {
                         // left behind is exactly how the lock used to come back on its own.
                         com.prism.launcher.lock.LockStore.setEnabled(false)
                         PrismSettings.setLockScreenEnabled(false)
-                        com.prism.launcher.lock.LockGate.reset()
+                        com.prism.launcher.lock.LockGate.reset(this)
                         com.prism.launcher.lock.DuressResponder.standDown(this)
                     }
                     refresh()
@@ -3753,6 +4228,22 @@ class SettingsActivity : PrismBaseActivity() {
                 { enabled -> PrismSettings.setLockBiometric(enabled); refresh() },
                 isEnabled = com.prism.launcher.lock.LockStore.isConfigured() &&
                     com.prism.launcher.lock.LockGate.biometricAvailable(this)
+            ),
+            SettingItem.Toggle(
+                "Depth effect",
+                "Put the wallpaper's subject in front of the clock with on-device depth and " +
+                    "segmentation. " + com.prism.launcher.lock.LockDepthEffect.summary(this),
+                PrismSettings.getLockDepthEffect(),
+                { enabled ->
+                    PrismSettings.setLockDepthEffect(enabled)
+                    if (enabled) {
+                        com.prism.launcher.lock.LockDepthEffect.prepareAsync(this) { _, message ->
+                            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                            refresh()
+                        }
+                    }
+                    refresh()
+                },
             ),
             SettingItem.Nav(
                 "Emergency code",
@@ -3788,6 +4279,7 @@ class SettingsActivity : PrismBaseActivity() {
                 },
                 isEnabled = com.prism.launcher.lock.DuressResponder.isActive
             ),
+            SettingItem.Header("Medical"),
             SettingItem.Toggle(
                 "Show the medical card on the lock screen",
                 "Readable without unlocking, which is the point — a paramedic cannot unlock it. " +
@@ -3980,6 +4472,18 @@ class SettingsActivity : PrismBaseActivity() {
                 {
                     startActivity(
                         Intent(this, com.prism.launcher.display.WirelessDisplaysActivity::class.java)
+                    )
+                }
+            ),
+
+            // What a headset controller does to the screen being shown. It sits next to the
+            // display picker because it is only meaningful in stereoscopic mode.
+            SettingItem.Nav(
+                "Controller mapping",
+                "Map the headset's triggers, sticks and buttons to actions, and write your own",
+                {
+                    startActivity(
+                        Intent(this, com.prism.launcher.stereo.ControllerMapActivity::class.java)
                     )
                 }
             ),
@@ -4201,27 +4705,43 @@ class SettingsActivity : PrismBaseActivity() {
                 refresh()
             }
             is SettingItem.Picker -> {
+                // A LISTVIEW INSIDE THE DIALOG'S SCROLLVIEW MEASURES AS ONE ROW. The dialog
+                // factory wraps custom views in a ScrollView so tall forms stay reachable; a
+                // nested ListView then reports only enough height for its first item, which hid
+                // every picker option after the first (including Cloud API and Local Cloud
+                // (Ollama)). A plain vertical group measures all of its children, and the
+                // dialog's ScrollView still handles long lists.
+                val choices = android.widget.RadioGroup(this).apply {
+                    orientation = android.widget.RadioGroup.VERTICAL
+                    val pad = (8 * resources.displayMetrics.density).toInt()
+                    setPadding(pad, pad, pad, pad)
+                }
+                item.options.forEachIndexed { index, label ->
+                    val button = android.widget.RadioButton(this).apply {
+                        id = View.generateViewId()
+                        text = label
+                        setTextColor(resolveAttr(com.prism.launcher.R.attr.prismTextPrimary))
+                        setOnClickListener {
+                            item.currentSelection = index
+                            item.onChanged(index)
+                            this@SettingsActivity.refresh()
+                        }
+                    }
+                    choices.addView(
+                        button,
+                        LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                        ),
+                    )
+                    if (index == item.currentSelection) choices.check(button.id)
+                }
                 PrismDialogFactory.show(
                     this,
                     item.title,
                     "Choose an option:",
                     onPositive = {},
-                    customView = android.widget.ListView(this).apply {
-                        adapter = object : android.widget.ArrayAdapter<String>(this@SettingsActivity, android.R.layout.simple_list_item_single_choice, item.options) {
-                            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-                                val v = super.getView(position, convertView, parent)
-                                (v as? TextView)?.setTextColor(this@SettingsActivity.resolveAttr(com.prism.launcher.R.attr.prismTextPrimary))
-                                return v
-                            }
-                        }
-                        choiceMode = android.widget.ListView.CHOICE_MODE_SINGLE
-                        setItemChecked(item.currentSelection, true)
-                        setOnItemClickListener { _, _, which, _ ->
-                            item.currentSelection = which
-                            item.onChanged(which)
-                            this@SettingsActivity.refresh()
-                        }
-                    }
+                    customView = choices,
                 )
             }
             is SettingItem.TextInput -> {
@@ -4947,6 +5467,7 @@ class SettingsActivity : PrismBaseActivity() {
             isIndeterminate = true
             setCancelable(false)
             show()
+            PrismDirection.apply(this)
         }
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) { com.prism.core.PrismStorage.relocate(target) }
@@ -5036,6 +5557,7 @@ class SettingsActivity : PrismBaseActivity() {
             isIndeterminate = false
             max = total
             show()
+            PrismDirection.apply(this)
         }
 
         lifecycleScope.launch {

@@ -1,5 +1,7 @@
 package com.prism.launcher.aether
 
+import com.prism.launcher.platform.FloatStore
+
 import com.prism.core.json.JSONArray
 import com.prism.core.json.JSONObject
 import java.io.File
@@ -37,7 +39,31 @@ object AetherAkef {
     const val AKEF_VERSION = "1"
     const val SOURCE_PLATFORM = "kotlin"
 
-    data class NamedTensor(val name: String, val shape: IntArray, val data: FloatArray)
+    /**
+     * A named tensor. An exported layer's tensor keeps a reference to the layer's own [store]
+     * rather than a copy: its values are copied to the heap only when something reads [data], and
+     * [assign] writes straight back into the layer. Exporting every tensor of a placed brain just to
+     * import into it would otherwise put the whole connectome back on the heap.
+     */
+    class NamedTensor private constructor(val name: String, val shape: IntArray, private val array: FloatArray?, private val store: FloatStore?) {
+        constructor(name: String, shape: IntArray, data: FloatArray) : this(name, shape, data, null)
+
+        /** The values: the tensor's own array, or a heap copy of a layer's store made on first read. */
+        val data: FloatArray by lazy { array ?: store!!.copyOf() }
+        val size: Int get() = array?.size ?: store!!.size
+
+        /** One value, read where it lives (no copy of the whole tensor). */
+        operator fun get(i: Int): Float = array?.get(i) ?: store!![i]
+
+        /** Overwrites the tensor's storage (the layer's own, for an exported one) with [values]. */
+        fun assign(values: FloatArray) {
+            if (store != null) store.setFrom(values) else System.arraycopy(values, 0, array!!, 0, array.size)
+        }
+
+        companion object {
+            fun of(name: String, shape: IntArray, store: FloatStore) = NamedTensor(name, shape, null, store)
+        }
+    }
 
     // ── Export / import, by canonical name ──────────────────────────────────
 
@@ -45,16 +71,21 @@ object AetherAkef {
         val out = ArrayList<NamedTensor>()
         when (layer) {
             is LIFCortexLayer -> {
-                out.add(NamedTensor("$prefix.weights", intArrayOf(layer.weights.rows, layer.weights.cols), layer.weights.data))
+                out.add(NamedTensor.of("$prefix.weights", intArrayOf(layer.weights.rows, layer.weights.cols), layer.weights.data))
                 out.add(NamedTensor("$prefix.biases", intArrayOf(layer.biases.size), layer.biases))
             }
             is ConvLIFCortexLayer -> {
                 out.add(NamedTensor("$prefix.weights", intArrayOf(layer.kernel, layer.kernel, layer.inC, layer.filters), layer.weights))
                 out.add(NamedTensor("$prefix.biases", intArrayOf(layer.biases.size), layer.biases))
             }
+            // Never trained, but shared all the same so peers imagine through the same decoder.
+            is DeconvLIFCortexLayer -> {
+                out.add(NamedTensor("$prefix.weights", intArrayOf(layer.kernel, layer.kernel, layer.filters, layer.inC), layer.weights))
+                out.add(NamedTensor("$prefix.biases", intArrayOf(layer.biases.size), layer.biases))
+            }
         }
         if (layer is RecurrentLIFCortexLayer) {
-            out.add(NamedTensor("$prefix.recurrent_weights", intArrayOf(layer.recurrentWeights.rows, layer.recurrentWeights.cols), layer.recurrentWeights.data))
+            out.add(NamedTensor.of("$prefix.recurrent_weights", intArrayOf(layer.recurrentWeights.rows, layer.recurrentWeights.cols), layer.recurrentWeights.data))
         }
         return out
     }
@@ -84,6 +115,13 @@ object AetherAkef {
         out += layerTensors("cerebellum", connectome.cerebellum)
         out += layerTensors("broca", connectome.frontalLanguage.brocasArea.layers[0])
         out += layerTensors("motor_strip.dense", connectome.visualMotorStrip.layers[0])
+        for (i in 1..3) out += layerTensors("motor_strip.deconv$i", connectome.visualMotorStrip.layers[i])
+        out += layerTensors("amygdala", connectome.amygdala)
+        out += layerTensors("phoneme_articulator", connectome.phonemeArticulator)
+        val presma = connectome.presmaProjection
+        out.add(NamedTensor.of("presma_projection", intArrayOf(presma.rows, presma.cols), presma.data))
+        val lexical = connectome.lexicalContext
+        out.add(NamedTensor.of("lexical_context", intArrayOf(lexical.rows, lexical.cols), lexical.data))
         return out
     }
 
@@ -101,7 +139,7 @@ object AetherAkef {
         val skipped = ArrayList<String>()
         for (t in tensors) {
             val target = targets[t.name]
-            if (target == null || !target.shape.contentEquals(t.shape) || target.data.size != t.data.size) {
+            if (target == null || !target.shape.contentEquals(t.shape) || target.size != t.size) {
                 skipped.add(t.name)
                 continue
             }
@@ -110,7 +148,7 @@ object AetherAkef {
                 skipped.add(t.name)
                 continue
             }
-            System.arraycopy(t.data, 0, target.data, 0, target.data.size)
+            target.assign(t.data)
             applied.add(t.name)
         }
         return applied to skipped
@@ -135,6 +173,39 @@ object AetherAkef {
         return merged
     }
 
+    const val HAND_WIRED_LINEAGE = "hand-wired"
+
+    /**
+     * Tensors whose every index means the same thing in every AetherCortex however it was wired:
+     * fixed phonemes onto fixed motor units, and biases of neurons emitting onto fixed token bands.
+     */
+    val IDENTITY_ALIGNED = setOf("phoneme_articulator.weights", "phoneme_articulator.biases",
+        "broca.biases", "vwfa.biases", "cerebellum.biases")
+
+    /**
+     * Merging two brains that grew differently (`brain/akef.py`'s `merge_across_lineages`). Their
+     * synapses do not correspond, so identity-aligned tensors are averaged and every other tensor
+     * keeps its own synapses and moves only its regional statistic -- its RMS magnitude goes to
+     * the mean of the two brains'.
+     */
+    fun mergeAcrossLineages(local: List<NamedTensor>, peer: List<NamedTensor>): List<NamedTensor> {
+        val peerByName = peer.associateBy { it.name }
+        return local.map { l ->
+            val p = peerByName[l.name]
+            if (p == null || !p.shape.contentEquals(l.shape) || p.data.size != l.data.size) return@map l
+            if (l.name in IDENTITY_ALIGNED) {
+                return@map NamedTensor(l.name, l.shape, FloatArray(l.data.size) { i -> ((l.data[i].toDouble() + p.data[i].toDouble()) * 0.5).toFloat() })
+            }
+            val rmsLocal = kotlin.math.sqrt(l.data.sumOf { it.toDouble() * it } / l.data.size)
+            val rmsPeer = kotlin.math.sqrt(p.data.sumOf { it.toDouble() * it } / p.data.size)
+            if (rmsLocal <= 0.0) l
+            else {
+                val factor = (rmsLocal + rmsPeer) * 0.5 / rmsLocal
+                NamedTensor(l.name, l.shape, FloatArray(l.data.size) { i -> (l.data[i] * factor).toFloat() })
+            }
+        }
+    }
+
     // ── Wire format ──────────────────────────────────────────────────────────
 
     fun save(tensors: List<NamedTensor>, file: File, metadata: Map<String, String>) {
@@ -142,7 +213,7 @@ object AetherAkef {
         var offset = 0L
         val order = ArrayList<NamedTensor>()
         for (t in tensors) {
-            val bytes = t.data.size.toLong() * 4L
+            val bytes = t.size.toLong() * 4L
             val entry = JSONObject()
             entry.put("dtype", "F32")
             val shapeArr = JSONArray(t.shape.map { it as Any? })
@@ -168,11 +239,12 @@ object AetherAkef {
             val dataBuf = ByteBuffer.allocate(64 * 1024).order(ByteOrder.LITTLE_ENDIAN)
             for (t in order) {
                 var i = 0
-                while (i < t.data.size) {
+                // Read value by value: a layer's tensor is not copied onto the heap to be written out.
+                while (i < t.size) {
                     dataBuf.clear()
                     var n = 0
-                    while (i < t.data.size && dataBuf.remaining() >= 4) {
-                        dataBuf.putFloat(t.data[i])
+                    while (i < t.size && dataBuf.remaining() >= 4) {
+                        dataBuf.putFloat(t[i])
                         i++; n++
                     }
                     dataBuf.flip()
@@ -237,8 +309,16 @@ object AetherAkef {
         metadata["source_platform"] = SOURCE_PLATFORM
         metadata["build_timestamp"] = Instant.now().toString()
         metadata["geometry"] = geometryToJson(connectome.geometry)
+        metadata["lineage"] = connectome.wiring?.lineage ?: HAND_WIRED_LINEAGE
+        connectome.wiring?.let {
+            metadata["wiring_sha256"] = it.sha256()
+            metadata["modulators"] = AetherSharing.settings(connectome).toString()
+        }
         metadata.putAll(extraMetadata)
-        save(exportNamed(connectome), file, metadata)
+        // A grown brain also shares what another individual can use: its behaviour on the shared
+        // probes and its neurons' response profiles (AetherSharing).
+        val tensors = exportNamed(connectome) + (if (connectome.wiring != null) AetherSharing.behaviour(connectome) else emptyList())
+        save(tensors, file, metadata)
     }
 
     private fun geometryToJson(g: AetherGeometry): String {

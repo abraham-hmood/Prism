@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A clothes hanger: Aether's wardrobe. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M9.6,6.6 A2.4,2.4 0 1 1 12,9 L12,10.6 L3,17.2 Q2.2,18.4 3.6,18.4 L20.4,18.4 Q21.8,18.4 21,17.2 L12,10.6" />
+</vector>

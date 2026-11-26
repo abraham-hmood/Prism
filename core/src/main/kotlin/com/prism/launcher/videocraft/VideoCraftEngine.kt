@@ -235,6 +235,9 @@ class VideoCraftEngine(
                 }
                 if (cancelled()) {
                     runCatching { image.cancel() }
+                    // A clip model is blocked inside native sampling, so it cannot see the flag
+                    // between frames. Its native cancellation is what stops the current take.
+                    runCatching { video?.cancel() }
                     return@Thread
                 }
             }
@@ -242,6 +245,22 @@ class VideoCraftEngine(
 
         try {
             checkCancelled()
+            if (VideoCraftModels.mode() == VideoCraftModels.MODE_VIDEO) {
+                if (video == null) {
+                    throw IllegalStateException(
+                        (PrismSettings.videoModelProblem()
+                            ?: "No video model is selected for the video tab") +
+                            ". Prism did not substitute its procedural renderer.",
+                    )
+                }
+                if (!video.available()) {
+                    throw IllegalStateException(
+                        "${video.label()} is not available on this device. " +
+                            (PrismSettings.videoModelProblem()?.let { "$it. " } ?: "") +
+                            "Prism did not substitute its procedural renderer.",
+                    )
+                }
+            }
             ensurePlan(project, onProgress)
             checkCancelled()
             // REFERENCES ARE KEYFRAME CONDITIONING, AND THE CLIP MODEL HAS NO KEYFRAMES. Nothing in
@@ -252,6 +271,16 @@ class VideoCraftEngine(
             // looked at. On a tab whose whole point is that no image model takes part, that stage was
             // pure cost and the likeliest place for the process to die.
             if (!rendersWithVideoModel()) ensureReferences(project, onProgress)
+            // PLAN EVERY SCENE BEFORE DRAWING ANY OF IT. Shots are otherwise planned per scene
+            // inside the loop below, so scene 2 would ask the language model for text while the
+            // video context from scene 1 was still resident -- the exact pair of multi-gigabyte
+            // models this render cannot hold at once, and the spike that killed the process.
+            // Doing all of the planning up front lets the text model be released once, before the
+            // first clip, and never be reloaded mid-render.
+            if (rendersWithVideoModel()) {
+                for (scene in project.scenes) ensureShots(project, scene, onProgress)
+                com.prism.launcher.messaging.GgufInferenceService.releaseForHeavyWork()
+            }
             checkCancelled()
 
             val signature = VideoCraftTimeline.signature(project)
@@ -291,6 +320,9 @@ class VideoCraftEngine(
                 ensureShots(project, scene, onProgress)
                 val planned = VideoCraftTimeline.planSceneClips(
                     project, sceneIndex, globalIndex, sceneStart,
+                    maxClipFrames = if (rendersWithVideoModel()) {
+                        video?.maxFrames() ?: Int.MAX_VALUE
+                    } else Int.MAX_VALUE,
                 )
                 val sceneBase = 0.22f + 0.66f * (sceneIndex.toFloat() / sceneCount)
                 val sceneSpan = 0.66f / sceneCount
@@ -343,6 +375,17 @@ class VideoCraftEngine(
 
                     val frames = renderClip(
                         project, clip, scene, shot, previous, mouths,
+                        onStep = { step, totalSteps ->
+                            onProgress(
+                                Progress(
+                                    "Scene ${scene.number} · shot ${shot.number} · drawing the clip · " +
+                                        "step $step/$totalSteps",
+                                    base + (sceneSpan / planned.size.coerceAtLeast(1)) * 0.8f *
+                                        (step.toFloat() / totalSteps.coerceAtLeast(1)),
+                                    previous, index, project.clips.size,
+                                ),
+                            )
+                        },
                     ) { frame, made, total ->
                         sink.writeFrame(project, clip, made, frame)
                         clip.framesDone = made + 1
@@ -395,8 +438,8 @@ class VideoCraftEngine(
                     onProgress(Progress("Building the soundtrack", 0.88f, previous, globalIndex, globalIndex))
                     val built = VideoCraftAudio.build(
                         project, spoken, voices::voiceFor,
-                        // The clip chain's soundtrack is a Prism Score bed: no speech engine, no
-                        // audio generator, nothing that tab's gate did not ask for.
+                        // The clip chain's soundtrack is silent: no speech engine, no audio
+                        // generator, nothing that tab's gate did not ask for and no placeholder.
                         scoreOnly = rendersWithVideoModel(),
                     ) { stage ->
                         onProgress(Progress(stage, 0.89f, previous, globalIndex, globalIndex))
@@ -532,10 +575,18 @@ class VideoCraftEngine(
             // the flag is read before the fallback: a reference is not worth drawing procedurally for a
             // render that is being stopped.
             checkCancelled()
-            val drawnReference = drawn ?: VideoCraftRenderer.render(
-                prompt, project.width / 2, project.height / 2, bible.palette,
-                project.seed xor key.hashCode().toLong(),
-            )
+            if (drawn == null) {
+                // A procedural reference is worse than no reference: every keyframe is histogram-
+                // matched to it, so one fake reference drags a real model's frames into its flat
+                // palette. Skip it and let the keyframe stand on its own.
+                PrismPlatform.log.warn(
+                    "VideoCraft",
+                    "Reference $key could not be drawn by ${image.label()}; skipping it rather " +
+                        "than substituting a procedural image",
+                )
+                continue
+            }
+            val drawnReference = drawn
             val file = File(dir, safeName(key) + ".png")
             if (PrismPlatform.images.encodePng(drawnReference, file)) {
                 project.references[key] = file.absolutePath
@@ -677,6 +728,7 @@ class VideoCraftEngine(
         shot: Shot,
         previous: PrismImage?,
         mouths: Map<String, VideoCraftLipSync.MouthTrack>,
+        onStep: ((Int, Int) -> Unit)? = null,
         emit: (PrismImage, Int, Int) -> Unit,
     ): Int {
         // THE VIDEO MODEL REPLACES THE WHOLE FRAME PIPELINE. No keyframes are drawn, nothing is
@@ -690,7 +742,7 @@ class VideoCraftEngine(
             // runs, so the frames tab must not silently render with the video model that also
             // happens to be active.
             if (rendersWithVideoModel()) {
-                return renderWithVideoModel(project, clip, scene, shot, previous, model, emit)
+                return renderWithVideoModel(project, clip, scene, shot, previous, model, onStep, emit)
             }
         }
         // Openness carried frame to frame, per character: the release is a property of the mouth, not of
@@ -804,6 +856,7 @@ class VideoCraftEngine(
 
             var best: PrismImage? = null
             var bestScore = -1.0
+            var lastFailure: String? = null
             var attempt = 0
             while (attempt < 3) {
                 checkCancelled()
@@ -829,11 +882,12 @@ class VideoCraftEngine(
                 // this check the render would answer a Cancel by drawing the keyframe procedurally and
                 // carrying on with the film, which is the one outcome nobody asked for.
                 checkCancelled()
-                val generatedImage = drawn ?: VideoCraftRenderer.render(
-                    key, project.width, project.height,
-                    bible?.palette ?: VideoCraftPlanner.fallbackPalette(project.seed),
-                    seed + attempt * 7331L, init, strength,
-                )
+                if (drawn == null) {
+                    lastFailure = image.label()
+                    attempt++
+                    continue
+                }
+                val generatedImage = drawn
 
                 // Every keyframe's histogram is matched to the scene's reference. A full match,
                 // not a blend: this is the consistency anchor the plan promised, and a half-match
@@ -864,10 +918,12 @@ class VideoCraftEngine(
                 attempt++
             }
 
-            val kf = best ?: VideoCraftRenderer.render(
-                key, project.width, project.height,
-                bible?.palette ?: VideoCraftPlanner.fallbackPalette(project.seed),
-                seed, init, strength,
+            val kf = best ?: throw IllegalStateException(
+                "The active image model (${image.label()}) did not draw keyframe ${k + 1} " +
+                    "of clip ${clip.clipIndex + 1}" +
+                    (lastFailure?.let { " ($it)" } ?: "") +
+                    ". Prism did not substitute its procedural renderer; check the active image " +
+                    "model and try again.",
             )
             previousKey = currentKey
             currentKey = kf
@@ -895,9 +951,9 @@ class VideoCraftEngine(
             val a = previousKey
             val b = currentKey
             val frame = when {
-                b == null -> a ?: init ?: VideoCraftRenderer.render(
-                    buildPrompt(project, scene, shot, 0), project.width, project.height,
-                    bible?.palette ?: VideoCraftPlanner.fallbackPalette(project.seed), project.seed,
+                b == null -> a ?: init ?: throw IllegalStateException(
+                    "No keyframe was drawn for clip ${clip.clipIndex + 1}; Prism did not " +
+                        "substitute its procedural renderer.",
                 )
                 i0 == i1 -> b
                 local <= 0.001 -> a ?: b
@@ -952,9 +1008,9 @@ class VideoCraftEngine(
      * which family draws it -- the bible, the scene, the camera and the action all still reach the model.
      * What changes is what it is asked for: a whole take rather than a still.
      *
-     * WHEN THE MODEL CANNOT DRAW, the clip is drawn by the procedural renderer, one frame at a time.
-     * That is deliberately not a fall back to the image model: a user who chose a video model asked for
-     * nothing else to be used, and the film still has to finish.
+     * WHEN THE MODEL CANNOT DRAW, the render stops with a specific error. It must not fall back to
+     * the image model, the interpolator, or the procedural renderer: a user who chose a video model
+     * asked for that model's pixels, not a placeholder film.
      */
     private fun renderWithVideoModel(
         project: VideoCraftProject,
@@ -963,9 +1019,20 @@ class VideoCraftEngine(
         shot: Shot,
         previous: PrismImage?,
         model: VideoCraftVideoModel,
+        onStep: ((Int, Int) -> Unit)? = null,
         emit: (PrismImage, Int, Int) -> Unit,
     ): Int {
         val frameCount = max(2, clip.frameCount)
+        if (frameCount > model.maxFrames()) {
+            // DO NOT ASK FOR MORE THAN THE MODEL CAN FINISH. Wan 2.1's take is 33 frames; a
+            // five-second clip at 16 fps asks for 80, and the old engine drew the other 47 with the
+            // procedural renderer. Failing before sampling is honest and immediate.
+            throw IllegalStateException(
+                "${model.label()} draws up to ${model.maxFrames()} frames per take, but clip " +
+                    "${clip.clipIndex + 1} asks for $frameCount. Lower the film's frame rate or " +
+                    "duration, or raise clips per scene. Prism did not substitute its procedural renderer.",
+            )
+        }
         val prompt = clipPrompt(project, scene, shot)
         val seed = project.seed + clip.clipIndex * 7919L
         val request = VideoCraftVideoRequest(
@@ -976,8 +1043,14 @@ class VideoCraftEngine(
             fps = project.fps,
             seed = seed,
             guidance = project.imageGuidance.toDouble(),
-            steps = project.imageSteps,
+            // THE INFERENCE MODE REACHES CLIP MODELS TOO. The frames route already scales its
+            // per-frame budget through InferencePlan; this route handed over the raw field and a
+            // block-parallel choice silently did nothing on the video tab. A model that ignores
+            // steps still ignores them, but every engine that reads them now sees the same plan.
+            steps = com.prism.launcher.messaging.InferencePlan.current()
+                .stepsFor(project.imageSteps),
             previous = previous,
+            onStep = onStep,
         )
         // EACH FRAME GOES STRAIGHT TO THE SINK. Only the newest frame is held, for the clip's
         // last-frame PNG; the take never exists in memory as a whole.
@@ -989,33 +1062,37 @@ class VideoCraftEngine(
             last = frame
             made++
         }
-        runCatching { model.clip(request, ::write) }
-            .onFailure {
-                if (it is VideoCraftCancelled) throw it
-                PrismPlatform.log.warn(
-                    "VideoCraft",
-                    "clip ${clip.clipIndex}: ${model.label()} failed (${it.message}), drawing it on-device",
-                )
-            }
-        PrismPlatform.log.info(
-            "VideoCraft",
-            "clip ${clip.clipIndex}: ${if (made == 0) "procedural take" else "${model.label()}, $made frames"} " +
-                "-- $frameCount frames, no keyframes and no interpolation",
-        )
-        // A model that stopped early leaves the rest of the shot to the procedural renderer, from the
-        // frame it reached, so the clip still runs its planned length.
-        val palette = project.bible?.palette ?: VideoCraftPlanner.fallbackPalette(project.seed)
-        while (made < frameCount) {
-            write(
-                VideoCraftRenderer.render(
-                    "$prompt, frame ${made + 1} of $frameCount, continuous motion",
-                    project.width,
-                    project.height,
-                    palette,
-                    seed + made * 7331L,
-                ),
+        try {
+            model.clip(request, ::write)
+        } catch (c: VideoCraftCancelled) {
+            throw c
+        } catch (t: Throwable) {
+            throw IllegalStateException(
+                "${model.label()} failed after $made of $frameCount frames: " +
+                    (t.message ?: t.javaClass.simpleName) +
+                    ". Prism did not substitute its procedural renderer.",
+                t,
             )
         }
+        if (made == 0) {
+            throw IllegalStateException(
+                "${model.label()} drew no frames for clip ${clip.clipIndex + 1}. " +
+                    "The selected video model cannot run this film; Prism did not substitute its " +
+                    "procedural renderer.",
+            )
+        }
+        if (made < frameCount) {
+            throw IllegalStateException(
+                "${model.label()} stopped after $made of $frameCount frames for clip " +
+                    "${clip.clipIndex + 1}. Prism did not pad the rest with its procedural renderer; " +
+                    "lower the clip length or frame rate and try again.",
+            )
+        }
+        PrismPlatform.log.info(
+            "VideoCraft",
+            "clip ${clip.clipIndex}: ${model.label()}, $made frames -- $frameCount frames, " +
+                "no keyframes and no interpolation",
+        )
         last?.let {
             PrismPlatform.images.encodePng(
                 it,
@@ -1186,18 +1263,27 @@ object VideoCraftTimeline {
         sceneIndex: Int,
         firstClipIndex: Int,
         sceneStart: Float,
+        /** A take limit for a clip model; [Int.MAX_VALUE] leaves the frame chain unchanged. */
+        maxClipFrames: Int = Int.MAX_VALUE,
     ): MutableList<ClipPlan> {
         val out = mutableListOf<ClipPlan>()
         val scene = project.scenes.getOrNull(sceneIndex) ?: return out
         val sceneShots = project.shots.filter { it.sceneNumber == scene.number }
             .sortedBy { it.number }
         if (sceneShots.isEmpty()) return out
-        val clipCount = if (project.adaptive) {
+        val take = maxClipFrames.coerceAtLeast(2)
+        // A CLIP MODEL HAS A HARD TAKE LENGTH. Wan 2.1 draws 33 frames; the six-second
+        // interpolator rule is irrelevant to it, and anything longer used to be padded with
+        // procedural frames. Split the scene into enough takes to fit the model instead.
+        val takeSplits = if (take == Int.MAX_VALUE) 1 else
+            max(1, ceil(scene.duration.toDouble() * project.fps / take).toInt())
+        val baseCount = if (project.adaptive) {
             val splits = sceneShots.sumOf { max(1, ceil(it.duration / 6f).toInt()) }
             max(1, splits)
         } else {
             project.manualClipsPerScene.coerceAtLeast(1)
         }
+        val clipCount = max(baseCount, takeSplits)
         val clipDuration = scene.duration / clipCount
         for (c in 0 until clipCount) {
             val absoluteStart = sceneStart + c * clipDuration
@@ -1213,7 +1299,7 @@ object VideoCraftTimeline {
             } else {
                 project.manualKeyframesPerClip.coerceIn(1, 12)
             }
-            val frames = VideoCraftStore.framesFor(duration, project.fps)
+            val frames = VideoCraftStore.framesFor(duration, project.fps).coerceAtMost(take)
             out += ClipPlan(
                 sceneIndex = sceneIndex,
                 shotIndex = project.shots.indexOf(shot),

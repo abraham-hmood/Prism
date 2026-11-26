@@ -126,6 +126,10 @@ public:
     std::map<ggml_type, uint32_t> get_vae_wtype_stat() const;
     String2TensorStorage& get_tensor_storage_map() { return tensor_storage_map; }
     const String2TensorStorage& get_tensor_storage_map() const { return tensor_storage_map; }
+
+    // True when any source tensor is LittleBit-encoded (GGML_TYPE_LB). Those weights are placeholders whose factors
+    // have to be registered at the address the stub is read to, which only the ordinary read path can do.
+    bool has_littlebit_tensors() const;
     const std::map<std::string, std::string>& get_metadata() const { return metadata_; }
     void set_n_threads(int n_threads);
     void set_wtype_override(ggml_type wtype, std::string tensor_type_rules = "");

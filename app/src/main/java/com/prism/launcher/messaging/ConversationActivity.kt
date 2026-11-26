@@ -21,7 +21,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class ConversationActivity : AppCompatActivity() {
+open class ConversationActivity : AppCompatActivity() {
 
     companion object {
         /** Sam's pseudo-thread. Nora's lives on NoraChat.THREAD_ID for the same reason. */
@@ -30,11 +30,17 @@ class ConversationActivity : AppCompatActivity() {
         /** Only reached if a theme somehow declares no prismAccent; matches @color/prism_accent. */
         private const val FALLBACK_ACCENT = 0xFF7C9EFF.toInt()
 
+        /** This screen's hold on Aether's senses (see AetherSenseCapture). */
+        private const val SENSE_OWNER = "conversation_stage"
+
         /** Preferences key for Sam's persisted recap. Sam is one pseudo-thread, so one key. */
         private const val SAM_RECAP_KEY = "sam"
 
         /** Names Sam's thread to AiManager, so the local model knows whether it still holds it. */
         const val SAM_CONVERSATION_KEY = "sam"
+
+        /** Opens this conversation as a transparent floating window instead of a full screen. */
+        const val EXTRA_POPUP = "com.prism.launcher.messaging.POPUP"
     }
 
     private lateinit var binding: ActivityConversationBinding
@@ -95,6 +101,16 @@ class ConversationActivity : AppCompatActivity() {
     private var voice: com.prism.launcher.voice.VoiceInputController? = null
 
     /**
+     * Aether's senses ask for the camera and microphone the first time her stage is shown; whatever
+     * was granted opens (she can be only seeing, or only hearing).
+     */
+    private val sensePermissions = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
+    ) { _ ->
+        if (modelStageVisible) openAetherSenses(askFirst = false)
+    }
+
+    /**
      * Starts listening as soon as microphone access is granted, so the first tap of the mic is
      * not swallowed by the permission dialog.
      */
@@ -106,6 +122,59 @@ class ConversationActivity : AppCompatActivity() {
         } else {
             Toast.makeText(this, "Dictation needs microphone access.", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    /**
+     * The chat as a borderless window over the app the user was already in.
+     *
+     * This is not the freeform path: freeform needs a system feature many phones do not advertise
+     * and paints a title bar the user did not ask for. A non-dimming floating window gives the
+     * same "over the app" result everywhere. The header is removed because it is a title; Back
+     * or a tap outside closes the popup.
+     */
+    private fun configurePopupWindow() {
+        window.setBackgroundDrawable(
+            android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT)
+        )
+        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        window.setDimAmount(0f)
+        window.setGravity(android.view.Gravity.CENTER)
+        window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+
+        val width = (resources.displayMetrics.widthPixels * 0.86f).toInt()
+            .coerceAtMost((720f * resources.displayMetrics.density).toInt())
+            .coerceAtLeast((300f * resources.displayMetrics.density).toInt())
+        val height = (resources.displayMetrics.heightPixels * 0.70f).toInt()
+            .coerceAtLeast((420f * resources.displayMetrics.density).toInt())
+        window.setLayout(width, height)
+
+        binding.conversationHeader.visibility = android.view.View.GONE
+        // The first version left the whole chat transparent, which made it read as loose
+        // bubbles sitting on top of the app underneath. Give the floating conversation its own
+        // rounded panel, while keeping the area outside the window transparent.
+        val density = resources.displayMetrics.density
+        val panel = android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius = 26f * density
+            setColor(themeColor(R.attr.prismBackground, android.graphics.Color.WHITE))
+            setStroke(
+                (1f * density).toInt(),
+                themeColor(R.attr.prismDivider, android.graphics.Color.TRANSPARENT),
+            )
+        }
+        binding.conversationColumn.background = panel
+        binding.conversationColumn.clipToOutline = true
+        binding.conversationMessagesList.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+        // Keep the composer visually separate from the transcript now that the transcript has a
+        // panel again. It is clipped by the column's rounded outline at the bottom corners.
+        binding.conversationInputRow.setBackgroundColor(
+            themeColor(R.attr.prismSurface, android.graphics.Color.WHITE),
+        )
+        binding.root.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+        window.decorView.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+        // The long press that opened Sam is still holding when this window first appears. Wait
+        // for that gesture to finish before allowing a tap outside to dismiss the popup.
+        window.decorView.postDelayed({ if (!isFinishing) setFinishOnTouchOutside(true) }, 500L)
+        com.prism.launcher.PopupFrame.install(this, binding.root, resizeFromTop = true)
     }
 
     private fun renderMessages() {
@@ -266,6 +335,7 @@ class ConversationActivity : AppCompatActivity() {
         }
         binding = ActivityConversationBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        if (intent.getBooleanExtra(EXTRA_POPUP, false)) configurePopupWindow()
 
         threadId = intent.getLongExtra("thread_id", -1)
         val ids = intent.getLongArrayExtra("thread_ids")?.toList().orEmpty()
@@ -366,12 +436,31 @@ class ConversationActivity : AppCompatActivity() {
         // so the chrome stays legible over her instead of floating on a portrait.
         binding.conversationColumn.setBackgroundColor(android.graphics.Color.TRANSPARENT)
 
+        // The wardrobe, beside the call button: her clothes, makeup, hairstyle and hair colour.
+        binding.conversationWardrobeBtn.visibility = android.view.View.VISIBLE
+        binding.conversationWardrobeBtn.setOnClickListener {
+            startActivity(android.content.Intent(this, com.prism.launcher.aether.AetherWardrobeActivity::class.java))
+        }
+
         binding.conversationModelToggle.visibility = android.view.View.VISIBLE
         binding.conversationModelToggle.setOnClickListener {
             setModelStageVisible(!modelStageVisible)
         }
         onBackPressedDispatcher.addCallback(this, exitModelStage)
     }
+
+    /**
+     * Opens the immersive stage on a headset build, and answers whether it did.
+     *
+     * The class is looked up by name rather than referenced: `app/src/main` is compiled for the `phone`
+     * flavor too, where `app/src/vr` does not exist, so naming `VrStage` here would fail to compile the
+     * phone build. A phone gets null from the lookup and keeps the 2D stage below, unchanged.
+     */
+    private fun openVrStage(): Boolean = runCatching {
+        val stage = Class.forName("com.prism.launcher.vr.VrStage")
+        stage.getMethod("launch", android.app.Activity::class.java, Int::class.javaPrimitiveType!!)
+            .invoke(null, this, 1) as Boolean
+    }.getOrNull() ?: false
 
     /**
      * Swaps between the screen's two states: a conversation with her standing behind it, and her
@@ -383,11 +472,20 @@ class ConversationActivity : AppCompatActivity() {
      * INVISIBLE keeps every bound in place and only stops it drawing.
      */
     private fun setModelStageVisible(visible: Boolean) {
+        // ON A HEADSET BUILD THIS BUTTON IS A DOOR, NOT A TOGGLE. VR_IMPLEMENTATION.md's Phase 2 hands
+        // the stage to an OpenXR session instead: the same press that fills a phone's screen with her
+        // city starts an immersive session with it. When the launch succeeds this returns here, so the
+        // transcript stays put behind a session that is covering it anyway -- and when there is no VR
+        // side (a phone), the lookup answers false and everything below runs exactly as before.
+        if (visible && openVrStage()) return
+
         modelStageVisible = visible
         binding.conversationMessagesList.visibility =
             if (visible) android.view.View.INVISIBLE else android.view.View.VISIBLE
         aetherModel?.setInteractive(visible)
         exitModelStage.isEnabled = visible
+        // Her senses: open exactly while she is shown instead of the conversation.
+        if (visible) openAetherSenses(askFirst = true) else com.prism.launcher.aether.AetherSenseCapture.release(SENSE_OWNER)
 
         binding.conversationModelToggle.imageTintList = android.content.res.ColorStateList.valueOf(
             if (visible) themeColor(R.attr.prismAccent, FALLBACK_ACCENT)
@@ -402,6 +500,24 @@ class ConversationActivity : AppCompatActivity() {
             (getSystemService(INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
                 ?.hideSoftInputFromWindow(binding.conversationInput.windowToken, 0)
         }
+    }
+
+    /**
+     * Opens Aether's live senses on the camera and microphone chosen in Settings (see
+     * [com.prism.launcher.aether.AetherSenseCapture]). [askFirst]: request whichever permission is
+     * missing first; the result comes back here without asking again.
+     */
+    private fun openAetherSenses(askFirst: Boolean) {
+        val capture = com.prism.launcher.aether.AetherSenseCapture
+        val missing = buildList {
+            if (!capture.hasCameraPermission(this@ConversationActivity)) add(android.Manifest.permission.CAMERA)
+            if (!capture.hasMicPermission(this@ConversationActivity)) add(android.Manifest.permission.RECORD_AUDIO)
+        }
+        if (askFirst && missing.isNotEmpty()) {
+            sensePermissions.launch(missing.toTypedArray())
+            return
+        }
+        capture.acquire(this, SENSE_OWNER)
     }
 
     private fun themeColor(attr: Int, fallback: Int): Int {
@@ -509,11 +625,15 @@ class ConversationActivity : AppCompatActivity() {
         // bound for the Aether thread; every other thread type has nothing to do with it.
         if (threadId == com.prism.launcher.aether.AetherChat.THREAD_ID) {
             com.prism.launcher.aether.AetherIpcClient.bind(this)
+            // Back on screen with her stage up: her senses reopen (they close whenever this stops).
+            if (modelStageVisible) openAetherSenses(askFirst = false)
         }
     }
 
     override fun onStop() {
         if (threadId == com.prism.launcher.aether.AetherChat.THREAD_ID) {
+            // Never while the screen is not shown: the camera and microphone close with it.
+            com.prism.launcher.aether.AetherSenseCapture.release(SENSE_OWNER)
             com.prism.launcher.aether.AetherIpcClient.unbind(this)
         }
         super.onStop()

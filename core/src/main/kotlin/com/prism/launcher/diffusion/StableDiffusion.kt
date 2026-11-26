@@ -3,10 +3,16 @@ package com.prism.launcher.diffusion
 import com.prism.core.PrismImage
 import com.prism.core.PrismPlatform
 import com.prism.launcher.PrismSettings
+import com.prism.launcher.image.ImageModelSwap
 import com.prism.launcher.messaging.ImageGenerator
+import com.prism.launcher.messaging.InferencePlan
 import com.prism.launcher.videocraft.VideoCraftImageModel
 import com.prism.launcher.videocraft.VideoCraftImageRequest
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Real local diffusion, through the vendored stable-diffusion.cpp.
@@ -84,6 +90,15 @@ object StableDiffusion {
     private external fun nativeSetBackendDir(dir: String)
     private external fun nativeDevices(): String
     private external fun nativeSetBackend(name: String)
+
+    /**
+     * The Prism Swap mapping the next context should allocate its buffers from, or null for RAM.
+     *
+     * The native side drops its cached context when this changes, because a context's tensors point
+     * into the mapping they were built on. Called before every render, including with null, so a
+     * render that decides swap is not useful cannot inherit the previous render's arena.
+     */
+    private external fun nativeSetSwapBuffer(buffer: ByteBuffer?)
 
     /**
      * Turns on the library's own informational logging.
@@ -305,19 +320,46 @@ object StableDiffusion {
         if (usable.isEmpty()) return "" to ""
         val cpu = usable.firstOrNull { it.equals("CPU", ignoreCase = true) }
         val accelerator = usable.firstOrNull { !it.equals("CPU", ignoreCase = true) }
+        // A GPU SETTING FOR TEXT IS NOT A DIFFUSION DEVICE CHOICE. `getAiBackend()` defaults to
+        // GPU, so honouring it here sent every local render -- ImageCraft, wallpapers, VideoCraft
+        // keyframes -- to this engine's OpenCL/Vulkan path on the strength of a setting the user
+        // never touched. That path is measured slower than the CPU here (see preferredBackend),
+        // and a driver that hangs inside it looks exactly like the phone freezing. The
+        // diffusion-specific setting is the one that names a device for THIS engine; without it,
+        // the CPU is the honest default and the one the engine documents for this hardware.
+        val explicitDiffusion = PrismSettings.getDiffusionBackend().trim().takeIf { stored ->
+            stored.isNotEmpty() && usable.any { it.equals(stored, ignoreCase = true) }
+        }
         return when (PrismSettings.getAiBackend()) {
             PrismSettings.AI_BACKEND_CPU -> (cpu ?: usable.first()) to ""
             PrismSettings.AI_BACKEND_NPU -> {
-                val chosen = accelerator ?: cpu ?: usable.first()
+                // NPU HAS NO DIFFUSION BACKEND, AND THE GPU IS NOT A SAFE CONSOLATION PRIZE. On the
+                // reference phone the OpenCL path stalls in its first load and takes the UI with it;
+                // falling back there would be a freeze with a note attached. CPU is the device that
+                // actually renders a checkpoint here, so that is where an NPU request lands.
+                val chosen = cpu ?: usable.first()
                 chosen to "NPU is not a backend this checkpoint can run on, so it rendered on " +
                     "$chosen."
             }
-            else -> if (accelerator != null) {
-                accelerator to ""
-            } else {
-                (cpu ?: usable.first()) to
+            else -> when {
+                explicitDiffusion != null -> explicitDiffusion to ""
+                accelerator == null -> (cpu ?: usable.first()) to
                     "This build exposes no GPU device to the diffusion engine, so it rendered on " +
-                    "the CPU."
+                        "the CPU."
+                // GPU IS THE DEFAULT FOR TEXT, so its stored value does not prove the user chose
+                // it. A fresh install must not send every image render down an accelerator nobody
+                // picked; a deliberate GPU selection (which records the flag) does exactly that.
+                !PrismSettings.hasChosenAiBackend() -> (cpu ?: usable.first()) to
+                    "A GPU device ($accelerator) is available. GPU is the default for text models, " +
+                        "so diffusion does not assume it; image checkpoints stay on the CPU."
+                // A GPU CHOICE MUST NOT BECOME A FREEZE. MEASURED on the reference phone: both the
+                // debug probe and the real ImageCraft service ANR'd before the engine logged its
+                // first line with this OpenCL backend, and the UI stopped dispatching input. An
+                // explicit diffusion_backend can still select it for a developer probe; the AI
+                // backend setting stays on the device that actually produces an image.
+                else -> (cpu ?: usable.first()) to
+                    "The GPU ($accelerator) is not used for image checkpoints: its OpenCL path " +
+                        "stalls before the first step here. Rendering on the CPU instead."
             }
         }
     }
@@ -364,6 +406,18 @@ object StableDiffusion {
             )
         }
     }
+
+    /**
+     * The sampler steps for a render: an explicit request is a request, not a suggestion.
+     *
+     * [Sampling.steps] is the model's DEFAULT (eight for a distilled checkpoint). The ImageCraft
+     * field is a user-entered budget, and it used to be clamped to eight whenever the checkpoint's
+     * name looked distilled -- so typing 60 still produced "Diffusing ... at 8 steps". The field
+     * exists to set this number, so it wins; 60 is the engine's own upper bound for every model.
+     * A caller with no explicit number still gets the distilled model's short default.
+     */
+    fun renderSteps(explicit: Int?, fallback: Int): Int =
+        (explicit ?: fallback).coerceIn(1, 60)
 
     /** The size a request became, and what to say when it had to change. */
     data class PlannedSize(val width: Int, val height: Int, val note: String)
@@ -438,6 +492,7 @@ object StableDiffusion {
         strength: Float,
         init: PrismImage?,
         threads: Int = defaultThreads(),
+        swapBuffer: ByteBuffer? = null,
     ): PrismImage? {
         if (prompt.isBlank()) return null
         if (load() !is LoadState.Ready) return null
@@ -470,6 +525,10 @@ object StableDiffusion {
         val h = snapToPatch(height)
 
         return try {
+            // BEFORE THE LOAD: the device layout and the buffer backing are fixed while the
+            // native context is built, and the native side drops a context built for a different
+            // arena. Passing null is meaningful - it releases the previous render's arena.
+            runCatching { nativeSetSwapBuffer(swapBuffer) }
             ensureLoaded(modelPath, threads)
             val pixels = nativeGenerate(
                 modelPath = modelPath,
@@ -507,18 +566,153 @@ object StableDiffusion {
         }
     }
 
+    private external fun nativeGenerateVideo(
+        components: Array<String>, prompt: String, negativePrompt: String, width: Int, height: Int,
+        frames: Int, fps: Int, steps: Int, cfg: Float, flowShift: Float, highNoiseSteps: Int, seed: Long,
+        initPixels: IntArray?, initWidth: Int, initHeight: Int, threads: Int, swapBuffer: ByteBuffer?,
+    ): ByteBuffer?
+
+    private external fun nativeFreeVideoBuffer(buffer: ByteBuffer)
+
+    /**
+     * A clip delivered one frame at a time, from a multi-file video model ([components] are
+     * "role=path": diffusion, high_noise, vae, t5xxl, llm, clip_vision, model, motion).
+     *
+     * The native side returns ONE direct buffer (header plus every frame's ARGB bytes), not a
+     * Java int array. This loop decodes a single frame into an IntArray, hands it to [onFrame] and
+     * lets it go before touching the next one, so peak managed memory is one frame rather than the
+     * whole clip. That matters on Android: a 33-frame 1280x704 clip is ~120 MB of pixels on its
+     * own, and the old `List<PrismImage>` plus the native int array were both alive at once.
+     */
+    fun renderVideoStreaming(
+        components: List<String>, prompt: String, negativePrompt: String, width: Int, height: Int,
+        frames: Int, fps: Int, steps: Int, guidance: Float, flowShift: Float, highNoiseSteps: Int, seed: Long,
+        init: PrismImage?, threads: Int = defaultThreads(), swapBuffer: ByteBuffer? = null,
+        onStep: ((Int, Int) -> Unit)? = null,
+        onFrame: (PrismImage) -> Unit,
+    ): Int {
+        if (prompt.isBlank() || load() !is LoadState.Ready) return 0
+        // Video transformers patch in 16s after the VAE's 8x (Wan, Hunyuan); 16 keeps every family legal.
+        val w = (((width + 8) / 16) * 16).coerceAtLeast(64)
+        val h = (((height + 8) / 16) * 16).coerceAtLeast(64)
+        // The native clip call is one blocking call: no frame comes back until sampling is done. A
+        // small watcher turns the sampler's existing step counter into progress for the page, so a
+        // long CPU take reads as work rather than a hang.
+        val progressThread = onStep?.let { report ->
+            Thread({
+                var last = 0 to 0
+                while (!Thread.currentThread().isInterrupted) {
+                    val current = progress()
+                    if (current.second > 0 && current != last) {
+                        last = current
+                        runCatching { report(current.first, current.second) }
+                    }
+                    try {
+                        Thread.sleep(250)
+                    } catch (e: InterruptedException) {
+                        break
+                    }
+                }
+            }, "videocraft-video-progress").apply { isDaemon = true; start() }
+        }
+        return try {
+            synchronized(lock) { runCatching { nativeSetBackend(preferredBackend()) }; loadedPath = null }
+            val out = nativeGenerateVideo(
+                components.toTypedArray(), prompt, negativePrompt, w, h, frames, fps, steps, guidance, flowShift,
+                highNoiseSteps, seed, init?.scaledTo(w, h)?.pixels, if (init != null) w else 0, if (init != null) h else 0,
+                threads, swapBuffer,
+            ) ?: return 0
+            try {
+                out.order(ByteOrder.nativeOrder())
+                if (out.capacity() < 12) return 0
+                val n = out.getInt(0)
+                val ow = out.getInt(4)
+                val oh = out.getInt(8)
+                val plane = ow * oh
+                val needed = 12L + n.toLong() * plane * 4L
+                if (n <= 0 || ow <= 0 || oh <= 0 || needed > out.capacity().toLong()) {
+                    PrismPlatform.log.warn(
+                        TAG,
+                        "video buffer header $n frames ${ow}x$oh needs $needed bytes, got ${out.capacity()}",
+                    )
+                    return 0
+                }
+                val frameBytes = plane * 4
+                repeat(n) { f ->
+                    val pixels = IntArray(plane)
+                    val view = out.duplicate().order(ByteOrder.nativeOrder())
+                    view.position(12 + f * frameBytes)
+                    view.asIntBuffer().get(pixels)
+                    onFrame(PrismImage(ow, oh, pixels))
+                }
+                n
+            } finally {
+                runCatching { nativeFreeVideoBuffer(out) }
+            }
+        } catch (t: Throwable) {
+            PrismPlatform.log.error(TAG, "video diffusion failed", t)
+            0
+        } finally {
+            progressThread?.interrupt()
+        }
+    }
+
+    /** The whole clip as a list, for callers that genuinely want every frame retained. */
+    fun renderVideo(
+        components: List<String>, prompt: String, negativePrompt: String, width: Int, height: Int,
+        frames: Int, fps: Int, steps: Int, guidance: Float, flowShift: Float, highNoiseSteps: Int, seed: Long,
+        init: PrismImage?, threads: Int = defaultThreads(), swapBuffer: ByteBuffer? = null,
+    ): List<PrismImage>? {
+        val out = ArrayList<PrismImage>()
+        val count = renderVideoStreaming(
+            components, prompt, negativePrompt, width, height, frames, fps, steps, guidance, flowShift,
+            highNoiseSteps, seed, init, threads, swapBuffer,
+        ) { out += it }
+        return if (count > 0) out else null
+    }
+
     private fun ensureLoaded(modelPath: String, threads: Int) = synchronized(lock) {
         // Before the load, because the device is chosen while the context is created. The native
         // side drops its context when this changes, and the next render rebuilds it there -- the
         // path/threads pair this object caches is about the checkpoint, not about the accelerator.
         runCatching { nativeSetBackend(preferredBackend()) }
         if (loadedPath == modelPath && loadedThreads == threads) return
+        prismArtifactProblem(modelPath)?.let { throw IllegalStateException(it) }
         loadedPath = null
         if (!nativeLoad(modelPath, threads)) {
             throw IllegalStateException("Could not load the diffusion checkpoint at $modelPath")
         }
         loadedPath = modelPath
         loadedThreads = threads
+    }
+
+    /**
+     * Why a checkpoint written by one of Prism's rewriters cannot be opened by sd.cpp.
+     *
+     * The native loader's own error is only "could not load", which made both failure modes look
+     * like a corrupt download. They are not: the safetensors quantiser deliberately writes packed
+     * U8 weights plus `.scale` tensors, and Compression & MoE changes attention/FFN shapes and uses
+     * `.moe.*` names. This is the one place both image and video checkpoints pass through, so the
+     * explanation belongs here rather than only in the pages that produced the file.
+     */
+    private fun prismArtifactProblem(modelPath: String): String? {
+        if (!modelPath.endsWith(".safetensors", ignoreCase = true)) return null
+        val file = java.io.File(modelPath)
+        if (!file.isFile) return null
+        val metadata = runCatching {
+            com.prism.launcher.conversion.Safetensors.readHeader(file).metadata
+        }.getOrNull() ?: return null
+        return when {
+            metadata.optString("prism_quantization").isNotBlank() ->
+                "The diffusion checkpoint at $modelPath was quantised into Prism's internal " +
+                    "safetensors layout, which stable-diffusion.cpp cannot read. Download the model " +
+                    "again with a published quantisation or No quantization."
+            metadata.optString("prism_conversion").isNotBlank() ->
+                "The diffusion checkpoint at $modelPath was rewritten by Compression & MoE. Its " +
+                    "tensor shapes and names are no longer compatible with stable-diffusion.cpp, so " +
+                    "it cannot be loaded as a diffusion model."
+            else -> null
+        }
     }
 
     /** Sampling progress of the render in flight: step, total. Zero before sampling starts. */
@@ -558,7 +752,7 @@ object StableDiffusion {
  * user who chose "Stable Diffusion (local)" in an earlier build keeps that choice and now finds a
  * working engine behind it instead of an "not built" message.
  */
-class LocalDiffusionGenerator : ImageGenerator {
+class LocalDiffusionGenerator : ImageGenerator, com.prism.launcher.messaging.StepImageGenerator {
 
     override val id = "sdcpp"
     override val label = "Stable Diffusion (local)"
@@ -593,6 +787,14 @@ class LocalDiffusionGenerator : ImageGenerator {
         onStage: ((String) -> Unit)?,
         onProgress: ((Float) -> Unit)?,
         size: com.prism.launcher.messaging.ImageSize?,
+    ): PrismImage? = generateWithSteps(prompt, onStage, onProgress, size, null)
+
+    override fun generateWithSteps(
+        prompt: String,
+        onStage: ((String) -> Unit)?,
+        onProgress: ((Float) -> Unit)?,
+        size: com.prism.launcher.messaging.ImageSize?,
+        steps: Int?,
     ): PrismImage? {
         val path = PrismSettings.getLocalImageModelPath()
         if (path.isBlank() || !File(path).isFile) return null
@@ -601,7 +803,14 @@ class LocalDiffusionGenerator : ImageGenerator {
         // context is built, so this has to happen first; and when the choice cannot be honoured the
         // engine says which device it is really using instead of letting the difference pass.
         val (device, backendNote) = StableDiffusion.deviceForAiBackend()
-        if (device.isNotEmpty()) StableDiffusion.useDevice(device)
+        if (device.isNotEmpty()) {
+            StableDiffusion.useDevice(device)
+            PrismPlatform.log.info(
+                "PrismDiffusion",
+                "Image backend: $device" +
+                    if (backendNote.isNotBlank()) " \u2014 $backendNote" else "",
+            )
+        }
         if (backendNote.isNotBlank()) onStage?.invoke(backendNote)
 
         onStage?.invoke("Loading ${File(path).name}…")
@@ -617,21 +826,56 @@ class LocalDiffusionGenerator : ImageGenerator {
             !StableDiffusion.isLarge(path)
         val renderSize = if (wantsRefine) StableDiffusion.PlannedSize(512, 512, planned.note) else planned
         val sampling = StableDiffusion.plan(path, requestedSteps = 16, requestedGuidance = 7f)
-        onStage?.invoke("Diffusing ${renderSize.width}\u00d7${renderSize.height} at ${sampling.steps} steps…")
+        // THE USER'S INFERENCE MODE REACHES DIFFUSION HERE. InferencePlan translates the
+        // token-decoding modes into sampling-step budgets for non-token generators. An explicit
+        // number from the ImageCraft field is the user's budget and wins over both the distilled
+        // checkpoint's short default and the mode: the field's whole purpose is to set this value,
+        // and the engine accepts up to 60 steps.
+        val inference = InferencePlan.current()
+        val renderSteps = StableDiffusion.renderSteps(steps, inference.stepsFor(sampling.steps))
+        val stage = AtomicReference(
+            "Diffusing ${renderSize.width}\u00d7${renderSize.height} at $renderSteps steps " +
+                "(${inference.mode.label})",
+        )
+        // The poller reads the requested step budget, not every number the native side emits:
+        // VAE tiling publishes its tile count through the generic progress hook (196 tiles for a
+        // 256x256 decode), and letting that reach the stage made a four-step render read 196/196.
+        val activeSteps = AtomicInteger(renderSteps)
+        onStage?.invoke("${stage.get()}…")
+
+        // SIZE THE ARENA FOR THE LARGEST PASS OF THIS REQUEST, not the base one. Recomputing it
+        // before the refinement would change the mapping and force a second multi-gigabyte load;
+        // sizing once for the final canvas keeps one context for both passes.
+        val swapWidth = if (wantsRefine && size != null) size.width else renderSize.width
+        val swapHeight = if (wantsRefine && size != null) size.height else renderSize.height
+        val swap = ImageModelSwap.begin(path, swapWidth, swapHeight) { StableDiffusion.unload() }
 
         // REAL STEP PROGRESS, POLLED. stable-diffusion.cpp publishes its step counter and nothing
         // else -- there is no callback into Java from it -- so a small reader turns that into the
         // 0..1 the notification needs. Same mechanism VideoCraft already uses for its frames.
-        val poller = onProgress?.let { report ->
+        val poller = if (onProgress == null && onStage == null) {
+            null
+        } else {
             val thread = Thread({
                 var last = -1f
+                var lastStage = stage.get()
                 while (!Thread.currentThread().isInterrupted) {
-                    val (step, steps) = StableDiffusion.progress()
-                    if (steps > 0) {
-                        val fraction = (step.toFloat() / steps).coerceIn(0f, 1f)
+                    val (step, nativeSteps) = StableDiffusion.progress()
+                    val expectedSteps = activeSteps.get()
+                    val text = stage.get()
+                    if (text != lastStage) {
+                        // A refinement changes the step budget; the old 1.0 fraction must not stop
+                        // the new pass from reporting its first step.
+                        lastStage = text
+                        last = -1f
+                    }
+                    if (nativeSteps == expectedSteps && step in 0..nativeSteps) {
+                        val fraction = (step.toFloat() / nativeSteps).coerceIn(0f, 1f)
                         if (fraction > last) {
                             last = fraction
-                            runCatching { report(fraction) }
+                            runCatching { onProgress?.invoke(fraction) }
+                            // THE SAMPLER'S OWN STEP/STEPS PAIR IS THE ONLY HONEST STEP NUMBER.
+                            runCatching { onStage?.invoke("$text — step $step/$nativeSteps") }
                         }
                     }
                     try {
@@ -653,11 +897,12 @@ class LocalDiffusionGenerator : ImageGenerator {
                 prompt = prompt,
                 width = renderSize.width,
                 height = renderSize.height,
-                steps = sampling.steps,
+                steps = renderSteps,
                 guidance = sampling.guidance,
                 seed = seed,
                 strength = 1f,
                 init = null,
+                swapBuffer = swap,
             )
             // A 1024 SHEET FROM A 768 CHECKPOINT IS STILL 1024 PIXELS OF DETAIL. planSize clamps
             // SD 1.5 to 768 for good reason, but a caller that asked for 1024 was previously given
@@ -668,7 +913,10 @@ class LocalDiffusionGenerator : ImageGenerator {
                 (size.width > renderSize.width || size.height > renderSize.height) &&
                 size.width >= 768 && size.height >= 768
             ) {
-                onStage?.invoke("Refining to ${size.width}\u00d7${size.height}\u2026")
+                val refineSteps = inference.stepsFor(6).coerceIn(1, 60)
+                activeSteps.set(refineSteps)
+                stage.set("Refining to ${size.width}\u00d7${size.height} at $refineSteps steps")
+                onStage?.invoke("${stage.get()}\u2026")
                 val stretched = base.scaledTo(size.width, size.height)
                 StableDiffusion.render(
                     modelPath = path,
@@ -677,12 +925,14 @@ class LocalDiffusionGenerator : ImageGenerator {
                     height = size.height,
                     // Four to six steps is what a 0.35-denoise pass needs: the structure is already
                     // in the stretched frame and the sampler is only adding detail, so charging a
-                    // full 12-step pass here quadrupled the cost of every 1024 request.
-                    steps = 6,
+                    // full 12-step pass here quadrupled the cost of every 1024 request. The mode
+                    // still scales it, because this is a diffusion pass like any other.
+                    steps = refineSteps,
                     guidance = sampling.guidance,
                     seed = seed,
                     strength = 0.35f,
                     init = stretched,
+                    swapBuffer = swap,
                 ) ?: stretched
             } else {
                 base
@@ -713,14 +963,17 @@ class LocalDiffusionGenerator : ImageGenerator {
  *
  * It used to be, on desktop, and it was wrong in a way the label made worse: the film was made of
  * Nora's mental imagery and reported as a local model's output. A diffusion checkpoint that fails
- * to load now returns null, and the engine falls back to its procedural renderer -- which is
- * labelled as such. Neither path pretends to be the model the user selected.
+ * to load now returns null, and the engine stops with a specific error; it never substitutes a
+ * procedural frame.
  */
 class DiffusionVideoCraftImageModel : VideoCraftImageModel {
 
     private var usedDiffusion = false
     private var failedReason: String? = null
     private var lastModel: String? = null
+    private var swap: java.nio.ByteBuffer? = null
+    private var swapWidth = 0
+    private var swapHeight = 0
 
     /**
      * Stops the frame being sampled.
@@ -747,10 +1000,23 @@ class DiffusionVideoCraftImageModel : VideoCraftImageModel {
         if (lastModel != path) {
             // A different checkpoint: the old context is gigabytes nothing is going to use again.
             StableDiffusion.unload()
+            swap = null
             lastModel = path
         }
 
         val sampling = StableDiffusion.plan(path, request.steps, request.guidance)
+        val steps = com.prism.launcher.messaging.InferencePlan.current()
+            .stepsFor(sampling.steps)
+            .coerceIn(1, 60)
+        // ONE ARENA PER REQUEST SIZE. Keyframes share a size within a render, so this is computed
+        // once rather than resetting the mapping on every frame.
+        if (swap == null || swapWidth != request.width || swapHeight != request.height) {
+            swap = com.prism.launcher.image.ImageModelSwap.begin(
+                path, request.width, request.height,
+            ) { StableDiffusion.unload() }
+            swapWidth = request.width
+            swapHeight = request.height
+        }
 
         // SAMPLING PROGRESS NEEDS A SECOND THREAD, because `render` blocks until the image exists.
         // sd_bridge already keeps the step counter somewhere a poller can read (that is what
@@ -779,7 +1045,7 @@ class DiffusionVideoCraftImageModel : VideoCraftImageModel {
                 negativePrompt = if (sampling.distilled) "" else NEGATIVE,
                 width = request.width,
                 height = request.height,
-                steps = sampling.steps,
+                steps = steps,
                 guidance = sampling.guidance,
                 seed = request.seed,
                 // The request's denoise becomes img2img strength. VideoCraft's default (0.3 to 0.5)
@@ -787,6 +1053,7 @@ class DiffusionVideoCraftImageModel : VideoCraftImageModel {
                 // toward the new prompt, little enough that the previous frame still carries.
                 strength = request.denoise.toFloat().coerceIn(0.05f, 1f),
                 init = request.init,
+                swapBuffer = swap,
             )
         } finally {
             finished.set(true)
@@ -802,8 +1069,8 @@ class DiffusionVideoCraftImageModel : VideoCraftImageModel {
 
     override fun label(): String = when {
         usedDiffusion -> File(PrismSettings.getLocalImageModelPath()).name
-        failedReason != null -> "Prism Renderer (${failedReason})"
-        else -> "Prism Renderer"
+        failedReason != null -> "local checkpoint could not draw (${failedReason})"
+        else -> "local checkpoint"
     }
 
     private companion object {

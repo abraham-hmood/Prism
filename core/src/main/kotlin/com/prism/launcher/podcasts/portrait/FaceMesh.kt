@@ -26,6 +26,13 @@ object FaceMesh {
     /** Fetches the 4.9 MB model once. Null on success, else why not. */
     fun ensureModel(): String? {
         val file = modelFile()
+        // A QUANTISED COPY HAS A DIFFERENT SIZE BY DESIGN. The exact-byte check below guards a
+        // truncated transfer, so it cannot be relaxed for everything; the completion marker that
+        // the model downloader writes after verifying the whole file is what distinguishes a
+        // deliberately rewritten model from a broken one.
+        if (file.isFile && file.length() > 0 &&
+            File(file.parentFile, "installed.json").isFile
+        ) return null
         if (file.isFile && file.length() == SIZE) return null
         file.parentFile?.mkdirs()
         val part = File(file.path + ".part")

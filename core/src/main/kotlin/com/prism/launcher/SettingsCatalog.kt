@@ -180,7 +180,7 @@ object SettingsCatalog {
         EXTERNAL_VPN_PROFILE, APP_WHITELIST, COPY_WIREGUARD_CONFIG, OPEN_TRUSTED_DEVICES,
         OPEN_ACCESS_POINT, MANAGE_DNS_RECORDS, MANAGE_WEB_HOSTING, OPEN_DIAGNOSTICS,
         OPEN_MODELS, OPEN_CLOUD_MODELS, RESCAN_OLLAMA, OPEN_LOCAL_MODEL, OPEN_SPEECH_MODEL, OPEN_KOKORO, OPEN_SPEECH_ENGINE,
-        OPEN_FACE_MODEL, OPEN_MUSIC_MODEL,
+        OPEN_FACE_MODEL, OPEN_MUSIC_MODEL, OPEN_VIDEO_MODEL,
         OPEN_IMAGE_MODELS, OPEN_NORA, OPEN_AETHER, OPEN_CAKECHAT, AUTO_CAPTION_FOLDER,
         OPEN_PRISM_SWAP, OPEN_DATASETS, OPEN_WALLET, OPEN_MINING, OPEN_WRITER, WRITER_DICTIONARY,
         SELECT_CUSTOM_FONT, SUMMARY_STATUS, SELECT_ISO, OPEN_TOUR, OPEN_LOCK_SCREEN,
@@ -227,7 +227,7 @@ object SettingsCatalog {
             "Intelligence & Messaging",
             "AI engine, models, image generation, Nora, Aether and response behaviour",
             listOf(
-                "Intelligence & Messaging", "Speech", "Face Models", "Music Models", "Available LLM Models",
+                "Intelligence & Messaging", "Speech", "Face Models", "Music Models", "Video Models", "Available LLM Models",
                 "Visual Intelligence (Diffusion)", "AI Images", "Nora (Brain-Based Generation)",
                 "Aether (Second Brain-Based AI)", "Response Behavior",
             ),
@@ -282,7 +282,7 @@ object SettingsCatalog {
      */
     fun sections(): List<Section> = listOf(
         launcher(), launcherAesthetic(), browser(), privacyAndVpn(), meshBootstrap(),
-        privacyAndHistory(), accessPoints(), wireGuard(), intelligence(), speech(), faceModels(), musicModels(), llmModels(),
+        privacyAndHistory(), accessPoints(), wireGuard(), intelligence(), speech(), faceModels(), musicModels(), videoModels(), llmModels(),
         diffusion(), aiImages(), nora(), aether(), responseBehavior(), trustedDevices(), blocklist(),
         nameSystem(), typography(), writer(), mining(), sellingModels(), virtualization(),
         gettingStarted(), medical(), stremio(), email(), systemUpdate(), storage(), display(), mouse(), minigames(), developer(),
@@ -742,13 +742,13 @@ object SettingsCatalog {
             // looking for it should not have to scroll past the model picker to find it.
             Choice(
                 "Inference mode",
-                "How local generation spends model passes. Forced diffusion is experimental; the " +
-                    "parallel modes trade sampling variety for speed.",
+                "How local generation spends model passes, for text and image models alike. Forced " +
+                    "diffusion is experimental; the parallel modes trade sampling variety for speed.",
                 labels = com.prism.launcher.messaging.InferenceMode.selectable.map { it.label },
                 values = com.prism.launcher.messaging.InferenceMode.selectable.map { it.id },
                 get = { PrismSettings.getInferenceMode() },
                 set = { PrismSettings.setInferenceMode(it) },
-                enabled = { PrismSettings.hasActiveLocalModel() },
+                enabled = { PrismSettings.hasActiveInferenceModel() },
                 warning = { value ->
                     if (value == com.prism.launcher.messaging.InferenceMode.FORCED_DIFFUSION.id) {
                         "Forced diffusion applies diffusion-style parallel denoising to a model " +
@@ -762,9 +762,10 @@ object SettingsCatalog {
             Action(
                 "Select the fastest inference mode",
                 "Runs a short smoke test on the active local model and keeps whichever mode " +
-                    "measured the highest tokens per second.",
+                    "measured fastest, using tokens per second for text and render time for images " +
+                    "and short video clips.",
                 Target.AUTO_SELECT_INFERENCE_MODE,
-                enabled = { PrismSettings.hasActiveLocalModel() },
+                enabled = { PrismSettings.hasActiveInferenceModel() },
             ),
             Choice(
                 "Prism AI engine", "Where answers come from",
@@ -796,6 +797,14 @@ object SettingsCatalog {
         "Music Models",
         com.prism.launcher.music.MusicModels.ENGINES.map { engine ->
             Action(engine.name, engine.tagline, Target.OPEN_MUSIC_MODEL, argument = engine.id)
+        },
+    )
+
+    /** The video generators VideoCraft draws whole clips with: one page each, to download and make active. */
+    private fun videoModels() = Section(
+        "Video Models",
+        com.prism.launcher.video.VideoModels.ALL.map { model ->
+            Action(model.name, model.tagline, Target.OPEN_VIDEO_MODEL, argument = model.id)
         },
     )
 

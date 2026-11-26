@@ -142,7 +142,7 @@ object DriveCompressionSheet {
         )
 
         sheet.body.addView(sheet.sectionHeader("Algorithm"))
-        val spinner = Spinner(context, Spinner.MODE_DROPDOWN).apply {
+        val spinner = com.prism.launcher.PrismSpinner(context, Spinner.MODE_DROPDOWN).apply {
             adapter = object : ArrayAdapter<String>(
                 context, android.R.layout.simple_spinner_item,
                 choices.map { it.label + if (it.problem != null) " (not ready)" else "" },

@@ -30,14 +30,10 @@ object OnboardingContent {
          * to hunt. Empty when the feature is the page itself.
          */
         val whereToFind: String = "",
-        /**
-         * Set for the two screens that are not just text: the page-picker introduction and the
-         * swipe capture. The overlay switches its whole body for these instead of rendering a
-         * paragraph, which is why it is a property of the step rather than a separate screen.
-         */
+        /** Set for the screens that carry an interactive setup control instead of text alone. */
         val special: Special = Special.NONE,
     ) {
-        enum class Special { NONE, PAGE_PICKER, SWIPE_TRIGGER, WALLET_SETUP, LYKE_ACCOUNT, MESSAGING_BRIDGES }
+        enum class Special { NONE, LOCK_SETUP, PAGE_PICKER, SWIPE_TRIGGER, WALLET_SETUP, LYKE_ACCOUNT, MESSAGING_BRIDGES }
     }
 
     data class Section(
@@ -46,6 +42,29 @@ object OnboardingContent {
     )
 
     val SECTIONS: List<Section> = listOf(
+
+        // ── First: the lock itself ──────────────────────────────────────────
+        //
+        // Required before the tour can be skipped. The lock is on by default, so a new user who
+        // skipped this would have a lock with no credential -- which is why LockGate refuses to
+        // show one, and why this step is the one that makes every later screen reachable.
+        Section("Your lock screen", listOf(
+            Step(
+                "Set up the lock before you use Prism",
+                "Prism's lock screen is on by default. Choose a PIN, password or pattern, and optionally " +
+                    "a matching emergency credential. The emergency one unlocks exactly like the normal " +
+                    "one, but quietly sends your location to your emergency contacts and opens a launcher " +
+                    "with your private apps absent.\n\n" +
+                    "Android's own lock is separate. If it is set to a secure PIN or pattern, you will " +
+                    "unlock Android first and Prism's lock appears immediately afterwards. Prism cannot " +
+                    "replace the system keyguard.\n\n" +
+                    "Leaving protection uses Prism's accessibility service to bring the lock back if " +
+                    "another app is opened while it is active.",
+                "🔒",
+                "Settings > Other > Medical > Lock screen",
+                Step.Special.LOCK_SETUP,
+            ),
+        )),
 
         // ── First: the page picker, and the gesture that opens it ────────────
         //
@@ -566,9 +585,11 @@ object OnboardingContent {
         // ── Close ───────────────────────────────────────────────────────────
         Section("That is the tour", listOf(
             Step(
-                "Nothing here is switched on for you",
-                "Every subsystem above is opt-in. Add the pages you want, turn on what you need, " +
-                    "and leave the rest alone — it costs nothing while it is off.",
+                "Almost nothing here is switched on for you",
+                "Your lock screen is the exception, because a launcher that stores messages, mail " +
+                    "and a wallet should not begin with no lock at all. Every other subsystem above " +
+                    "is opt-in. Add the pages you want, turn on what you need, and leave the rest " +
+                    "alone — it costs nothing while it is off.",
                 "✓",
             ),
             Step(

@@ -184,15 +184,19 @@ class MainDesktopPagerAdapter(
         SlotAssignment.DatasetCraft -> "DatasetCraft"
         SlotAssignment.AssetCraft -> "AssetCraft"
         SlotAssignment.GameCraft -> "GameCraft"
+        SlotAssignment.MeshCraft -> "MeshCraft"
         SlotAssignment.EmailServer -> "Email server"
         SlotAssignment.EmailClient -> "Email"
         SlotAssignment.TimeMachine -> "Time Machine"
         SlotAssignment.Journal -> "Journal"
         SlotAssignment.Podcasts -> "Podcasts"
+        SlotAssignment.MalScan -> "MalScan"
         SlotAssignment.AppStore -> "App Store"
         SlotAssignment.Helper -> "Helper"
         SlotAssignment.Vpn -> "VPN"
         SlotAssignment.TaskManager -> "Task Manager"
+        SlotAssignment.Wallpaper -> "Wallpapers"
+        SlotAssignment.Circuits -> "Circuits"
     }
 
     override fun onViewRecycled(holder: PageHolder) {
@@ -326,6 +330,7 @@ class MainDesktopPagerAdapter(
             SlotAssignment.DatasetCraft -> com.prism.launcher.datasetcraft.DatasetCraftPageView(activity)
             SlotAssignment.AssetCraft -> com.prism.launcher.assetcraft.AssetCraftPageView(activity)
             SlotAssignment.GameCraft -> com.prism.launcher.gamecraft.GameCraftPageView(activity)
+            SlotAssignment.MeshCraft -> com.prism.launcher.meshcraft.MeshCraftPageView(activity)
 
             SlotAssignment.EmailServer -> com.prism.launcher.email.EmailServerPageView(activity)
             SlotAssignment.EmailClient -> com.prism.launcher.email.EmailClientPageView(activity)
@@ -333,10 +338,13 @@ class MainDesktopPagerAdapter(
             SlotAssignment.TimeMachine -> com.prism.launcher.timemachine.TimeMachinePageView(activity)
             SlotAssignment.Journal -> com.prism.launcher.journal.JournalPageView(activity)
             SlotAssignment.Podcasts -> com.prism.launcher.podcasts.PodcastsPageView(activity)
+            SlotAssignment.MalScan -> com.prism.launcher.security.MalScanPageView(activity)
             SlotAssignment.AppStore -> com.prism.launcher.appstore.AppStorePageView(activity)
             SlotAssignment.Helper -> com.prism.launcher.helper.HelperPageView(activity)
             SlotAssignment.Vpn -> com.prism.launcher.vpn.VpnPageView(activity)
             SlotAssignment.TaskManager -> com.prism.launcher.taskmanager.TaskManagerPageView(activity)
+            SlotAssignment.Wallpaper -> com.prism.launcher.wallpaper.WallpaperPageView(activity)
+            SlotAssignment.Circuits -> com.prism.launcher.circuits.CircuitPageView(activity)
 
             SlotAssignment.ModelStore -> ModelStorePageView(activity)
 

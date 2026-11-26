@@ -26,6 +26,7 @@ class WriterEmojiPanel(context: Context) : LinearLayout(context) {
     private val grid = GridView(context)
     private val categoryBar = LinearLayout(context)
     private var category = 0
+    private var skin = WriterSkins.current(false)
 
     /**
      * Emoji by category.
@@ -56,10 +57,12 @@ class WriterEmojiPanel(context: Context) : LinearLayout(context) {
     }
 
     fun applyTheme(isDark: Boolean) {
+        skin = WriterSkins.current(isDark)
         setBackgroundColor(
-            PrismSettings.getWriterPanelColor().takeIf { it != 0 }
-                ?: if (isDark) 0xFF1B1B1D.toInt() else 0xFFD1D5DB.toInt()
+            PrismSettings.getWriterPanelColor().takeIf { it != 0 } ?: skin.panel
         )
+        findViewWithTag<TextView>("writer-emoji-back")?.setTextColor(skin.text)
+        findViewWithTag<TextView>("writer-emoji-backspace")?.setTextColor(skin.text)
         showCategory(category)
         buildCategoryBar()
     }
@@ -73,6 +76,7 @@ class WriterEmojiPanel(context: Context) : LinearLayout(context) {
                     text = pair.first
                     textSize = 18f
                     gravity = Gravity.CENTER
+                    setTextColor(if (index == category) skin.accent else skin.text)
                     setPadding(dp(8), dp(8), dp(8), dp(8))
                     alpha = if (index == category) 1f else 0.45f
                     setOnClickListener { showCategory(index) }
@@ -128,8 +132,9 @@ class WriterEmojiPanel(context: Context) : LinearLayout(context) {
                 text = "ABC"
                 textSize = 15f
                 gravity = Gravity.CENTER
+                tag = "writer-emoji-back"
                 setPadding(dp(14), dp(12), dp(14), dp(12))
-                setTextColor(Color.WHITE)
+                setTextColor(skin.text)
                 setOnClickListener { onBack?.invoke() }
             },
             LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT),
@@ -140,8 +145,9 @@ class WriterEmojiPanel(context: Context) : LinearLayout(context) {
                 text = "⌫"
                 textSize = 18f
                 gravity = Gravity.CENTER
+                tag = "writer-emoji-backspace"
                 setPadding(dp(16), dp(12), dp(16), dp(12))
-                setTextColor(Color.WHITE)
+                setTextColor(skin.text)
                 setOnClickListener { onBackspace?.invoke() }
             },
             LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT),

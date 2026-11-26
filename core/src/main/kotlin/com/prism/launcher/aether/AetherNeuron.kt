@@ -46,21 +46,69 @@ open class LIFCortexLayer(
      * See AetherTextCoding.kWinnerTakeAll. */
     val wtaK: Int = 0,
     /** (lo, hi) slice of output neurons that compete. Defaults to all of them. */
-    val wtaBand: Pair<Int, Int>? = null
+    val wtaBand: Pair<Int, Int>? = null,
+    /** How fast firing fatigue wears off per step; null = `DENSE_THRESHOLD_DECAY`. Broca passes its
+     * own (`BROCA_THRESHOLD_DECAY`) -- see `LIFCortexLayer.threshold_decay` in the source. */
+    thresholdDecay: Float? = null
 ) : AetherLayer {
 
     private val wtaLo = wtaBand?.first ?: 0
     private val wtaHi = wtaBand?.second ?: numNeurons
     private val stepThreshold = FloatArray(numNeurons)
 
-    open val uDecay = 0.9f
-    open val xRecovery = 0.98f
-    open val uInc = 0.3f
-    open val inhibitionGain = 0.55f
-    open val hyperpolarizationScale = 2.0f
-    open val fatigueGrowth = 0.5f
+    // The membrane dynamics' constants, read from AetherTuning (config/constants.py) -- the dense
+    // layer's own, overridden by the recurrent layer with its RECURRENT_* set, exactly as the source
+    // reads C.DENSE_* in LIFCortexLayer and C.RECURRENT_* in RecurrentLIFCortexLayer.
+    open val uDecay get() = AetherTuning.facilitationUDecayDense
+    open val xRecovery get() = AetherTuning.facilitationXRecovery
+    open val uInc get() = AetherTuning.facilitationUIncrement
+    open val inhibitionGain get() = AetherTuning.denseLateralInhibition
+    open val hyperpolarizationScale get() = AetherTuning.denseResetMultiplier
+    open val fatigueGrowth get() = AetherTuning.denseThresholdJump
+    open val thresholdDecay: Float = thresholdDecay ?: AetherTuning.denseThresholdDecay
+    /** Membrane clip; the recurrent layer has none (see the source), so it overrides with infinity. */
+    open val membraneClip get() = AetherTuning.denseMembraneClip
+
+    /**
+     * Competitive queuing's DELETION input (`deletion` in the source): a per-neuron current
+     * subtracted from every timestep's drive, set by the caller just before [forward] and cleared
+     * after. Null = none.
+     */
+    var deletion: FloatArray? = null
+
+    /**
+     * Per output neuron: 1 = learns by reward-modulated STDP, 0 = governed by another rule (Broca's
+     * articulatory band, calibrated by the cerebellar delta rule) -- `stdp_gate` in the source.
+     */
+    val stdpGate = FloatArray(numNeurons) { 1f }
+
+    /** How far each neuron's membrane sat above its threshold at each step of the last forward,
+     * recorded after the reset -- `last_membrane_margin` in the source. */
+    var marginTrace: Array<FloatArray> = emptyArray()
+        protected set
+
+    /** Phase 2: when set, this layer is an AdEx layer and [forward] runs [AetherAdex.Dense]. */
+    var adex: AetherAdex.Dense? = null
+
+    /** Phase 5: this layer's synaptic plasticity (timing into eligibility; [AetherPlasticity]). */
+    var plastic: AetherPlasticity.Synapses? = null
+
+    /** The layer's random source, for the AdEx path's noise. */
+    internal val rngForAdex: Random get() = rng
+
+    internal fun recordMargins(m: Array<FloatArray>) { marginTrace = m }
+
+    /** Lets the last pass's margins go before a new pass allocates its own (see [AetherConnectome.forwardSteps]). */
+    internal fun dropMargins() { marginTrace = emptyArray() }
+    internal fun recordMeanRate(r: Float) { meanOutputRate = r }
 
     var thresholdVariable = threshold
+
+    /**
+     * Tonic norepinephrine's exploration (`neuromod_noise_gain` in the source): a multiplier on the
+     * synaptic jitter, set by the connectome from [AetherNeuromodulation]. 1 = unmodulated.
+     */
+    var neuromodNoiseGain = 1f
 
     val weights = Matrix.randomNormal(inputSize, numNeurons, initStddev, rng)
     val biases = FloatArray(numNeurons)
@@ -84,6 +132,14 @@ open class LIFCortexLayer(
 
     var lastInputRate = FloatArray(inputSize)
     var lastOutputRate = FloatArray(numNeurons)
+
+    /**
+     * The mean firing rate of the last forward, over neurons and steps (`mean_output_rate`) --
+     * what homeostasis regulates on. Recorded by this class's and the recurrent forward only; a
+     * subclass that overrides forward leaves it at 0, as in the source.
+     */
+    var meanOutputRate = 0f
+        protected set
 
     val weightGrad = Matrix(inputSize, numNeurons)
     val biasGrad = FloatArray(numNeurons)
@@ -117,6 +173,7 @@ open class LIFCortexLayer(
         vMem.fill(0f); tState.fill(threshold); habituationState.fill(0f)
         synapticU.fill(uInc); synapticX.fill(1f)
         prevSpikesState.fill(0f)
+        adex?.reset()
     }
 
     /**
@@ -159,6 +216,7 @@ open class LIFCortexLayer(
     }
 
     override fun forward(inputs: SpikeSequence, habituationGain: Float): SpikeSequence {
+        adex?.let { return it.forward(inputs, habituationGain) }
         val steps = inputs.steps
         cSteps = steps
         cGatedInputs = Array(steps) { FloatArray(inputSize) }
@@ -181,12 +239,13 @@ open class LIFCortexLayer(
             }
         }
         density /= (steps.toLong() * inputSize)
-        val active = density >= 0.0001
+        val active = density >= AetherTuning.denseDarkInputSkip
 
         var prevSpikes = prevSpikesState.copyOf()
         val u = synapticU.copyOf()
         val x = synapticX.copyOf()
         val gainAtStep = FloatArray(numNeurons)
+        val margins = Array(steps) { FloatArray(numNeurons) }
 
         // Every timestep's synaptic current, computed in ONE pass over the weights.
         //
@@ -243,27 +302,34 @@ open class LIFCortexLayer(
 
             val current: FloatArray
             if (currents == null) {
+                // A dark input: a facilitating layer still gets its bias, a plain one gets NOTHING
+                // -- the source's projections stay at their zero initialiser, bias included.
                 current = FloatArray(numNeurons)
-                System.arraycopy(biases, 0, current, 0, numNeurons)
+                if (facilitation) System.arraycopy(biases, 0, current, 0, numNeurons)
             } else {
                 current = currents[t]
                 if (facilitation) {
+                    val dyn = AetherTuning.facilitationDynamicGain
                     for (j in 0 until numNeurons) {
-                        current[j] = current[j] * (gainAtStep[j] * 2f) + biases[j]
+                        current[j] = current[j] * (gainAtStep[j] * dyn) + biases[j]
                     }
                 }
             }
+            deletion?.let { d -> for (j in 0 until numNeurons) current[j] -= d[j] }
 
-            if (noiseStd > 0f) for (j in 0 until numNeurons) current[j] += (rng.nextGaussian() * noiseStd).toFloat()
+            if (noiseStd > 0f) for (j in 0 until numNeurons) current[j] += (rng.nextGaussian() * noiseStd * neuromodNoiseGain).toFloat()
 
+            val clip = membraneClip
             for (j in 0 until numNeurons) {
                 val leaked = beta * vMem[j] + current[j]
-                val clipped = leaked.coerceIn(-10f, 10f)
+                val clipped = leaked.coerceIn(-clip, clip)
                 cSaturated[t][j] = clipped != leaked
                 vMem[j] = clipped
             }
 
-            val inhibition = prevSpikes.average().toFloat() * inhibitionGain
+            // Lateral inhibition from the PREVIOUS STEP OF THIS CALL -- none at t = 0, as in the
+            // source, which reads it off this call's own spike train.
+            val inhibition = if (t == 0) 0f else out[t - 1].data.average().toFloat() * inhibitionGain
             for (j in 0 until numNeurons) vMem[j] -= inhibition
             System.arraycopy(vMem, 0, cVMemInhib[t], 0, numNeurons)
             System.arraycopy(tState, 0, cTStateAtStep[t], 0, numNeurons)
@@ -281,16 +347,19 @@ open class LIFCortexLayer(
                 cSpikes[t][j] = s
                 vMem[j] -= tState[j] * s * hyperpolarizationScale
                 tState[j] += s * fatigueGrowth
-                tState[j] = thresholdVariable + (tState[j] - thresholdVariable) * 0.9f
+                tState[j] = thresholdVariable + (tState[j] - thresholdVariable) * thresholdDecay
+                margins[t][j] = vMem[j] - tState[j]
             }
             prevSpikes = spikes.data
         }
+        marginTrace = margins
 
         System.arraycopy(u, 0, synapticU, 0, numNeurons)
         System.arraycopy(x, 0, synapticX, 0, numNeurons)
         System.arraycopy(prevSpikes, 0, prevSpikesState, 0, numNeurons)
 
-        for (i in 0 until inputSize) habituationState[i] = habituationState[i] * 0.9f + (gatedSum[i] / steps) * 0.1f
+        val hb = AetherTuning.denseHabituationBlend; val hd = AetherTuning.denseHabituationDecay
+        for (i in 0 until inputSize) habituationState[i] = habituationState[i] * hb + (gatedSum[i] / steps) * hd
 
         for (i in 0 until inputSize) {
             var s = 0f
@@ -302,11 +371,13 @@ open class LIFCortexLayer(
             for (t in 0 until steps) s += out[t][j]
             lastOutputRate[j] = s / steps
         }
+        meanOutputRate = lastOutputRate.sum() / numNeurons
 
         return out
     }
 
     override fun backward(dOutput: SpikeSequence): SpikeSequence {
+        adex?.let { return it.backward(dOutput) }
         val steps = cSteps
         val dInput = SpikeSequence(steps, inputSize, 1, 1)
         val dVMemPostNext = FloatArray(numNeurons)   // dL/dVMemPost[t], carried from processing t+1
@@ -366,11 +437,12 @@ open class LIFCortexLayer(
         return dInput
     }
 
-    override fun zeroGrad() { weightGrad.zero(); biasGrad.fill(0f) }
+    override fun zeroGrad() { weightGrad.zero(); biasGrad.fill(0f); adex?.micro?.zeroGrad() }
 
     override fun applyGradients(lr: Float) {
         weightAdam.apply(weights.data, weightGrad.data, lr)
         biasAdam.apply(biases, biasGrad, lr)
+        adex?.micro?.applyGradients(lr)
     }
 
     override fun updateHebbianTrace() {
@@ -380,26 +452,29 @@ open class LIFCortexLayer(
     }
 
     override fun applyStdp(learningRate: Float, decay: Float, metabolicTax: Float, dopamine: Float) {
+        val t = AetherTuning
         val rewardLr = learningRate * dopamine
         for (i in 0 until inputSize) {
             for (j in 0 until numNeurons) {
                 val w = weights[i, j]
                 val effectiveLr = rewardLr * signf(w)
-                val plasticityMask = if (permanence[i, j] < 0.95f) 1f else 0f
-                val tagProtection = if (hebbianTrace[i, j] > 0.5f) 0.1f else 0f
-                val actualDecay = (decay + metabolicTax * 0.005f) * persistence * (1f - tagProtection)
+                val plasticityMask = if (permanence[i, j] < t.permanenceFreeze) 1f else 0f
+                val tagProtection = if (hebbianTrace[i, j] > t.hebbianTagThreshold) t.hebbianProtectFactor else 0f
+                val actualDecay = (decay + metabolicTax * t.metabolicTaxDecayMult) * persistence * (1f - tagProtection)
                 val delta = effectiveLr * hebbianTrace[i, j] - actualDecay * w
-                weights[i, j] = w + delta * synapticMask[i, j] * plasticityMask
+                // stdp_gate zeroes both terms for neurons under another plasticity rule.
+                weights[i, j] = w + delta * synapticMask[i, j] * plasticityMask * stdpGate[j]
 
-                val myelinGrowth = if (dopamine > 1.5f) hebbianTrace[i, j] * 0.25f else 0f
-                val forgetting = if (dopamine < 0.5f) 0.002f else 0f
+                val myelinGrowth = if (dopamine > t.myelinDopamineThreshold) hebbianTrace[i, j] * t.myelinGrowthRateDense else 0f
+                val forgetting = if (dopamine < t.forgetDopamineThreshold) t.forgetRateDense else 0f
                 permanence[i, j] = (permanence[i, j] * (1f - forgetting) + myelinGrowth).coerceIn(0f, 1f)
             }
         }
+        val budget = t.homeostaticWeightBudgetDense
         for (j in 0 until numNeurons) {
+            if (stdpGate[j] <= 0f) continue   // gated neurons are left to whatever rule owns them
             var total = 0f
             for (i in 0 until inputSize) total += abs(weights[i, j])
-            val budget = 30f
             val scale = if (total > budget) budget / (total + 1e-6f) else 1f
             if (scale != 1f) for (i in 0 until inputSize) weights[i, j] = weights[i, j] * scale
         }
@@ -409,7 +484,7 @@ open class LIFCortexLayer(
         var count = 0
         for (i in 0 until inputSize) for (j in 0 until numNeurons) {
             val weak = abs(weights[i, j]) < threshold
-            val locked = permanence[i, j] > 0.2f
+            val locked = permanence[i, j] > AetherTuning.permanenceLock
             if (weak && !locked && synapticMask[i, j] != 0f) { synapticMask[i, j] = 0f; count++ }
         }
         return count
@@ -441,7 +516,16 @@ class ConvLIFCortexLayer(
     val outW = inW / stride
 
     var thresholdVariable = threshold
-    val uDecay = 0.95f; val xRecovery = 0.98f; val uInc = 0.3f
+
+    /** Phase 2: when set, this layer is an AdEx layer and [forward] runs [AetherAdex.Spatial]. */
+var adex: AetherAdex.Spatial? = null
+
+    /** Phase 5: the kernel's synaptic plasticity, shared over positions ([AetherPlasticity.Spatial]). */
+    var plastic: AetherPlasticity.Spatial? = null
+    internal val rngForAdex: Random get() = rng
+    val uDecay get() = AetherTuning.facilitationUDecayConv
+    val xRecovery get() = AetherTuning.facilitationXRecovery
+    val uInc get() = AetherTuning.facilitationUIncrement
 
     val weights = FloatArray(kernel * kernel * inC * filters).also {
         for (i in it.indices) it[i] = (rng.nextGaussian() * initStddev).toFloat()
@@ -462,8 +546,12 @@ class ConvLIFCortexLayer(
 
     var lastGatedInput = SpatialFrame(inC, inH, inW)
     var lastRawInput = SpatialFrame(inC, inH, inW)
-    var lastInRate = 0f
-    var lastOutRate = 0f
+    /** Per input channel and per filter, as the source keeps them (`last_in_rate`, `last_out_rate`). */
+    val lastInRates = FloatArray(inC)
+    val lastOutRates = FloatArray(filters)
+    /** Their means, for the homeostatic loop and telemetry. */
+    val lastInRate: Float get() = lastInRates.average().toFloat()
+    val lastOutRate: Float get() = lastOutRates.average().toFloat()
 
     val weightGrad = FloatArray(weights.size)
     val biasGrad = FloatArray(filters)
@@ -480,9 +568,11 @@ class ConvLIFCortexLayer(
         vMem.zero(); tState.fill(threshold); habituationState.zero()
         // The source reset these nowhere, leaving stale synaptic state across resets.
         synapticU.fill(uInc); synapticX.fill(1f); prevSpikesState.zero()
+        adex?.reset()
     }
 
     override fun forward(inputs: SpikeSequence, habituationGain: Float): SpikeSequence {
+        adex?.let { return it.conv(this, inputs, habituationGain) }
         val steps = inputs.steps
         cSteps = steps
         cGated = Array(steps) { SpatialFrame(inC, inH, inW) }
@@ -491,7 +581,7 @@ class ConvLIFCortexLayer(
         cSaturated = Array(steps) { BooleanArray(filters * outH * outW) }
 
         val out = SpikeSequence(steps, filters, outH, outW)
-        var sumIn = 0f; var sumOut = 0f
+        val inSum = FloatArray(inC); val outSum = FloatArray(filters)
 
         for (t in 0 until steps) {
             val frame = inputs[t]
@@ -517,44 +607,55 @@ class ConvLIFCortexLayer(
                     synapticX.data[i] = (x + (1f - x) * (1f - xRecovery) -
                         synapticU.data[i] * x * prevSpikes.data[i]).coerceIn(0f, 1f)
                 }
-                for (i in conv.data.indices) conv.data[i] *= (synapticU.data[i] * synapticX.data[i] * 2f)
+                val dyn = AetherTuning.facilitationDynamicGain
+                for (i in conv.data.indices) conv.data[i] *= (synapticU.data[i] * synapticX.data[i] * dyn)
             }
 
             if (noiseStd > 0f) for (i in conv.data.indices) conv.data[i] += (rng.nextGaussian() * noiseStd).toFloat()
 
+            // No membrane clip on the spatial layers -- the source has none.
             for (i in vMem.data.indices) {
-                val leaked = beta * vMem.data[i] + conv.data[i]
-                val clipped = leaked.coerceIn(-10f, 10f)
-                cSaturated[t][i] = clipped != leaked
-                vMem.data[i] = clipped
+                vMem.data[i] = beta * vMem.data[i] + conv.data[i]
+                cSaturated[t][i] = false
             }
 
             if (t > 0) {
                 val blur = AetherConv.avgPool3x3Same(prevSpikes)
-                for (i in vMem.data.indices) vMem.data[i] -= blur.data[i] * 0.25f
+                val bw = AetherTuning.convBlurWeight
+                for (i in vMem.data.indices) vMem.data[i] -= blur.data[i] * bw
             }
             cVMemInhib[t].copyFrom(vMem)
 
+            val reset = AetherTuning.convResetMultiplier; val jump = AetherTuning.convThresholdJump
+            val tDecay = AetherTuning.convThresholdDecay
             val spikes = out[t]
             for (i in vMem.data.indices) {
                 val s = SurrogateSpike.forward(vMem.data[i], tState.data[i])
                 spikes.data[i] = s
                 cSpikes[t].data[i] = s
-                vMem.data[i] -= tState.data[i] * s * 2f
-                tState.data[i] += s * 0.5f
-                tState.data[i] = thresholdVariable + (tState.data[i] - thresholdVariable) * 0.9f
+                vMem.data[i] -= tState.data[i] * s * reset
+                tState.data[i] += s * jump
+                tState.data[i] = thresholdVariable + (tState.data[i] - thresholdVariable) * tDecay
             }
             prevSpikes = spikes
 
-            val jitter = (rng.nextGaussian() * 0.001).toFloat()
+            // Retinal persistence, per step, with independent jitter per element as in the source.
+            val hb = AetherTuning.convHabituationBlend; val hd = AetherTuning.convHabituationDecay
+            val hn = AetherTuning.convHabituationNoise.toDouble()
             for (i in habituationState.data.indices) {
-                habituationState.data[i] = (habituationState.data[i] * 0.999f + (gated.data[i] + jitter) * 0.001f).coerceIn(0f, 1f)
+                val jitter = if (hn > 0.0) (rng.nextGaussian() * hn).toFloat() else 0f
+                habituationState.data[i] = (habituationState.data[i] * hb + (gated.data[i] + jitter) * hd).coerceIn(0f, 1f)
             }
 
-            sumIn += inputs[t].mean(); sumOut += spikes.mean()
+            // Per channel (raw input) and per filter (spikes), as the source records them.
+            val inPlane = inH * inW
+            for (c in 0 until inC) { var a = 0f; for (k in 0 until inPlane) a += inputs[t].data[c * inPlane + k]; inSum[c] += a / inPlane }
+            val outPlane = outH * outW
+            for (f in 0 until filters) { var a = 0f; for (k in 0 until outPlane) a += spikes.data[f * outPlane + k]; outSum[f] += a / outPlane }
         }
         prevSpikesState.copyFrom(prevSpikes)
-        lastInRate = sumIn / steps; lastOutRate = sumOut / steps
+        for (c in 0 until inC) lastInRates[c] = inSum[c] / steps
+        for (f in 0 until filters) lastOutRates[f] = outSum[f] / steps
         return out
     }
 
@@ -589,18 +690,22 @@ class ConvLIFCortexLayer(
         // Ported faithfully: the source broadcasts a single in/out-rate outer product across
         // every kernel tap uniformly (core/neuron.py ConvLIFCortexLayer.update_hebbian_trace),
         // not a true per-tap spatial correlation.
-        val demand = lastInRate * lastOutRate
-        for (i in hebbianTrace.indices) hebbianTrace[i] += demand
+        // The [inC, filters] outer product of the per-channel rates, tiled over every kernel tap.
+        for (tap in 0 until kernel * kernel) for (ic in 0 until inC) {
+            val base = (tap * inC + ic) * filters
+            for (oc in 0 until filters) hebbianTrace[base + oc] += lastInRates[ic] * lastOutRates[oc]
+        }
     }
 
     override fun applyStdp(learningRate: Float, decay: Float, metabolicTax: Float, dopamine: Float) {
         val rewardLr = learningRate * dopamine
-        val actualDecay = decay + metabolicTax * 0.005f
+        val tn = AetherTuning
+        val actualDecay = decay + metabolicTax * tn.metabolicTaxDecayMult
         for (i in weights.indices) {
             val delta = rewardLr * hebbianTrace[i] - actualDecay * weights[i]
             weights[i] += delta * synapticMask[i]
-            val myelinGrowth = if (dopamine > 1.5f) hebbianTrace[i] * 0.05f else 0f
-            val forgetting = if (dopamine < 0.5f) 0.001f else 0f
+            val myelinGrowth = if (dopamine > tn.myelinDopamineThreshold) hebbianTrace[i] * tn.myelinGrowthRateConv else 0f
+            val forgetting = if (dopamine < tn.forgetDopamineThreshold) tn.forgetRateConv else 0f
             permanence[i] = (permanence[i] * (1f - forgetting) + myelinGrowth).coerceIn(0f, 1f)
         }
         // Homeostatic scaling per filter (budget 15.0), summed over kh*kw*inC for that filter.
@@ -609,7 +714,7 @@ class ConvLIFCortexLayer(
             for (ky in 0 until kernel) for (kx in 0 until kernel) for (ic in 0 until inC) {
                 total += abs(weights[((ky * kernel + kx) * inC + ic) * filters + oc])
             }
-            val budget = 15f
+            val budget = tn.homeostaticWeightBudgetConv
             val scale = if (total > budget) budget / (total + 1e-6f) else 1f
             if (scale != 1f) {
                 for (ky in 0 until kernel) for (kx in 0 until kernel) for (ic in 0 until inC) {
@@ -624,7 +729,7 @@ class ConvLIFCortexLayer(
         var count = 0
         for (i in weights.indices) {
             val weak = abs(weights[i]) < threshold
-            val locked = permanence[i] > 0.2f
+            val locked = permanence[i] > AetherTuning.permanenceLock
             if (weak && !locked && synapticMask[i] != 0f) { synapticMask[i] = 0f; count++ }
         }
         return count
@@ -646,16 +751,28 @@ open class RecurrentLIFCortexLayer(
     facilitation: Boolean = false, rng: Random = Random()
 ) : LIFCortexLayer(inputSize, numNeurons, beta, threshold, noiseStd, initStddev, 1.0f, facilitation, rng) {
 
-    override val inhibitionGain = 0.25f
-    override val hyperpolarizationScale = 3.5f
-    override val fatigueGrowth = 1.2f
+    override val inhibitionGain get() = AetherTuning.recurrentLateralInhibition
+    override val hyperpolarizationScale get() = AetherTuning.recurrentResetMultiplier
+    override val fatigueGrowth get() = AetherTuning.recurrentThresholdJump
+    override val thresholdDecay get() = AetherTuning.recurrentThresholdDecay
+    override val membraneClip get() = Float.POSITIVE_INFINITY
 
     val recurrentWeights = Matrix.randomNormal(numNeurons, numNeurons, initStddev, rng)
+
+    /**
+     * Acetylcholine's suppression of RECURRENT drive (`recurrent_scale` in the source; see
+     * [AetherNeuromodulation]): a multiplier on the recurrent sum only, set before each forward by
+     * the connectome. 1 = unmodulated, and at 1 every product below is bit-identical to before.
+     */
+    var recurrentScale = 1f
+
+    /** The scale the last forward actually used, for backward -- the connectome may move it between. */
+    private var lastRecurrentScale = 1f
     val recurrentMask = Matrix(numNeurons, numNeurons).apply { fill(1f) }
     val recurrentHebbianTrace = Matrix(numNeurons, numNeurons)
     val recurrentPermanence = Matrix(numNeurons, numNeurons)
 
-    private val recurrentWeightGrad = Matrix(numNeurons, numNeurons)
+    internal val recurrentWeightGrad = Matrix(numNeurons, numNeurons)
     private val recurrentAdam = AdamState(numNeurons * numNeurons)
 
     private var rSteps = 0
@@ -665,6 +782,7 @@ open class RecurrentLIFCortexLayer(
     // same cross-call spike persistence, not just this one.
 
     override fun forward(inputs: SpikeSequence, habituationGain: Float): SpikeSequence {
+        adex?.let { return it.forward(inputs, habituationGain) }
         val steps = inputs.steps
         rSteps = steps
         cSteps = steps
@@ -736,19 +854,23 @@ open class RecurrentLIFCortexLayer(
                     for (j in 0 until numNeurons) recSum[j] += p * rw[base + j] * rm[base + j]
                 }
 
+                val rs = recurrentScale
+                lastRecurrentScale = rs
                 if (facilitation) {
                     val gain = cUAtStep[t]
-                    for (j in 0 until numNeurons) current[j] = (ffSum[j] + recSum[j]) * (gain[j] * 2f) + biases[j]
+                    val dyn = AetherTuning.facilitationDynamicGain
+                    for (j in 0 until numNeurons) current[j] = (ffSum[j] + recSum[j] * rs) * (gain[j] * dyn) + biases[j]
                 } else {
-                    for (j in 0 until numNeurons) current[j] = ffSum[j] + recSum[j] + biases[j]
+                    for (j in 0 until numNeurons) current[j] = ffSum[j] + recSum[j] * rs + biases[j]
                 }
             }
 
-            if (noiseStd > 0f) for (j in 0 until numNeurons) current[j] += (rng.nextGaussian() * noiseStd).toFloat()
+            if (noiseStd > 0f) for (j in 0 until numNeurons) current[j] += (rng.nextGaussian() * noiseStd * neuromodNoiseGain).toFloat()
 
+            val clip = membraneClip
             for (j in 0 until numNeurons) {
                 val leaked = beta * vMem[j] + current[j]
-                val clipped = leaked.coerceIn(-10f, 10f)
+                val clipped = leaked.coerceIn(-clip, clip)
                 cSaturated[t][j] = clipped != leaked
                 vMem[j] = clipped
             }
@@ -765,12 +887,14 @@ open class RecurrentLIFCortexLayer(
                 cSpikes[t][j] = s
                 vMem[j] -= tState[j] * s * hyperpolarizationScale
                 tState[j] += s * fatigueGrowth
-                tState[j] = thresholdVariable + (tState[j] - thresholdVariable) * 0.9f
+                tState[j] = thresholdVariable + (tState[j] - thresholdVariable) * thresholdDecay
             }
             prevSpikes = spikes.data
 
+            // Per step, the source's running average of sensory input.
             val stepInput = gated
-            for (i in 0 until inputSize) habituationState[i] = habituationState[i] * 0.9f + stepInput[i] / steps.toFloat() * 0.1f
+            val hb = AetherTuning.recurrentHabituationBlend; val hd = AetherTuning.recurrentHabituationDecay
+            for (i in 0 until inputSize) habituationState[i] = habituationState[i] * hb + stepInput[i] * hd
         }
 
         System.arraycopy(prevSpikes, 0, prevSpikesState, 0, numNeurons)
@@ -787,11 +911,13 @@ open class RecurrentLIFCortexLayer(
             for (t in 0 until steps) s += out[t][j]
             lastOutputRate[j] = s / steps
         }
+        meanOutputRate = lastOutputRate.sum() / numNeurons
         return out
     }
 
     /** Feedforward gradient via super.backward's math, plus the recurrent-weight path -- kept as one pass since both share the same per-step dSpike/dVMem derivation. */
     override fun backward(dOutput: SpikeSequence): SpikeSequence {
+        adex?.let { return it.backward(dOutput) }
         val steps = rSteps
         val dInput = SpikeSequence(steps, inputSize, 1, 1)
         val dVMemPostNext = FloatArray(numNeurons)
@@ -831,9 +957,11 @@ open class RecurrentLIFCortexLayer(
                     weightGrad[i, j] = weightGrad[i, j] + gated[i] * g
                     dGated[i] = dGated[i] + g * weights[i, j]
                 }
+                // The recurrent sum entered scaled by the acetylcholine factor, so its gradients do too.
+                val gr = g * lastRecurrentScale
                 for (k in 0 until numNeurons) {
-                    recurrentWeightGrad[k, j] = recurrentWeightGrad[k, j] + prevSpikesAtT[k] * g
-                    newDRec[k] += g * recurrentWeights[k, j]
+                    recurrentWeightGrad[k, j] = recurrentWeightGrad[k, j] + prevSpikesAtT[k] * gr
+                    newDRec[k] += gr * recurrentWeights[k, j]
                 }
             }
             System.arraycopy(newDRec, 0, dRecInputNext, 0, numNeurons)
@@ -860,8 +988,8 @@ open class RecurrentLIFCortexLayer(
         for (k in 0 until numNeurons) for (j in 0 until numNeurons) {
             val delta = rewardLr * recurrentHebbianTrace[k, j] - decay * recurrentWeights[k, j]
             recurrentWeights[k, j] = recurrentWeights[k, j] + delta * recurrentMask[k, j]
-            val myelinGrowth = if (dopamine > 1.5f) recurrentHebbianTrace[k, j] * 0.05f else 0f
-            val forgetting = if (dopamine < 0.5f) 0.001f else 0f
+            val myelinGrowth = if (dopamine > AetherTuning.myelinDopamineThreshold) recurrentHebbianTrace[k, j] * AetherTuning.myelinGrowthRateRecurrent else 0f
+            val forgetting = if (dopamine < AetherTuning.forgetDopamineThreshold) AetherTuning.forgetRateRecurrent else 0f
             recurrentPermanence[k, j] = (recurrentPermanence[k, j] * (1f - forgetting) + myelinGrowth).coerceIn(0f, 1f)
         }
     }
@@ -870,7 +998,7 @@ open class RecurrentLIFCortexLayer(
         var count = super.prune(threshold)
         for (k in 0 until numNeurons) for (j in 0 until numNeurons) {
             val weak = abs(recurrentWeights[k, j]) < threshold
-            val locked = recurrentPermanence[k, j] > 0.2f
+            val locked = recurrentPermanence[k, j] > AetherTuning.permanenceLock
             if (weak && !locked && recurrentMask[k, j] != 0f) { recurrentMask[k, j] = 0f; count++ }
         }
         return count
@@ -907,6 +1035,10 @@ class DeconvLIFCortexLayer(
     val outW = inW * stride
     var thresholdVariable = threshold
 
+    /** Phase 2: when set, this layer is an AdEx layer and [forward] runs [AetherAdex.Spatial]. */
+    var adex: AetherAdex.Spatial? = null
+    internal val rngForAdex: Random get() = rng
+
     val weights = FloatArray(kernel * kernel * filters * inC).also {
         for (i in it.indices) it[i] = (rng.nextGaussian() * initStddev).toFloat()
     }
@@ -931,9 +1063,10 @@ class DeconvLIFCortexLayer(
     private lateinit var cTStateAtStep: Array<SpatialFrame>
     private lateinit var cSaturated: Array<BooleanArray>
 
-    override fun resetState() { vMem.zero(); tState.fill(threshold) }
+    override fun resetState() { vMem.zero(); tState.fill(threshold); adex?.reset() }
 
     override fun forward(inputs: SpikeSequence, habituationGain: Float): SpikeSequence {
+        adex?.let { return it.deconv(this, inputs, habituationGain) }
         val steps = inputs.steps
         cSteps = steps
         cGated = Array(steps) { SpatialFrame(inC, inH, inW) }
@@ -951,27 +1084,29 @@ class DeconvLIFCortexLayer(
             val deconv = AetherConv.conv2dTransposeSame(gated, weights, biases, kernel, filters, stride, outH, outW)
             if (noiseStd > 0f) for (i in deconv.data.indices) deconv.data[i] += (rng.nextGaussian() * noiseStd).toFloat()
 
+            // No clip: the source's deconvolution has none.
             for (i in vMem.data.indices) {
-                val leaked = beta * vMem.data[i] + deconv.data[i]
-                val clipped = leaked.coerceIn(-10f, 10f)
-                cSaturated[t][i] = clipped != leaked
-                vMem.data[i] = clipped
+                vMem.data[i] = beta * vMem.data[i] + deconv.data[i]
+                cSaturated[t][i] = false
             }
 
             if (t > 0) {
                 val blur = AetherConv.avgPool3x3Same(prevSpikes)
-                for (i in vMem.data.indices) vMem.data[i] -= blur.data[i] * 0.25f
+                val bw = AetherTuning.deconvBlurWeight
+                for (i in vMem.data.indices) vMem.data[i] -= blur.data[i] * bw
             }
             cVMemPreSpike[t].copyFrom(vMem)
             cTStateAtStep[t].copyFrom(tState)
 
+            val reset = AetherTuning.deconvResetMultiplier; val jump = AetherTuning.deconvThresholdJump
+            val tDecay = AetherTuning.deconvThresholdDecay
             val spikes = out[t]
             for (i in vMem.data.indices) {
                 val s = SurrogateSpike.forward(vMem.data[i], tState.data[i])
                 spikes.data[i] = s
-                vMem.data[i] -= tState.data[i] * s * 3.5f
-                tState.data[i] += s * 1.2f
-                tState.data[i] = thresholdVariable + (tState.data[i] - thresholdVariable) * 0.9f
+                vMem.data[i] -= tState.data[i] * s * reset
+                tState.data[i] += s * jump
+                tState.data[i] = thresholdVariable + (tState.data[i] - thresholdVariable) * tDecay
             }
             prevSpikes = spikes
         }
@@ -1033,7 +1168,7 @@ open class SubCortexNetwork(val name: String = "SubCortex") {
 
     fun addLayer(layer: AetherLayer) = layers.add(layer)
 
-    fun forward(x: SpikeSequence, habituationGain: Float = 0.85f, inject: SpikeSequence? = null, injectIndex: Int = -1): SpikeSequence {
+    open fun forward(x: SpikeSequence, habituationGain: Float = 0.85f, inject: SpikeSequence? = null, injectIndex: Int = -1): SpikeSequence {
         var current = x
         for ((i, layer) in layers.withIndex()) {
             if (inject != null && i == injectIndex) {

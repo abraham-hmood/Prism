@@ -12,7 +12,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -31,6 +33,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.prism.core.PrismCpu
 import com.prism.launcher.PrismSettings
+import com.prism.launcher.quant.LittleBitCheckpoint
+import com.prism.launcher.quant.LittleBitTraining
+import com.prism.launcher.quant.PrismQuantizer
 import com.prism.launcher.quant.QuantTarget
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -80,9 +85,48 @@ fun QuantizePage() {
     var chosenSuffix by remember { mutableStateOf("") }
     var running by remember { mutableStateOf(false) }
     var written by remember { mutableStateOf(0L) }
+    // The run's clock: startedAt is set when the quantiser is launched and now is refreshed by the
+    // same watcher that reads the output size, so elapsed time and the ETA move without a timer of
+    // their own.
+    var startedAt by remember { mutableStateOf(0L) }
+    var now by remember { mutableStateOf(0L) }
     var estimate by remember { mutableStateOf(0L) }
     var outcome by remember { mutableStateOf("") }
     var outcomeOk by remember { mutableStateOf(false) }
+
+    // Training is a second decision, remembered between visits. The dataset is a directory, so it
+    // is chosen with a directory picker rather than typed; the teacher is not chosen at all, because
+    // distillation trains against the active model -- the one selected above.
+    var train by remember { mutableStateOf(PrismSettings.getLittleBitTrain()) }
+    var distill by remember { mutableStateOf(PrismSettings.getLittleBitDistill()) }
+    var dataset by remember { mutableStateOf(PrismSettings.getLittleBitDatasetPath()) }
+    // The folder distillation will train against, resolved in the background because it reads the
+    // disk: the active model's full-precision folder is searched for, not chosen. Null means the
+    // search has not answered yet, which is not the same as "not found" and must not read as it.
+    var teacher by remember(source) { mutableStateOf<String?>(null) }
+    // Where the trainer has got to, parsed from its own output. Null before a training run, so the
+    // panel does not show a stale "Step 0" when the switch is merely ticked.
+    var trainingProgress by remember { mutableStateOf<LittleBitTraining.Progress?>(null) }
+    LaunchedEffect(source) {
+        teacher = null
+        // The last run's step count belonged to the previous model; showing it against this one
+        // would read as a run already in progress.
+        trainingProgress = null
+        teacher = withContext(Dispatchers.IO) { LittleBitTraining.teacherFor(source) }
+    }
+    var checkpointLog by remember { mutableStateOf("") }
+    var trainingLog by remember { mutableStateOf("") }
+
+    fun chooseDirectory(title: String, current: String): String {
+        val chooser = javax.swing.JFileChooser(current.takeIf { it.isNotBlank() }?.let { File(it) })
+        chooser.fileSelectionMode = javax.swing.JFileChooser.DIRECTORIES_ONLY
+        chooser.dialogTitle = title
+        return if (chooser.showOpenDialog(null) == javax.swing.JFileChooser.APPROVE_OPTION) {
+            chooser.selectedFile.absolutePath
+        } else {
+            current
+        }
+    }
 
     val sourceFile = remember(source) { File(source).takeIf { it.isFile } }
     // The levels THIS file can be taken to. Empty for anything that is neither a GGUF nor a
@@ -208,6 +252,153 @@ fun QuantizePage() {
                 }
             }
 
+            val teacherNow = teacher
+            if (level != null && (level as? QuantTarget.Gguf)?.level?.isLittleBit == true) {
+                SectionHeader("training")
+                Card {
+                    Column(Modifier.padding(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = train, onCheckedChange = {
+                                train = it
+                                PrismSettings.setLittleBitTrain(it)
+                            })
+                            Text("Train after quantising (QAT + distillation)", fontSize = 13.sp)
+                        }
+                        if (train) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = distill, onCheckedChange = {
+                                    distill = it
+                                    PrismSettings.setLittleBitDistill(it)
+                                })
+                                Text("Distill from the active model (no dataset)", fontSize = 13.sp)
+                            }
+                        }
+                        if (train) {
+                            Text(
+                                when {
+                                    sourceFile == null ->
+                                        "Teacher: select a model above; distillation trains against it."
+                                    teacherNow == null ->
+                                        "Teacher: looking for the full-precision folder…"
+                                    teacherNow.isNotBlank() -> "Teacher: $teacherNow"
+                                    else -> "Teacher: not found. No full-precision folder (config.json " +
+                                        "plus safetensors) for this model sits beside it or under " +
+                                        "Prism's Models folder."
+                                },
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = if (!teacherNow.isNullOrBlank()) colors.faint else Color(0xFFFFC46B),
+                                lineHeight = 15.sp,
+                                modifier = Modifier.padding(top = 4.dp, bottom = 6.dp),
+                            )
+                            trainingProgress?.let { progress ->
+                                LinearProgressIndicator(
+                                    progress = { progress.fraction },
+                                    color = colors.accent,
+                                    trackColor = colors.divider,
+                                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                                )
+                                Text(
+                                    progress.describe(),
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = colors.faint,
+                                    modifier = Modifier.padding(top = 4.dp, bottom = 6.dp),
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedButton(
+                                    enabled = !distill,
+                                    onClick = {
+                                        dataset = chooseDirectory("Choose a training dataset", dataset)
+                                        PrismSettings.setLittleBitDatasetPath(dataset)
+                                    },
+                                ) { Text("Dataset folder…", fontSize = 13.sp) }
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    if (dataset.isBlank()) "no dataset"
+                                    else LittleBitTraining.summarise(File(dataset)).describe(),
+                                    fontSize = 11.sp,
+                                    color = colors.faint,
+                                )
+                            }
+                        }
+                        // IMPORTING A PUBLISHED CHECKPOINT. The controls above quantise the file that is selected;
+                        // this applies weights trained elsewhere to that file, which is the only way to run one of
+                        // the published sub-1-bit models. Such a checkpoint is a FOLDER (229 shards for the
+                        // Qwen3.8 repos), so the picker takes a directory and the scan reports what is still
+                        // downloading before anything is written.
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedButton(
+                                enabled = sourceFile != null && !running,
+                                onClick = {
+                                    val folder = chooseDirectory("Choose a LittleBit checkpoint folder", "")
+                                    if (folder.isBlank()) return@OutlinedButton
+                                    val repo = LittleBitCheckpoint.scan(File(folder))
+                                    if (repo == null) {
+                                        checkpointLog = "No LittleBit checkpoint (.safetensors with packed U/V factors) in that folder."
+                                        return@OutlinedButton
+                                    }
+                                    val base = sourceFile
+                                    val problem = repo.problem()
+                                    if (problem != null) {
+                                        checkpointLog = problem
+                                        return@OutlinedButton
+                                    }
+                                    if (base == null) {
+                                        checkpointLog = "Select the base GGUF above first: the checkpoint supplies the factors, the GGUF the tokenizer."
+                                        return@OutlinedButton
+                                    }
+                                    checkpointLog = "Applying ${repo.describe()} to ${base.name}..."
+                                    scope.launch {
+                                        val destination = File(
+                                            base.parentFile,
+                                            base.nameWithoutExtension + "-LittleBit.gguf",
+                                        )
+                                        val error = withContext(Dispatchers.IO) {
+                                            PrismQuantizer.importLittleBit(base, repo.shards.map { it.file }, destination)
+                                        }
+                                        if (error == null) {
+                                            PrismSettings.removeImportedModel(destination.absolutePath)
+                                            PrismSettings.addImportedModel(
+                                                PrismSettings.ImportedModel(
+                                                    path = destination.absolutePath,
+                                                    displayName = destination.nameWithoutExtension + " (LittleBit)",
+                                                    type = PrismSettings.MODEL_TYPE_TEXT,
+                                                )
+                                            )
+                                        }
+                                        checkpointLog = error ?: "Added ${destination.name} to your models."
+                                    }
+                                },
+                            ) { Text("Apply checkpoint…", fontSize = 13.sp) }
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                checkpointLog.ifBlank { "a LittleBit checkpoint folder, applied to the selected GGUF" },
+                                fontSize = 11.sp,
+                                color = colors.faint,
+                            )
+                        }
+                        if (trainingLog.isNotBlank()) {
+                            Text(
+                                trainingLog.takeLast(600),
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = colors.faint,
+                                modifier = Modifier.padding(top = 8.dp),
+                            )
+                        }
+                    }
+                }
+                SectionFooter(
+                    "Distillation trains against the active model -- the one selected above -- so there is " +
+                        "nothing else to pick. The trainer reads that model's full-precision folder (config.json " +
+                        "and the safetensors shards) from beside the file, because a GGUF no longer has the " +
+                        "logits and hidden states the loss reads. A media dataset needs a .txt or .json " +
+                        "caption beside each file."
+                )
+            }
+
             Spacer(Modifier.height(12.dp))
             Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Button(
@@ -219,6 +410,9 @@ fun QuantizePage() {
                         running = true
                         outcome = ""
                         written = 0
+                        trainingProgress = null
+                        startedAt = System.currentTimeMillis()
+                        now = startedAt
                         estimate = target.estimateOutputBytes(file)
 
                         scope.launch {
@@ -226,6 +420,7 @@ fun QuantizePage() {
                             val watcher = launch(Dispatchers.IO) {
                                 while (running) {
                                     written = runCatching { destination.length() }.getOrDefault(0L)
+                                    now = System.currentTimeMillis()
                                     delay(400)
                                 }
                             }
@@ -252,6 +447,61 @@ fun QuantizePage() {
                             } else {
                                 problem
                             }
+
+                            // THE SECOND HALF OF THE PAPER'S PIPELINE. The quantiser has just
+                            // initialised the factors; training is what makes them usable, and it
+                            // is only started when the switch above asked for it.
+                            if (problem == null && train &&
+                                (target as? QuantTarget.Gguf)?.level?.isLittleBit == true
+                            ) {
+                                val directory = File(destination.parentFile, "littlebit-training").apply { mkdirs() }
+                                val options = LittleBitTraining.Options(
+                                    baseGguf = file.absolutePath,
+                                    outputDirectory = directory.absolutePath,
+                                    dataset = dataset,
+                                    distill = distill,
+                                    bpw = PrismSettings.getLittleBitBpw(),
+                                    itq = PrismSettings.getLittleBitItqIterations(),
+                                    steps = LittleBitTraining.defaultSteps(PrismSettings.getLittleBitBpw()),
+                                )
+                                trainingLog = "Training the LittleBit factors…"
+                                trainingProgress = null
+                                val training = withContext(Dispatchers.IO) {
+                                    LittleBitTraining.run(
+                                        options = options,
+                                        onLine = { line -> trainingLog = line },
+                                        onProgress = { trainingProgress = it },
+                                    )
+                                }
+                                trainingLog = training.message
+                                if (training.started) {
+                                    val checkpoint = File(directory, "littlebit.safetensors")
+                                    val trained = File(
+                                        destination.parentFile,
+                                        file.nameWithoutExtension + "-LittleBit-trained.gguf",
+                                    )
+                                    val applied = withContext(Dispatchers.IO) {
+                                        com.prism.launcher.quant.PrismQuantizer.importLittleBit(
+                                            file, listOf(checkpoint), trained
+                                        )
+                                    }
+                                    if (applied == null) {
+                                        PrismSettings.removeImportedModel(trained.absolutePath)
+                                        PrismSettings.addImportedModel(
+                                            PrismSettings.ImportedModel(
+                                                path = trained.absolutePath,
+                                                displayName = trained.nameWithoutExtension + " (LittleBit trained)",
+                                                type = PrismSettings.MODEL_TYPE_TEXT,
+                                            )
+                                        )
+                                        outcome += "\n\nTrained: " + trained.name + " added to your models."
+                                    } else {
+                                        outcome += "\n\nTrained, but the checkpoint could not be applied: " + applied
+                                    }
+                                } else {
+                                    outcome += "\n\n" + training.message
+                                }
+                            }
                         }
                     },
                 ) { Text(if (running) "Working…" else "Quantize") }
@@ -265,8 +515,15 @@ fun QuantizePage() {
                     )
                     Spacer(Modifier.width(10.dp))
                     val percent = if (estimate > 0) ((written * 100) / estimate).coerceIn(0, 99) else 0
+                    // The ETA is the same bytes-per-second the bar already implies, applied to the
+                    // bytes an estimate says are left. It stays hidden until something is written,
+                    // because until then the rate is a division by zero rather than a measurement.
+                    val elapsed = (now - startedAt).coerceAtLeast(0L) / 1000.0
+                    val left = if (written > 0 && estimate > written) elapsed * (estimate - written) / written else -1.0
                     Text(
-                        (written / (1024 * 1024)).toString() + " MB written · about " + percent + "%",
+                        (written / (1024 * 1024)).toString() + " MB written · about " + percent + "%" +
+                            " · " + clock(elapsed) + " elapsed" +
+                            if (left >= 0) " · about " + clock(left) + " left" else "",
                         fontSize = 12.sp,
                         color = colors.faint,
                     )
@@ -317,4 +574,14 @@ fun QuantizePage() {
  */
 private val PrismQuantizerAvailable: Boolean by lazy {
     com.prism.launcher.quant.PrismQuantizer.isAvailable()
+}
+
+/** `m:ss`, or `h:mm:ss` once past an hour: quantising a large model is measured in hours. */
+private fun clock(seconds: Double): String {
+    val total = seconds.coerceAtLeast(0.0).toLong()
+    val hours = total / 3600
+    val minutes = (total % 3600) / 60
+    val rest = total % 60
+    return if (hours > 0) String.format("%d:%02d:%02d", hours, minutes, rest)
+    else String.format("%d:%02d", minutes, rest)
 }

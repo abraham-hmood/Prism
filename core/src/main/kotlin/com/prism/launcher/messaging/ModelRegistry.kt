@@ -2,6 +2,7 @@ package com.prism.launcher.messaging
 
 import com.prism.core.PrismPlatform
 import com.prism.launcher.PrismSettings
+import com.prism.launcher.video.VideoModels
 import java.io.File
 
 /**
@@ -166,6 +167,10 @@ object ModelRegistry {
         val byPath = recorded.associateBy { it.path }
 
         var added = 0
+        // A COMPANION IS PART OF A MODEL, NOT A MODEL. A multi-file quantisation registers one row
+        // and records its other outputs here; scanning them back in is what turned one Wan download
+        // into four rows. See QuantizationService.registerResults.
+        val companions = PrismSettings.getQuantCompanions()
         // BOTH DIRECTORIES. See directory() -- downloads and mesh transfers used to land in different
         // places, so an install predating that fix has models in either or both.
         val found = runCatching {
@@ -180,12 +185,31 @@ object ModelRegistry {
             if (extension !in EXTENSIONS) return@forEach
             // Anything still being written, by whatever convention.
             if (file.name.endsWith(".part") || file.name.endsWith(".tmp")) return@forEach
+            if (file.absolutePath in companions) return@forEach
             if (byPath.containsKey(file.absolutePath)) return@forEach
             if (install(file)) added++
         }
 
         val missing = recorded.filterNot { File(it.path).isFile }
         missing.forEach { PrismSettings.removeImportedModel(it.path) }
+
+        // A QUANTISED COMPONENT IS NOT A MODEL. Builds before the manifest registered every output
+        // of a multi-file run as its own entry -- so a Wan download left "t5xxl (Q2_K)" and
+        // "vae (Q2_K)" rows, and one could even be activated as a text model. Those are dropped
+        // here, because the model they belong to now reaches them through its quant.manifest and
+        // nothing else records that they are components rather than checkpoints in their own right.
+        val videoRoles = VideoModels.ALL.associate { model ->
+            VideoModels.dir(model).absolutePath to model.roles.values.toSet()
+        }
+        val components = recorded.filter { entry ->
+            val parent = File(entry.path).parentFile?.absolutePath ?: return@filter false
+            val roles = videoRoles[parent] ?: return@filter false
+            File(entry.path).name !in roles
+        }
+        components.forEach {
+            PrismSettings.removeImportedModel(it.path)
+            PrismSettings.removeQuantCompanion(it.path)
+        }
 
         // REPAIRING A WRONG TYPE, not just avoiding new ones. An entry recorded as TEXT that is a
         // diffusion checkpoint on disk was filed by the old "every GGUF is text" rule, and it is

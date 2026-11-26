@@ -19,11 +19,10 @@ import java.io.File
  *
  * ## Built-ins are still choices
  *
- * Two of the families have a built-in implementation: `Prism Flow` (optical-flow interpolation) and
- * `Prism Score` (procedural ambience and music). They are listed as models and must be selected,
- * rather than silently satisfying the gate. That keeps the page's rule honest -- every family has
- * something active, chosen by the user -- while letting a fresh install make a video without
- * downloading a second model it may not need.
+ * Frame interpolation has a real built-in implementation: `Prism Flow` (optical flow), and it must
+ * still be selected rather than silently satisfying the gate. Audio has no built-in any more:
+ * `Prism Score` was a procedural bed, not a model, so it no longer counts as an audio generator.
+ * A family without a real engine says so instead of making fake content.
  *
  * ## Video is not a built-in
  *
@@ -86,16 +85,6 @@ object VideoCraftModels {
                     kind = kind,
                     detail = "Built-in motion-compensated interpolator — instant, no download",
                     thePath = PrismSettings.BUILTIN_INTERPOLATION,
-                    builtIn = true,
-                ),
-            )
-            Kind.AUDIO_GEN -> listOf(
-                Entry(
-                    id = PrismSettings.BUILTIN_AUDIO_GEN,
-                    displayName = "Prism Score",
-                    kind = kind,
-                    detail = "Built-in ambience and score synth — follows scene mood and previous tail",
-                    thePath = PrismSettings.BUILTIN_AUDIO_GEN,
                     builtIn = true,
                 ),
             )
@@ -238,7 +227,17 @@ object VideoCraftModels {
             val path = activePath(kind)
             when {
                 path == PrismSettings.CLOUD_MODEL_SENTINEL -> "Cloud image generator"
-                path.isNotEmpty() -> File(path).name
+                path.isNotEmpty() -> {
+                    val name = if (com.prism.launcher.modelcraft.ModelCraftImageGenerator.directoryOf(path) != null)
+                        com.prism.launcher.modelcraft.ModelCraftImageGenerator.displayName(path)
+                    else File(path).name
+                    when {
+                        PrismSettings.imageModelPathIsRunnable(path) -> name
+                        PrismSettings.getActiveCloudModel(PrismSettings.KIND_IMAGE) != null ->
+                            "Cloud image generator"
+                        else -> "$name (not a runnable image model)"
+                    }
+                }
                 else -> "None selected"
             }
         }
@@ -247,7 +246,7 @@ object VideoCraftModels {
             when {
                 path.startsWith(com.prism.launcher.music.MusicModels.PREFIX) || path.startsWith(com.prism.launcher.music.MusicModels.CRAFT_PREFIX) ->
                     com.prism.launcher.music.MusicModels.activeName() ?: "Not installed"
-                path == PrismSettings.BUILTIN_AUDIO_GEN -> "Prism Score"
+                path == PrismSettings.BUILTIN_AUDIO_GEN -> "No audio generator selected"
                 path == PrismSettings.CLOUD_MODEL_SENTINEL -> "Cloud audio generator"
                 path.isNotEmpty() -> File(path).name
                 else -> "None selected"
@@ -266,7 +265,22 @@ object VideoCraftModels {
             val path = activePath(kind)
             when {
                 path == PrismSettings.CLOUD_MODEL_SENTINEL -> "Cloud video model"
-                path.isNotEmpty() -> File(path).name
+                path.isNotEmpty() -> {
+                    val name = com.prism.launcher.video.VideoModels.find(path)
+                        ?.let {
+                            com.prism.launcher.video.VideoModels.displayName(
+                                it,
+                                PrismSettings.getVideoModelQuantized(it.key),
+                            )
+                        }
+                        ?: File(path).name
+                    when {
+                        PrismSettings.videoModelPathIsRunnable(path) -> name
+                        PrismSettings.getActiveCloudModel(PrismSettings.KIND_VIDEO) != null ->
+                            "Cloud video model"
+                        else -> "$name (not a runnable video model)"
+                    }
+                }
                 else -> "None selected"
             }
         }
@@ -330,11 +344,10 @@ object VideoCraftModels {
         tab: String = mode(),
     ): String? = when {
         !PrismSettings.hasTextGenerator() -> "Set an active text model first"
-        tab == MODE_VIDEO -> when {
-            PrismSettings.hasVideoModelForVideo() -> null
-            else -> "Set an active video model first"
-        }
-        !PrismSettings.hasImageGeneratorForVideo() -> "Set an active image model first"
+        tab == MODE_VIDEO -> if (PrismSettings.hasVideoModelForVideo()) null
+            else PrismSettings.videoModelProblem() ?: "Set an active video model first"
+        !PrismSettings.hasImageGeneratorForVideo() ->
+            PrismSettings.imageModelProblem() ?: "Set an active image model first"
         !PrismSettings.hasFrameInterpolator() ->
             "Set an active frame interpolation model first"
         !PrismSettings.hasAudioGenerator() -> "Set an active audio generator first"

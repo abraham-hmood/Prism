@@ -179,11 +179,13 @@ class LauncherActivity : PrismBaseActivity() {
             // than owning it.
             lykePreviousLock = pageLocked
             pageLocked = true
+            com.prism.launcher.lock.PageLockGuard.set(this, true)
             binding.desktopPager.isUserInputEnabled = false
             binding.pageLockBadge.visibility = View.VISIBLE
         } else if (lykePageLock) {
             lykePageLock = false
             pageLocked = lykePreviousLock
+            com.prism.launcher.lock.PageLockGuard.set(this, pageLocked)
             lykePreviousLock = false
             binding.desktopPager.isUserInputEnabled = !pageLocked
             binding.pageLockBadge.visibility = if (pageLocked) View.VISIBLE else View.GONE
@@ -199,6 +201,7 @@ class LauncherActivity : PrismBaseActivity() {
         } else if (active) {
             echoPageLock = true
             pageLocked = true
+            com.prism.launcher.lock.PageLockGuard.set(this, true)
             binding.desktopPager.isUserInputEnabled = false
             binding.pageLockBadge.visibility = View.VISIBLE
         } else if (echoPageLock) {
@@ -206,6 +209,7 @@ class LauncherActivity : PrismBaseActivity() {
             // before the match is left exactly where they put it.
             echoPageLock = false
             pageLocked = false
+            com.prism.launcher.lock.PageLockGuard.set(this, false)
             binding.desktopPager.isUserInputEnabled = true
             binding.pageLockBadge.visibility = View.GONE
         }
@@ -724,6 +728,22 @@ class LauncherActivity : PrismBaseActivity() {
         if (intent?.action == ACTION_SHOW_QUANTISATION) {
             showQuantisationSection()
         }
+        if (intent?.action == ACTION_SHOW_APPS) {
+            val position = findDrawerPosition()
+            if (position >= 0) binding.desktopPager.setCurrentItem(position, true)
+        }
+        if (intent?.action == ACTION_OPEN_PAGE) {
+            val key = intent.getStringExtra(EXTRA_PAGE_KEY) ?: return
+            val position = slotPreferences.getAssignments()
+                .indexOfFirst { it.serialize() == key }
+            if (position >= 0) {
+                binding.desktopPager.setCurrentItem(position, true)
+            } else {
+                PageCatalog.all(this).firstOrNull { it.key == key }?.let { entry ->
+                    openDrawerPage(entry, findDrawerPosition())
+                }
+            }
+        }
         if (intent?.action == ACTION_RUN_WINDOWS_EXE) {
             val path = intent.getStringExtra(EXTRA_EXE_PATH) ?: return
             val position = findVirtualizationOsPosition()
@@ -757,6 +777,18 @@ class LauncherActivity : PrismBaseActivity() {
 
     override fun onResume() {
         super.onResume()
+
+        // A page lock outlives the view that created it -- rotation and a return from another
+        // activity both rebuild this screen. PageLockGuard is the authoritative session flag, so
+        // restore the pager and badge instead of silently presenting an unlocked page while the
+        // guard still believes it is locked.
+        if (::binding.isInitialized && !echoPageLock && !lykePageLock &&
+            pageLocked != com.prism.launcher.lock.PageLockGuard.isLocked
+        ) {
+            pageLocked = com.prism.launcher.lock.PageLockGuard.isLocked
+            binding.desktopPager.isUserInputEnabled = !pageLocked
+            binding.pageLockBadge.visibility = if (pageLocked) View.VISIBLE else View.GONE
+        }
 
         // The windowed-pages switch lives in Settings, which means the way back is a resume.
         // Rebuilt only when the value actually changed; a rebuild every resume would recreate
@@ -793,6 +825,9 @@ class LauncherActivity : PrismBaseActivity() {
         // The tour, once. Shown from onResume rather than onCreate so it lands after the pager has
         // laid out -- an overlay added to an empty root flickers as the pages inflate behind it.
         com.prism.launcher.onboarding.OnboardingOverlay.showIfNeeded(binding.root)
+        // Returning from the forced lock-setup screen has to unlock the Next button without
+        // waiting for a recreation of the launcher.
+        com.prism.launcher.onboarding.OnboardingOverlay.refresh(binding.root)
 
         // A device asking to pair. Asked from onResume, and behind the lock and the tour above, because
         // it is a consent question: it should arrive when somebody is actually looking at Prism and can
@@ -895,6 +930,7 @@ class LauncherActivity : PrismBaseActivity() {
             return
         }
         pageLocked = !pageLocked
+        com.prism.launcher.lock.PageLockGuard.set(this, pageLocked)
         binding.desktopPager.isUserInputEnabled = !pageLocked
         binding.pageLockBadge.visibility = if (pageLocked) View.VISIBLE else View.GONE
         window.decorView.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
@@ -1723,15 +1759,19 @@ class LauncherActivity : PrismBaseActivity() {
             PagePickChoice.ModelCraft -> SlotAssignment.ModelCraft
             PagePickChoice.DatasetCraft -> SlotAssignment.DatasetCraft
             PagePickChoice.AssetCraft -> SlotAssignment.AssetCraft
+            PagePickChoice.MeshCraft -> SlotAssignment.MeshCraft
             PagePickChoice.EmailServer -> SlotAssignment.EmailServer
             PagePickChoice.EmailClient -> SlotAssignment.EmailClient
             PagePickChoice.AppStore -> SlotAssignment.AppStore
             PagePickChoice.Podcasts -> SlotAssignment.Podcasts
+            PagePickChoice.MalScan -> SlotAssignment.MalScan
             PagePickChoice.Journal -> SlotAssignment.Journal
             PagePickChoice.TimeMachine -> SlotAssignment.TimeMachine
             PagePickChoice.TaskManager -> SlotAssignment.TaskManager
             PagePickChoice.Helper -> SlotAssignment.Helper
             PagePickChoice.Vpn -> SlotAssignment.Vpn
+            PagePickChoice.Wallpaper -> SlotAssignment.Wallpaper
+            PagePickChoice.Circuits -> SlotAssignment.Circuits
             is PagePickChoice.PluginPage -> SlotAssignment.Custom(
                 choice.info.packageName,
                 choice.info.viewClassName,
@@ -1931,6 +1971,38 @@ class LauncherActivity : PrismBaseActivity() {
 
     private var pendingExport: java.io.File? = null
 
+    /**
+     * The training dataset, as a multi-file selection.
+     *
+     * A VIEW CANNOT REGISTER FOR ACTIVITY RESULTS, which is why this launcher lives on the activity
+     * and the quant page asks for it through a callback. The picked files are copied into one folder
+     * under the app's storage, because the trainer walks a directory and a content:// grant does not
+     * survive the process that received it.
+     */
+    private val littleBitDatasetLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            if (uris.isNullOrEmpty()) return@registerForActivityResult
+            val destination = java.io.File(filesDir, "littlebit_dataset")
+            lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val result = com.prism.launcher.training.DatasetImport
+                    .copyFiles(this@LauncherActivity, uris, destination)
+                withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    PrismSettings.setLittleBitDatasetPath(destination.absolutePath)
+                    Toast.makeText(
+                        this@LauncherActivity,
+                        result.describe() + " Imported into Prism's dataset folder.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
+        }
+
+    /** Opens the dataset picker for LittleBit training. */
+    fun importLittleBitDataset() {
+        runCatching { littleBitDatasetLauncher.launch(arrayOf("*/*")) }
+            .onFailure { Toast.makeText(this, "No file picker is available", Toast.LENGTH_SHORT).show() }
+    }
+
     private val exportModelLauncher =
         registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
             val source = pendingExport
@@ -2092,6 +2164,13 @@ class LauncherActivity : PrismBaseActivity() {
 
         /** Sent by the quantisation notification: open the models page on its Quant section. */
         const val ACTION_SHOW_QUANTISATION = "com.prism.launcher.SHOW_QUANTISATION"
+
+        /** Sent by the themed navigation bar when kiosk mode blocks the system overview. */
+        const val ACTION_SHOW_APPS = "com.prism.launcher.SHOW_APPS"
+
+        /** Sent by the drawer popup when a page row is tapped in its own window. */
+        const val ACTION_OPEN_PAGE = "com.prism.launcher.OPEN_PAGE"
+        const val EXTRA_PAGE_KEY = "page_key"
 
         /** Sent by [com.prism.launcher.virtualization.ExeLaunchActivity] with a staged .exe. */
         const val ACTION_RUN_WINDOWS_EXE = "com.prism.launcher.RUN_WINDOWS_EXE"

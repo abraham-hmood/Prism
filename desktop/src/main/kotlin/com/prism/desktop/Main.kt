@@ -630,6 +630,8 @@ fun main(args: Array<String>) {
     // are what make a call ARRIVE, and neither needs an audio device to succeed.
     runCatching {
         com.prism.launcher.calls.MeshCalls.install()
+        // MalScan reports: a desktop holds and relays them so phones on the mesh reach quorum.
+        com.prism.launcher.malscan.MalScanMesh.installOnMeshCore()
     }.onFailure {
         com.prism.core.PrismPlatform.log.warn("PrismCalls", "Call opcodes did not register: " + it.message)
     }
@@ -873,6 +875,7 @@ fun main(args: Array<String>) {
         "shell" -> shell(args.drop(1))
         "notifications" -> notifications(args.drop(1))
         "quantize" -> quantize(args.drop(1))
+        "littlebit" -> com.prism.desktop.DesktopLittleBit.run(args.drop(1))
         "plugins" -> plugins(args.drop(1))
         "randomx" -> randomx()
         "diagnose" -> {
@@ -920,6 +923,7 @@ fun main(args: Array<String>) {
             println("  diagnose                every subsystem, as a report you can paste (91)")
             println("  notifications [test]    notification history, and raise one to test it (110)")
             println("  quantize <file> <LEVEL> convert a model to a smaller quantization (107)")
+            println("  littlebit train <file> transfer the trained factors into the base model (108)")
             println("  plugins [allow]         discover and load plugin JARs (92/106)")
             println("  randomx                 hash with the host RandomX build (89)")
             println("  vpn [wg|whitelist ...]  generate a client config, or edit split tunnelling (62/63)")
@@ -2167,9 +2171,38 @@ private fun quantize(args: List<String>) {
     }
 
     val file = java.io.File(source)
+
+    // A DIFFUSION MODEL IS A FOLDER, NOT A FILE: an image or video checkpoint is a transformer, a VAE and a text
+    // encoder side by side, and quantising the file the user happened to name leaves the other two dense. Given a
+    // folder, every quantisable component in it is converted, one after another, so the result is a complete model.
+    if (file.isDirectory) {
+        val components = file.listFiles { entry -> entry.isFile &&
+            com.prism.launcher.quant.QuantTarget.isQuantisable(entry.path) }?.sortedBy { it.name }.orEmpty()
+        if (components.isEmpty()) {
+            println()
+            println("  " + file.absolutePath + " holds no quantisable GGUF, safetensors or ONNX file.")
+            println()
+            return
+        }
+        if (levelName == null) {
+            println()
+            println("  " + file.absolutePath + " holds " + components.size + " component(s):")
+            components.forEach { println("    " + it.name) }
+            println()
+            return
+        }
+        row("model", file.name + "  (" + components.size + " components)")
+        for (component in components) {
+            quantize(listOf(component.absolutePath, levelName))
+        }
+        println()
+        row("components", components.size.toString())
+        println()
+        return
+    }
     if (!file.isFile) {
         println()
-        println("  " + file.absolutePath + " is not a file.")
+        println("  " + file.absolutePath + " is neither a file nor a folder.")
         println()
         return
     }
@@ -3960,14 +3993,17 @@ private fun speak(args: List<String>) {
         val variant = com.prism.launcher.PrismSettings.getKokoroVariant()
         row("downloading", com.prism.launcher.speech.KokoroInstall.variantLabel(variant))
         var lastReport = 0L
-        val problem = com.prism.launcher.speech.KokoroInstall.downloadModel(variant) { copied, total ->
-            // Throttled: the callback fires per 64 KB buffer, which is ~1400 lines for 86 MB.
-            if (copied - lastReport > 8L * 1024 * 1024 || copied == total) {
-                lastReport = copied
-                row("progress", (copied shr 20).toString() + " MB" +
-                    (if (total > 0) " of " + (total shr 20) + " MB" else ""))
-            }
-        }
+        val problem = com.prism.launcher.speech.KokoroInstall.downloadModel(
+            variant,
+            onProgress = { copied, total ->
+                // Throttled: the callback fires per 64 KB buffer, which is ~1400 lines for 86 MB.
+                if (copied - lastReport > 8L * 1024 * 1024 || copied == total) {
+                    lastReport = copied
+                    row("progress", (copied shr 20).toString() + " MB" +
+                        (if (total > 0) " of " + (total shr 20) + " MB" else ""))
+                }
+            },
+        )
         if (problem != null) {
             row("result", "FAILED -- " + problem)
             println()

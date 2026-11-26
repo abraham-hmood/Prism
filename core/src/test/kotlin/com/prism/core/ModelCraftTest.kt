@@ -381,7 +381,7 @@ class ModelCraftTest {
         // quantiser's own rather than a second hand-typed copy that can drift from it.
         val expected = listOf(
             "Q2_K", "Q3_K_S", "Q4_0", "Q4_K_S", "Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0",
-            "BQ", "TQ", "QQ", "5QQ",
+            "Binary", "Ternary", "Quaternary", "Quinary",
         )
         assertEquals(expected, ModelCraft.quantizations)
         for (kind in ModelCraft.Kind.entries) {
@@ -401,8 +401,8 @@ class ModelCraftTest {
         model.params[ModelCraft.KEY_QUANTIZATION] = "Q9_K"
         assertNotNull(ModelCraft.validationError(model), "an unknown level must not reach a trainer")
 
-        ModelCraft.setQuantization(model, "5qq")
-        assertEquals("5QQ", model.params[ModelCraft.KEY_QUANTIZATION], "names are case-insensitive")
+        ModelCraft.setQuantization(model, "quinary")
+        assertEquals("Quinary", model.params[ModelCraft.KEY_QUANTIZATION], "names are case-insensitive")
         assertEquals(null, ModelCraft.validationError(model))
     }
 

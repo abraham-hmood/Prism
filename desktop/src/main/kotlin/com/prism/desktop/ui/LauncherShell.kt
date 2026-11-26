@@ -353,11 +353,13 @@ internal fun SlotPage(slot: SlotAssignment, index: Int) {
         is SlotAssignment.DatasetCraft -> DatasetCraftPage()
         is SlotAssignment.AssetCraft -> AssetCraftPage()
         is SlotAssignment.GameCraft -> GameCraftPage()
+        is SlotAssignment.MeshCraft -> MeshCraftPage()
         is SlotAssignment.EmailServer -> EmailServerPage()
         is SlotAssignment.EmailClient -> EmailClientPage()
         is SlotAssignment.TimeMachine -> TimeMachinePage()
         is SlotAssignment.Journal -> JournalPage()
         is SlotAssignment.Podcasts -> PodcastsPage()
+        is SlotAssignment.MalScan -> MalScanDesktopPage()
         is SlotAssignment.AppStore -> AppStorePage()
         is SlotAssignment.Vpn -> UnsupportedSlot(
             "VPN",
@@ -370,6 +372,14 @@ internal fun SlotPage(slot: SlotAssignment, index: Int) {
                 "uploading a bill needs a PDF picker, and that is the piece not ported yet."
         )
         is SlotAssignment.TaskManager -> TaskManagerPage()
+        is SlotAssignment.Wallpaper -> UnsupportedSlot(
+            "Wallpapers",
+            "The wallpaper gallery, lock-screen widget editor and mesh wallpaper store are on " +
+                "Android for now. The desktop still draws the system wallpaper behind the grid, " +
+                "but it has no gallery page yet."
+        )
+        is SlotAssignment.Circuits ->
+            PageBody(PageId.CIRCUITS, launcherMode = true, onLauncherModeChange = {})
         is SlotAssignment.Custom -> UnsupportedSlot(
             "Plugin page",
             "Android loads these from installed APKs. On the desktop a plugin page has to come " +
@@ -626,15 +636,19 @@ internal fun slotLabel(slot: SlotAssignment): String = when (slot) {
     is SlotAssignment.DatasetCraft -> "DatasetCraft"
     is SlotAssignment.AssetCraft -> "AssetCraft"
     is SlotAssignment.GameCraft -> "GameCraft"
+    is SlotAssignment.MeshCraft -> "MeshCraft"
     is SlotAssignment.EmailServer -> "Email server"
     is SlotAssignment.EmailClient -> "Email"
     is SlotAssignment.TimeMachine -> "Time Machine"
     is SlotAssignment.Journal -> "Journal"
     is SlotAssignment.Podcasts -> "Podcasts"
+    is SlotAssignment.MalScan -> "MalScan"
     is SlotAssignment.AppStore -> "App Store"
     is SlotAssignment.Helper -> "Helper"
     is SlotAssignment.Vpn -> "VPN"
     is SlotAssignment.TaskManager -> "Task Manager"
+    is SlotAssignment.Wallpaper -> "Wallpapers"
+    is SlotAssignment.Circuits -> "Circuits"
     is SlotAssignment.Custom -> "Plugin"
 }
 
@@ -654,10 +668,12 @@ private fun slotIcon(slot: SlotAssignment): ImageVector = when (slot) {
     is SlotAssignment.TimeMachine -> Icons.Filled.History
     is SlotAssignment.Journal -> Icons.Filled.MenuBook
     is SlotAssignment.Podcasts -> Icons.Filled.Podcasts
+    is SlotAssignment.MalScan -> Icons.Filled.Security
     is SlotAssignment.AppStore -> Icons.Filled.Storefront
     is SlotAssignment.Helper -> Icons.Filled.Favorite
     is SlotAssignment.Vpn -> Icons.Filled.Lock
     is SlotAssignment.TaskManager -> Icons.Filled.Build
+    is SlotAssignment.Wallpaper -> Icons.Filled.PhotoLibrary
     is SlotAssignment.Wallet -> Icons.Filled.AccountBalanceWallet
     is SlotAssignment.Editor -> Icons.Filled.Code
     is SlotAssignment.Science -> Icons.Filled.Biotech
@@ -678,7 +694,9 @@ private fun slotIcon(slot: SlotAssignment): ImageVector = when (slot) {
     is SlotAssignment.DatasetCraft -> Icons.Filled.Storage
     is SlotAssignment.AssetCraft -> Icons.Filled.SportsEsports
     is SlotAssignment.GameCraft -> Icons.Filled.SportsEsports
+    is SlotAssignment.MeshCraft -> Icons.Filled.ViewInAr
     is SlotAssignment.EmailServer -> Icons.Filled.Dns
     is SlotAssignment.EmailClient -> Icons.Filled.Mail
+    is SlotAssignment.Circuits -> Icons.Filled.Memory
     is SlotAssignment.Custom -> Icons.Filled.Extension
 }

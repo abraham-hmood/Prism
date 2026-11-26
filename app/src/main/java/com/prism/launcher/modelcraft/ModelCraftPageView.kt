@@ -2938,6 +2938,7 @@ class ModelCraftPageView(context: Context) : FrameLayout(context), com.prism.lau
         }
         voiceDialog = dialog
         dialog.show()
+        com.prism.launcher.PrismDirection.apply(dialog)
     }
 
     /** A labelled box inside an expanded voice row; edits are read on OK, not per keystroke. */
@@ -2989,7 +2990,7 @@ class ModelCraftPageView(context: Context) : FrameLayout(context), com.prism.lau
         labels: List<String>,
         hint: String,
         onSelect: (Int) -> Unit,
-    ): Spinner = Spinner(context).apply {
+    ): Spinner = com.prism.launcher.PrismSpinner(context).apply {
         adapter = object : ArrayAdapter<String>(context, android.R.layout.simple_spinner_item, labels) {
             private fun row(position: Int, convert: View?): View {
                 val view = convert as? TextView ?: TextView(context).apply {

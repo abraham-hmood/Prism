@@ -391,5 +391,141 @@ class DesktopShortcutStore(private val pageIndex: Int = 1) {
                 store.writeGrid(grid)
             }
         }
+
+        /**
+         * Rebuilds a page around one widget that is being moved or resized.
+         *
+         * A widget is not a single cell: it owns a rectangle and every cell in that rectangle
+         * points back at its top-left owner. Resizing one therefore cannot just rewrite its span --
+         * the cells it grows into may belong to an icon or another widget, and writing the span
+         * blindly would leave two owners for one cell. This rebuilds the whole grid in one pass:
+         *
+         *  1. place the resized widget at its new top-left;
+         *  2. put every other widget back where it was when there is room, otherwise at the nearest
+         *     free rectangle, shrinking it only as a last resort;
+         *  3. put ordinary icons and folders back in their old cells where possible, otherwise in
+         *     the nearest free cell.
+         *
+         * The widget ids and the item objects are preserved. Returning null means the page cannot
+         * absorb the request at all; the caller must leave the store untouched rather than write a
+         * half-reflowed grid.
+         */
+        fun reflowWidget(
+            grid: List<DesktopItem?>,
+            fromIndex: Int,
+            toIndex: Int,
+            spanX: Int,
+            spanY: Int,
+        ): MutableList<DesktopItem?>? {
+            if (fromIndex !in grid.indices || toIndex !in grid.indices) return null
+            if (spanX < 1 || spanY < 1) return null
+            if (grid[fromIndex] !is DesktopItem.Widget && grid[fromIndex] !is DesktopItem.PluginWidget) return null
+
+            val widgets = ArrayList<PlacedWidget>()
+            val loose = ArrayList<Pair<Int, DesktopItem>>()
+            for (index in grid.indices) {
+                when (val item = grid[index]) {
+                    null, is DesktopItem.Occupied -> Unit
+                    is DesktopItem.Widget -> widgets += PlacedWidget(index, item, item.spanX, item.spanY)
+                    is DesktopItem.PluginWidget -> widgets += PlacedWidget(index, item, item.spanX, item.spanY)
+                    else -> loose += index to item
+                }
+            }
+
+            val moving = widgets.firstOrNull { it.index == fromIndex } ?: return null
+            val resized = moving.withSpan(spanX, spanY) ?: return null
+            val out = MutableList<DesktopItem?>(grid.size) { null }
+            if (!fits(out, toIndex, spanX, spanY)) return null
+            placePlacedWidget(out, toIndex, resized.item)
+
+            val others = widgets
+                .filter { it.index != fromIndex }
+                .sortedBy { gridDistance(it.index, toIndex) }
+            for (widget in others) {
+                if (!placeOtherWidget(out, widget)) return null
+            }
+
+            for ((index, item) in loose) {
+                val cell = if (index in out.indices && out[index] == null) {
+                    index
+                } else {
+                    nearestEmpty(out, index) ?: return null
+                }
+                out[cell] = item
+            }
+            return out
+        }
+
+        private fun placePlacedWidget(out: MutableList<DesktopItem?>, index: Int, item: DesktopItem) {
+            when (item) {
+                is DesktopItem.Widget -> placeWidget(out, index, item)
+                is DesktopItem.PluginWidget -> placeWidget(out, index, item)
+                else -> return
+            }
+        }
+
+        /** Keeps another widget's size when it can, otherwise gives it the largest nearby fit. */
+        private fun placeOtherWidget(out: MutableList<DesktopItem?>, widget: PlacedWidget): Boolean {
+            val sameSize = nearestFitting(out, widget.index, widget.spanX, widget.spanY)
+            if (sameSize != null) {
+                placePlacedWidget(out, sameSize, widget.item)
+                return true
+            }
+            for (sx in widget.spanX downTo 1) {
+                for (sy in widget.spanY downTo 1) {
+                    if (sx == widget.spanX && sy == widget.spanY) continue
+                    val shrunk = widget.withSpan(sx, sy) ?: continue
+                    val index = nearestFitting(out, widget.index, sx, sy) ?: continue
+                    placePlacedWidget(out, index, shrunk.item)
+                    return true
+                }
+            }
+            return false
+        }
+
+        private fun nearestFitting(cells: List<DesktopItem?>, preferred: Int, spanX: Int, spanY: Int): Int? {
+            var best: Int? = null
+            var bestScore = Int.MAX_VALUE
+            for (index in cells.indices) {
+                if (!fits(cells, index, spanX, spanY)) continue
+                val score = gridDistance(index, preferred) * 1000 + index
+                if (score < bestScore) {
+                    bestScore = score
+                    best = index
+                }
+            }
+            return best
+        }
+
+        private fun nearestEmpty(cells: List<DesktopItem?>, preferred: Int): Int? {
+            var best: Int? = null
+            var bestScore = Int.MAX_VALUE
+            for (index in cells.indices) {
+                if (cells[index] != null) continue
+                val score = gridDistance(index, preferred) * 1000 + index
+                if (score < bestScore) {
+                    bestScore = score
+                    best = index
+                }
+            }
+            return best
+        }
+
+        private fun gridDistance(a: Int, b: Int): Int =
+            kotlin.math.abs(a % COLUMNS - b % COLUMNS) + kotlin.math.abs(a / COLUMNS - b / COLUMNS)
+    }
+}
+
+/** The top-left, item and spans of a widget captured while a page is rebuilt. */
+private data class PlacedWidget(
+    val index: Int,
+    val item: DesktopItem,
+    val spanX: Int,
+    val spanY: Int,
+) {
+    fun withSpan(width: Int, height: Int): PlacedWidget? = when (val current = item) {
+        is DesktopItem.Widget -> copy(item = current.copy(spanX = width, spanY = height), spanX = width, spanY = height)
+        is DesktopItem.PluginWidget -> copy(item = current.copy(spanX = width, spanY = height), spanX = width, spanY = height)
+        else -> null
     }
 }

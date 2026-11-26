@@ -5,47 +5,50 @@ import com.prism.core.PrismPlatform
 import com.prism.launcher.PrismSettings
 import com.prism.launcher.diffusion.DiffusionVideoCraftImageModel
 import com.prism.launcher.messaging.CloudAiService
+import com.prism.launcher.messaging.ImageSize
+import com.prism.launcher.modelcraft.ModelCraftImageGenerator
 import java.io.File
 
 /**
  * Chooses which image engine draws a VideoCraft frame: a cloud image endpoint, a local diffusion
- * checkpoint, or the procedural renderer when neither can answer.
+ * checkpoint, or a ModelCraft image model.
  *
- * ## Why this is in :core and not in each platform's services file
+ * ## No hidden procedural renderer
  *
- * It was in both, and the two copies had already diverged in exactly the way that matters: Android
- * asked MediaPipe for pixels and desktop asked **Nora for its mental imagery**. That is why a
- * desktop user who selected SD-Turbo got a predictive-coding impression of the prompt and was told
- * the local model had drawn it. One implementation means one answer to "which engine ran", and the
- * label that reports it cannot disagree with the pixels.
+ * This router used to end with `VideoCraftRenderer.render(...)` whenever a selected model was
+ * missing, was a folder it did not understand, or failed to answer. That turned a model selection
+ * into a silent lie: the project record named the selected checkpoint while every frame was a flat
+ * layered-gradient drawing. The user could not tell that no model had run.
+ *
+ * It now answers null when nothing can draw. The engine turns that into a specific render error, so
+ * a bad selection stops the film instead of producing fake footage. There is no fallback renderer
+ * left to call.
  *
  * ## Order of preference
  *
- *  1. **A cloud IMAGE profile**, when one is active. It is the only route that produces a
- *     photographic frame with no model on disk, and the user chose it deliberately.
- *  2. **The active local checkpoint**, through stable-diffusion.cpp. This is the route the creator
- *     page is really about: img2img from the previous keyframe at low denoise.
- *  3. **The procedural renderer**, which always works and is always labelled as itself. It exists so
- *     a render with a damaged model file finishes rather than stopping at frame one, and its label
- *     says "Prism Renderer" so nobody mistakes it for the checkpoint they selected.
+ *  1. **A cloud IMAGE profile**, when one is active and the local selection cannot draw. It is the
+ *     only route that produces a photographic frame with no model on disk.
+ *  2. **The active local model**: a ModelCraft image artifact, a MediaPipe bundle, or a diffusion
+ *     checkpoint.
+ *  3. **Nothing.** A null answer carries the reason in [label].
  */
 class VideoCraftImageRouter : VideoCraftImageModel {
 
     private val local = DiffusionVideoCraftImageModel()
 
     @Volatile private var usedCloud = false
-    @Volatile private var usedFallback = false
+    @Volatile private var usedLocal = false
+    @Volatile private var usedModelCraft = false
     @Volatile private var lastReason: String? = null
 
     /**
      * Set when the cloud endpoint DEFINITIVELY refuses to draw -- a 404 for a model it does not
      * serve, a rejected key, a malformed answer.
      *
-     * A slow endpoint is not a refusal. Diffusion behind a cloud queue can take minutes, and the
-     * first version treated any missing frame as "this endpoint will never answer", so one cold
-     * start or one read timeout sent the entire rest of the film to the procedural renderer. Now a
-     * transient failure costs that frame and the next keyframe asks again; only a refusal that
-     * cannot change stops the route.
+     * A slow endpoint is not a refusal. The first version treated any missing frame as \"this
+     * endpoint will never answer\", so one cold start sent the entire rest of the film to the
+     * procedural renderer. Now a transient failure costs that frame and the next keyframe asks
+     * again; only a refusal that cannot change stops the route.
      */
     @Volatile private var cloudRefused = false
 
@@ -53,10 +56,7 @@ class VideoCraftImageRouter : VideoCraftImageModel {
      * Set by [cancel], read by a cloud request between its attempts.
      *
      * A blocking HTTP read cannot be interrupted from here, so a cloud keyframe finishes its own
-     * request. This cannot do anything about that one, and does not try: what it prevents is the second
-     * one. The cloud route retries once and sleeps three seconds between attempts, so without it a
-     * Cancel pressed during a slow diffusion endpoint bought another full timeout. Cleared when a frame
-     * is asked for, because a frame is only asked for by a render that is running.
+     * request. What this prevents is the next one.
      */
     @Volatile private var cancelRequested = false
 
@@ -64,18 +64,18 @@ class VideoCraftImageRouter : VideoCraftImageModel {
         cancelRequested = false
         val path = PrismSettings.getLocalImageModelPath()
         val cloudImage = PrismSettings.getActiveCloudModel(PrismSettings.KIND_IMAGE)
+        val cloudSelected = path == PrismSettings.CLOUD_MODEL_SENTINEL || path.startsWith("cloud:")
+        val localRunnable = path.isNotEmpty() && !cloudSelected && localCanDraw(path)
 
-        val wantsCloud = path == PrismSettings.CLOUD_MODEL_SENTINEL ||
-            (path.isEmpty() && cloudImage != null)
+        // A cloud profile is used when it is explicitly selected, or when the local selection is
+        // empty or unrunnable. An unusable local path must not suppress the endpoint the user
+        // configured -- that was how a folder called \"dataset\" made Gemini look like the source
+        // while the procedural renderer drew every frame.
+        val wantsCloud = cloudSelected || (cloudImage != null && (path.isEmpty() || !localRunnable))
 
         if (wantsCloud && cloudImage != null && !cloudRefused) {
             // WAIT FOR THE FRAME UNTIL DIFFUSION FINISHES. A keyframe is the one image in this app
-            // where arriving late is strictly better than arriving wrong: the alternative is the
-            // procedural renderer drawing something that has nothing to do with the model the user
-            // selected. Ten minutes is not arbitrary -- it is longer than any diffusion endpoint
-            // this app talks to takes to answer or fail, including a cold queue -- and the second
-            // attempt gives a provider that dropped the connection another full allowance rather
-            // than throwing away the frame it was already computing.
+            // where arriving late is strictly better than arriving wrong.
             val result = CloudAiService.fetchImageResult(
                 cloudImage.baseUrl,
                 cloudImage.apiKey,
@@ -87,90 +87,115 @@ class VideoCraftImageRouter : VideoCraftImageModel {
             )
             val generated = result.image
             if (generated != null) {
-                // Only a frame that actually came back is labelled as the cloud's.
                 usedCloud = true
+                lastReason = null
                 // The endpoint picks its own size (usually 1024x1024 or 512x512), and the video is
-                // the project's size, so the frame is fitted rather than merely returned: an
-                // encoder handed the wrong dimensions writes a corrupt track.
+                // the project's size, so the frame is fitted rather than merely returned.
                 val fitted = VideoCraftImageOps.fit(generated, request.width, request.height)
                 return VideoCraftImageOps.img2img(fitted, request.init, request.denoise, request.seed)
             }
             if (result.detail == "cancelled") {
-                // A cancelled request is not the endpoint's judgement on anything, so it must not be
-                // remembered as a refusal: the next run of this film asks the same endpoint again.
                 lastReason = "the cloud image request was cancelled"
             } else if (!result.retryable) {
                 cloudRefused = true
                 lastReason = "the cloud endpoint refused an image (${result.detail})"
                 PrismPlatform.log.warn(
                     "VideoCraft",
-                    "Cloud image endpoint '${cloudImage.modelId}' refused (${result.detail}); the " +
-                        "rest of this film is drawn locally",
+                    "Cloud image endpoint '${cloudImage.modelId}' refused (${result.detail})",
                 )
             } else {
-                // This frame falls back, but the endpoint is still working and will be asked again
-                // for the next keyframe. That is what "wait for diffusion" means per frame: one
-                // slow shot does not condemn the rest of the film.
                 lastReason = "the cloud endpoint was still diffusing this keyframe (${result.detail})"
                 PrismPlatform.log.warn(
                     "VideoCraft",
                     "Cloud image endpoint '${cloudImage.modelId}' did not finish this keyframe " +
-                        "(${result.detail}); drawing it locally and asking again on the next",
+                        "(${result.detail}); it will be asked again",
                 )
             }
         } else if (wantsCloud) {
             lastReason = "the cloud endpoint had already refused an image"
         }
 
-        // A MediaPipe `.task` bundle is not a checkpoint stable-diffusion.cpp can open, so it goes to
-        // the platform handler Android installs. Everything else is a checkpoint for the shared
-        // diffusion engine.
-        if (VideoCraftLocalImages.isMediaPipeBundle(path) && File(path).isFile) {
-            val handler = VideoCraftLocalImages.mediaPipe
-            if (handler != null) {
-                val image = handler(request)
-                if (image != null) return image
-                lastReason = "${File(path).name} produced no frame"
+        if (path.isNotEmpty() && !cloudSelected) {
+            // A ModelCraft image artifact is a folder with image_model.json and
+            // image_model.weights. It is a real on-device generator; this router used to check
+            // only File.isFile and therefore called a valid model "not on disk".
+            if (ModelCraftImageGenerator.directoryOf(path) != null) {
+                val image = ModelCraftImageGenerator().generate(
+                    request.prompt,
+                    null,
+                    request.onProgress,
+                    ImageSize(request.width, request.height),
+                )
+                if (image != null) {
+                    usedModelCraft = true
+                    lastReason = null
+                    return image
+                }
+                lastReason = "the ModelCraft image model produced no frame"
+            } else if (VideoCraftLocalImages.isMediaPipeBundle(path) && File(path).isFile) {
+                // A MediaPipe `.task` bundle is not a checkpoint stable-diffusion.cpp can open, so
+                // it goes to the platform handler Android installs.
+                val handler = VideoCraftLocalImages.mediaPipe
+                if (handler != null) {
+                    val image = handler(request)
+                    if (image != null) {
+                        usedLocal = true
+                        lastReason = null
+                        return image
+                    }
+                    lastReason = "${File(path).name} produced no frame"
+                } else {
+                    lastReason = "${File(path).name} needs MediaPipe, which this build does not have"
+                }
+            } else if (File(path).isFile) {
+                val image = local.generate(request)
+                if (image != null) {
+                    usedLocal = true
+                    lastReason = null
+                    return image
+                }
+                lastReason = "the local checkpoint produced no frame"
             } else {
-                lastReason = "${File(path).name} needs MediaPipe, which this build does not have"
+                lastReason = "${File(path).name} is not a runnable image model"
             }
-        } else if (path.isNotEmpty() && path != PrismSettings.CLOUD_MODEL_SENTINEL && File(path).isFile) {
-            val image = local.generate(request)
-            if (image != null) return image
-            lastReason = "the local checkpoint produced no frame"
-        } else if (path.isNotEmpty() && path != PrismSettings.CLOUD_MODEL_SENTINEL) {
-            lastReason = "${File(path).name} is not on disk"
+        } else if (path.isEmpty() && cloudImage == null) {
+            lastReason = "no image model is active"
+        } else if (cloudSelected && cloudImage == null) {
+            lastReason = "no cloud image endpoint is active"
         }
 
-        usedFallback = true
+        // THE FILM STOPS HERE. Returning the procedural renderer instead was the defect: it let a
+        // render finish with flat drawings while the page and project record named a model.
         PrismPlatform.log.warn(
             "VideoCraft",
-            "Falling back to the procedural renderer: ${lastReason ?: "no image model is active"}",
+            "No frame was drawn: ${lastReason ?: "no image model is active"}. " +
+                "The engine will stop and report this instead of substituting a procedural image.",
         )
-        return VideoCraftRenderer.render(
-            request.prompt, request.width, request.height, request.palette,
-            request.seed, request.init, request.denoise,
-        )
+        return null
     }
+
+    /** True when [path] names a local image model this router can actually open. */
+    private fun localCanDraw(path: String): Boolean =
+        File(path).isFile || ModelCraftImageGenerator.directoryOf(path) != null
 
     /**
      * Stops the frame in flight.
      *
-     * The local route goes all the way into the sampler. The cloud route cannot be interrupted inside a
-     * blocking HTTP read, so a cancel during a cloud keyframe takes effect when that request returns --
-     * bounded by its own timeout -- and the engine throws before using whatever came back. The
-     * procedural renderer finishes the frame it is drawing, which takes milliseconds.
+     * The local route goes all the way into the sampler. The cloud route cannot be interrupted
+     * inside a blocking HTTP read, so a cancel during a cloud keyframe takes effect when that
+     * request returns -- bounded by its own timeout.
      */
     override fun cancel() {
         cancelRequested = true
         local.cancel()
     }
 
-    /** One line naming what actually drew the frames, for the project record and the page. */
+    /** One line naming what actually drew the frames, or why none was drawn. */
     override fun label(): String = when {
+        lastReason != null -> "image model unavailable ($lastReason)"
         usedCloud -> "cloud image endpoint"
-        local.let { it.label() } != "Prism Renderer" -> local.label()
-        usedFallback -> lastReason?.let { "Prism Renderer ($it)" } ?: "Prism Renderer (procedural)"
-        else -> local.label()
+        usedModelCraft -> "ModelCraft (on-device)"
+        usedLocal -> local.label()
+        else -> "no image model"
     }
 }

@@ -187,13 +187,15 @@ fun SpeechPage() {
                                     progressLabel = "Starting…"
                                     scope.launch {
                                         val problem = withContext(Dispatchers.IO) {
-                                            KokoroInstall.downloadModel { copied, total ->
-                                                progress = if (total > 0) {
-                                                    (copied.toFloat() / total).coerceIn(0f, 1f)
-                                                } else 0f
-                                                progressLabel = (copied shr 20).toString() + " MB" +
-                                                    (if (total > 0) " of " + (total shr 20) + " MB" else "")
-                                            }
+                                            KokoroInstall.downloadModel(
+                                                onProgress = { copied, total ->
+                                                    progress = if (total > 0) {
+                                                        (copied.toFloat() / total).coerceIn(0f, 1f)
+                                                    } else 0f
+                                                    progressLabel = (copied shr 20).toString() + " MB" +
+                                                        (if (total > 0) " of " + (total shr 20) + " MB" else "")
+                                                },
+                                            )
                                         }
                                         // The default voice too, in the same action: a model with no
                                         // voice tensor cannot speak, and asking the user to notice

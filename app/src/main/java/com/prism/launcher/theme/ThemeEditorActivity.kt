@@ -25,10 +25,13 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import com.prism.launcher.PrismBaseActivity
 import com.prism.launcher.nora.IosUi
+import com.prism.launcher.systemui.SystemUiEditorActivity
+import com.prism.launcher.writer.WriterThemePreviewView
 
 /**
  * The Prism theme creator.
@@ -50,7 +53,7 @@ import com.prism.launcher.nora.IosUi
  */
 class ThemeEditorActivity : PrismBaseActivity() {
 
-    private enum class Panel { DRAG, XML, CODE }
+    private enum class Panel { DRAG, XML, CODE, WRITER, VR }
 
     private lateinit var draft: PrismThemeSpec
     private var darkMode = false
@@ -65,6 +68,53 @@ class ThemeEditorActivity : PrismBaseActivity() {
     private lateinit var codePanel: LinearLayout
     private lateinit var codeTarget: TextView
     private lateinit var codeView: TextView
+
+    // Phase 9: the theme's physical description. The tab edits the `vr` block, and the preview is
+    // the same spec the headset reads, so a finish chosen here is a finish stood in front of later.
+    private lateinit var vrPanel: LinearLayout
+    private lateinit var vrPreview: VrThemePreviewView
+    private lateinit var vrIntro: TextView
+    private lateinit var vrToggle: TextView
+    private lateinit var vrMaterialsHost: LinearLayout
+    private lateinit var vrThicknessHost: LinearLayout
+    private lateinit var vrSoundsHost: LinearLayout
+    private lateinit var vrBevel: SeekBar
+    private lateinit var vrShadow: SeekBar
+    private lateinit var vrBevelValue: TextView
+    private lateinit var vrShadowValue: TextView
+    private lateinit var vrEnvironment: android.widget.Spinner
+    private lateinit var vrLighting: android.widget.Spinner
+    private lateinit var vrControls: android.widget.Spinner
+    private var refreshingVr = false
+
+    // Prism Writer's own material controls. They edit the current appearance's ThemeWriterSpec,
+    // so switching Light/Dark in the tabs edits two genuinely different keyboard faces.
+    private lateinit var writerPanel: LinearLayout
+    private lateinit var writerPreview: WriterThemePreviewView
+    private lateinit var writerStyleRow: LinearLayout
+    private lateinit var writerShapeRow: LinearLayout
+    private lateinit var writerPanelOpacity: SeekBar
+    private lateinit var writerKeyOpacity: SeekBar
+    private lateinit var writerBorder: SeekBar
+    private lateinit var writerGlow: CheckBox
+    private lateinit var writerShadow: CheckBox
+    private lateinit var writerPanelOpacityValue: TextView
+    private lateinit var writerKeyOpacityValue: TextView
+    private lateinit var writerBorderValue: TextView
+    private val writerColorFields = mutableListOf<WriterColorEntry>()
+    private var refreshingWriter = false
+
+    private data class WriterSliderRow(
+        val layout: LinearLayout,
+        val bar: SeekBar,
+        val value: TextView,
+    )
+
+    private data class WriterColorEntry(
+        val field: EditText,
+        val get: () -> Long,
+        val set: (Long) -> Unit,
+    )
     private lateinit var canvas: ThemeDragCanvas
     private lateinit var deleteZone: TextView
     private lateinit var previewPopup: FrameLayout
@@ -215,6 +265,27 @@ class ThemeEditorActivity : PrismBaseActivity() {
             rightMargin = IosUi.dp(this@ThemeEditorActivity, 16f)
         })
 
+        // The depth effect belongs beside the wallpaper choice because that is what it acts on:
+        // it changes how the lock screen composits the same picture, not any layout inside it.
+        // It is theme-wide, so it deliberately sits outside the Light/Dark tabs below.
+        column.addView(CheckBox(this).apply {
+            text = "Depth effect on lockscreen wallpaper"
+            textSize = 14f
+            isChecked = draft.lockScreenDepth
+            setTextColor(IosUi.label(this@ThemeEditorActivity))
+            buttonTintList = ColorStateList.valueOf(IosUi.accent(this@ThemeEditorActivity))
+            setPadding(0, 0, 0, 0)
+            setOnCheckedChangeListener { _, checked ->
+                draft = draft.copy(lockScreenDepth = checked)
+            }
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply {
+            leftMargin = IosUi.dp(this@ThemeEditorActivity, 12f)
+            rightMargin = IosUi.dp(this@ThemeEditorActivity, 16f)
+        })
+
         modeTabs = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(
@@ -247,7 +318,9 @@ class ThemeEditorActivity : PrismBaseActivity() {
         dragPanel = buildDragPanel()
         xmlPanel = buildXmlPanel()
         codePanel = buildCodePanel()
-        listOf(dragPanel, xmlPanel, codePanel).forEach { panelView ->
+        writerPanel = buildWriterPanel()
+        vrPanel = buildVrPanel()
+        listOf(dragPanel, xmlPanel, codePanel, writerPanel, vrPanel).forEach { panelView ->
             contentHost.addView(panelView, FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -345,6 +418,10 @@ class ThemeEditorActivity : PrismBaseActivity() {
         tabs.addView(panelButton("Drag & drop", Panel.DRAG))
         tabs.addView(panelButton("XML", Panel.XML))
         tabs.addView(panelButton("Code", Panel.CODE))
+        tabs.addView(panelButton("Writer", Panel.WRITER))
+        // The last tab because it is the only one that is about the headset: an author works on the
+        // page first and describes its material once the page is the way they want it.
+        tabs.addView(panelButton("VR", Panel.VR))
         return tabs
     }
 
@@ -604,6 +681,249 @@ class ThemeEditorActivity : PrismBaseActivity() {
 
     // ── The two rails ───────────────────────────────────────────────────────
 
+    // ── Phase 9: the VR tab ───────────────────────────────────────────────────────────────────
+    //
+    // Everything here edits the `vr` block on the draft, which travels with the theme wherever the
+    // theme goes. The preview is the headset's own spec, turned on a phone: the same finishes, the
+    // same thicknesses, the same environment and lighting, so the tab is not a second opinion.
+
+    private fun buildVrPanel(): LinearLayout {
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16f), dp(6f), dp(16f), dp(8f))
+        }
+        vrPreview = VrThemePreviewView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(150f))
+            spec = draft.vr
+            mode = currentMode()
+        }
+        panel.addView(vrPreview)
+
+        vrIntro = writerBody("")
+        panel.addView(vrIntro)
+        vrToggle = TextView(this).apply {
+            textSize = 13f
+            paint.isFakeBoldText = true
+            setTextColor(IosUi.accent(this@ThemeEditorActivity))
+            setPadding(0, dp(6f), 0, dp(6f))
+            setOnClickListener { toggleVr() }
+        }
+        panel.addView(vrToggle)
+
+        val scroll = ScrollView(this)
+        val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        scroll.addView(column)
+        panel.addView(scroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            0,
+            1f,
+        ))
+
+        column.addView(writerSection("Material per role"))
+        vrMaterialsHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        column.addView(vrMaterialsHost)
+
+        column.addView(writerSection("Thickness"))
+        vrThicknessHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        column.addView(vrThicknessHost)
+
+        column.addView(writerSection("Edge"))
+        vrBevel = SeekBar(this).apply {
+            max = 80
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    vrBevelValue.text = "%.1f mm".format(progress / 10f)
+                    if (fromUser && !refreshingVr) vrUpdate { it.copy(bevelMm = progress / 10f) }
+                }
+
+                override fun onStartTrackingTouch(bar: SeekBar?) = Unit
+                override fun onStopTrackingTouch(bar: SeekBar?) = Unit
+            })
+        }
+        vrBevelValue = writerBody("0.7 mm")
+        column.addView(vrLabelValue("Corner bevel", vrBevelValue))
+        column.addView(vrBevel)
+
+        vrShadow = SeekBar(this).apply {
+            max = 100
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    vrShadowValue.text = "%d%%".format(progress)
+                    if (fromUser && !refreshingVr) vrUpdate { it.copy(contactShadow = progress / 100f) }
+                }
+
+                override fun onStartTrackingTouch(bar: SeekBar?) = Unit
+                override fun onStopTrackingTouch(bar: SeekBar?) = Unit
+            })
+        }
+        vrShadowValue = writerBody("55%")
+        column.addView(vrLabelValue("Contact shadow", vrShadowValue))
+        column.addView(vrShadow)
+
+        column.addView(writerSection("Sounds"))
+        vrSoundsHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        column.addView(vrSoundsHost)
+
+        column.addView(writerSection("Room"))
+        vrEnvironment = vrSpinner(VR_ENVIRONMENTS) { chosen -> vrUpdate { it.copy(environment = chosen) } }
+        vrLighting = vrSpinner(VR_LIGHTINGS) { chosen -> vrUpdate { it.copy(lighting = chosen) } }
+        column.addView(vrLabelValue("Environment", TextView(this)))
+        column.addView(vrEnvironment)
+        column.addView(vrLabelValue("Lighting", TextView(this)))
+        column.addView(vrLighting)
+
+        column.addView(writerSection("Controls"))
+        // Phase 10: a theme can say its buttons are keys, its toggles rockers and its sliders faders.
+        // Flat is every theme from before this existed, and is what the editor starts on.
+        vrControls = vrSpinner(VR_CONTROL_STYLES) { chosen -> vrUpdate { it.copy(controls = chosen) } }
+        column.addView(vrLabelValue("Control style", TextView(this)))
+        column.addView(vrControls)
+
+        column.addView(TextView(this).apply {
+            text = "Preview in VR (saves first)"
+            textSize = 14f
+            paint.isFakeBoldText = true
+            gravity = Gravity.CENTER
+            setTextColor(IosUi.palette(this@ThemeEditorActivity).onAccent.toInt())
+            background = GradientDrawable().apply {
+                setColor(IosUi.accent(this@ThemeEditorActivity))
+                cornerRadius = dp(11f).toFloat()
+            }
+            setPadding(0, dp(11f), 0, dp(11f))
+            setOnClickListener { previewInVr() }
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(14f) })
+
+        return panel
+    }
+
+    /** Turns the block on with every default, or takes it off so the theme is flat again. */
+    private fun toggleVr() {
+        draft = if (draft.vr == null) draft.copy(vr = ThemeVrSpec.defaults()) else draft.copy(vr = null)
+        refreshVrPanel()
+    }
+
+    private fun vrUpdate(transform: (ThemeVrSpec) -> ThemeVrSpec) {
+        val spec = draft.vr ?: return
+        draft = draft.copy(vr = transform(spec).normalized())
+        refreshVrPanel()
+    }
+
+    private fun refreshVrPanel() {
+        if (!::vrPreview.isInitialized) return
+        val spec = draft.vr
+        vrPreview.spec = spec
+        vrPreview.mode = currentMode()
+        vrIntro.text = if (spec == null) {
+            "This theme has no VR block, so a headset draws it as flat slates with Prism's neutral chrome. " +
+                "Describing it here is what gives its panels a material."
+        } else {
+            "What this theme's panels are made of. The phone ignores it; a headset draws it."
+        }
+        vrToggle.text = if (spec == null) "Describe this theme in VR" else "Remove the VR block"
+        val described = spec != null
+        vrMaterialsHost.visibility = if (described) View.VISIBLE else View.GONE
+        vrThicknessHost.visibility = if (described) View.VISIBLE else View.GONE
+        vrSoundsHost.visibility = if (described) View.VISIBLE else View.GONE
+        vrBevel.visibility = if (described) View.VISIBLE else View.GONE
+        vrShadow.visibility = if (described) View.VISIBLE else View.GONE
+        vrEnvironment.visibility = if (described) View.VISIBLE else View.GONE
+        vrLighting.visibility = if (described) View.VISIBLE else View.GONE
+        if (!described || spec == null) return
+
+        refreshingVr = true
+        vrBevel.progress = (spec.bevelMm * 10f).toInt().coerceIn(0, 80)
+        vrBevelValue.text = "%.1f mm".format(spec.bevelMm)
+        vrShadow.progress = (spec.contactShadow * 100f).toInt().coerceIn(0, 100)
+        vrShadowValue.text = "%d%%".format(vrShadow.progress)
+        vrEnvironment.setSelection(VR_ENVIRONMENTS.indexOf(spec.environment).coerceAtLeast(0))
+        vrLighting.setSelection(VR_LIGHTINGS.indexOf(spec.lighting).coerceAtLeast(0))
+        vrControls.setSelection(VR_CONTROL_STYLES.indexOf(spec.controls).coerceAtLeast(0))
+
+        vrMaterialsHost.removeAllViews()
+        for (role in VR_ROLES) {
+            val material = spec.material(role)
+            vrMaterialsHost.addView(writerBody(role.replaceFirstChar { it.uppercase() }))
+            vrMaterialsHost.addView(vrSpinner(VR_FINISHES, material.resolvedFinish) { finish ->
+                vrUpdate { it.withMaterial(role, it.material(role).copy(finish = finish)) }
+            })
+        }
+
+        vrThicknessHost.removeAllViews()
+        for (role in VR_ROLES) {
+            val mm = spec.thicknessMm(role)
+            val value = writerBody("%.1f mm".format(mm))
+            vrThicknessHost.addView(vrLabelValue(role.replaceFirstChar { it.uppercase() }, value))
+            val bar = SeekBar(this).apply {
+                max = 400
+                progress = (mm * 10f).toInt().coerceIn(1, 400)
+                setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(seek: SeekBar?, p: Int, fromUser: Boolean) {
+                        value.text = "%.1f mm".format(p / 10f)
+                        if (fromUser && !refreshingVr) vrUpdate { it.withThickness(role, p / 10f) }
+                    }
+
+                    override fun onStartTrackingTouch(seek: SeekBar?) = Unit
+                    override fun onStopTrackingTouch(seek: SeekBar?) = Unit
+                })
+            }
+            vrThicknessHost.addView(bar)
+        }
+
+        vrSoundsHost.removeAllViews()
+        for (moment in VR_INTERACTIONS) {
+            vrSoundsHost.addView(writerBody(moment.replaceFirstChar { it.uppercase() }))
+            vrSoundsHost.addView(vrSpinner(VR_SOUND_PRESETS, spec.sound(moment)) { preset ->
+                vrUpdate { it.withSound(moment, preset) }
+            })
+        }
+        refreshingVr = false
+    }
+
+    private fun vrLabelValue(label: String, value: TextView): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        addView(writerBody(label), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        value.setTextColor(IosUi.tertiaryLabel(this@ThemeEditorActivity))
+        addView(value)
+    }
+
+    private fun vrSpinner(
+        items: List<String>,
+        selected: String = items.first(),
+        onPick: (String) -> Unit,
+    ): android.widget.Spinner = android.widget.Spinner(this).apply {
+        adapter = android.widget.ArrayAdapter(
+            this@ThemeEditorActivity,
+            android.R.layout.simple_spinner_item,
+            items,
+        ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+        setSelection(items.indexOf(selected).coerceAtLeast(0))
+        onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(
+                parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long,
+            ) {
+                if (refreshingVr) return
+                onPick(items.getOrElse(position) { items.first() })
+            }
+
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
+        }
+    }
+
+    /** Saves the draft, then hands the headset the stage. The stage always shows the active theme. */
+    private fun previewInVr() {
+        save()
+        val intent = android.content.Intent().apply {
+            setClassName(this@ThemeEditorActivity, "com.prism.launcher.vr.VrActivity")
+        }
+        runCatching { startActivity(intent) }.onFailure {
+            toast("No VR stage in this build.")
+        }
+    }
+
     private fun dp(value: Float): Int = IosUi.dp(this, value)
 
     /**
@@ -809,6 +1129,9 @@ class ThemeEditorActivity : PrismBaseActivity() {
      */
     private fun refreshRails() {
         if (!::filesRail.isInitialized || !::viewsRail.isInitialized) return
+        // The Writer panel is a full-width material editor; the layout-file rail would sit over
+        // its preview and labels. It comes back as soon as the user returns to a layout panel.
+        filesRail.visibility = if (panel == Panel.WRITER) View.GONE else View.VISIBLE
         applyRail(filesRail, filesOpen, filesArrow, filesTitle, filesList, "›", "‹", 210f)
         // The two right-hand rails belong to different panels and share an edge, so each is only
         // built while its panel is the one showing.
@@ -955,6 +1278,355 @@ class ThemeEditorActivity : PrismBaseActivity() {
         return popup
     }
 
+    /**
+     * The Writer panel.
+     *
+     * It edits the current appearance's [ThemeWriterSpec] rather than a global keyboard setting.
+     * That is the difference between "this theme's keyboard" and "my keyboard on every theme":
+     * switching the Light/Dark tabs changes which appearance is being designed, and saving the
+     * theme carries both faces with it. The live preview uses the same skin resolver as the IME.
+     */
+    private fun buildWriterPanel(): LinearLayout {
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14f), dp(6f), dp(14f), dp(18f))
+        }
+
+        writerPreview = WriterThemePreviewView(this)
+        content.addView(writerPreview, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            dp(172f),
+        ).apply { bottomMargin = dp(10f) })
+
+        content.addView(writerSection("PRISM WRITER"))
+        content.addView(writerBody(
+            "This is the keyboard face for the current appearance. Light and Dark are designed separately, " +
+                "and every field below is stored in the theme."
+        ))
+
+        content.addView(writerSection("MATERIAL"))
+        writerStyleRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        content.addView(writerScroll(writerStyleRow))
+
+        content.addView(writerSection("KEY SHAPE"))
+        writerShapeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        content.addView(writerScroll(writerShapeRow))
+
+        val panelOpacity = writerSlider(
+            "Panel opacity", 20, 100, "%",
+            read = { currentMode().writer.panelOpacity },
+            write = { value -> updateWriter { it.copy(panelOpacity = value) } },
+        )
+        writerPanelOpacity = panelOpacity.bar
+        writerPanelOpacityValue = panelOpacity.value
+        content.addView(panelOpacity.layout)
+
+        val keyOpacity = writerSlider(
+            "Key opacity", 20, 100, "%",
+            read = { currentMode().writer.keyOpacity },
+            write = { value -> updateWriter { it.copy(keyOpacity = value) } },
+        )
+        writerKeyOpacity = keyOpacity.bar
+        writerKeyOpacityValue = keyOpacity.value
+        content.addView(keyOpacity.layout)
+
+        val border = writerSlider(
+            "Key border", 0, 4, "dp",
+            read = { currentMode().writer.keyBorder },
+            write = { value -> updateWriter { it.copy(keyBorder = value) } },
+        )
+        writerBorder = border.bar
+        writerBorderValue = border.value
+        content.addView(border.layout)
+
+        val toggles = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        writerGlow = CheckBox(this).apply {
+            text = "Glow"
+            textSize = 14f
+            setTextColor(IosUi.label(this@ThemeEditorActivity))
+            buttonTintList = ColorStateList.valueOf(IosUi.accent(this@ThemeEditorActivity))
+            setOnCheckedChangeListener { _, checked ->
+                if (!refreshingWriter) updateWriter { it.copy(keyGlow = checked) }
+            }
+        }
+        writerShadow = CheckBox(this).apply {
+            text = "Soft shadow"
+            textSize = 14f
+            setTextColor(IosUi.label(this@ThemeEditorActivity))
+            buttonTintList = ColorStateList.valueOf(IosUi.accent(this@ThemeEditorActivity))
+            setOnCheckedChangeListener { _, checked ->
+                if (!refreshingWriter) updateWriter { it.copy(keyShadow = checked) }
+            }
+        }
+        toggles.addView(writerGlow, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        toggles.addView(writerShadow, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        content.addView(toggles)
+
+        content.addView(writerSection("COLOURS"))
+        writerColorField(content, "Panel", { currentMode().writer.panelColor }) { value ->
+            updateWriter { it.copy(panelColor = value) }
+        }
+        writerColorField(content, "Keys", { currentMode().writer.keyColor }) { value ->
+            updateWriter { it.copy(keyColor = value) }
+        }
+        writerColorField(content, "Labels", { currentMode().writer.textColor }) { value ->
+            updateWriter { it.copy(textColor = value) }
+        }
+        writerColorField(content, "Accent", { currentMode().writer.accentColor }) { value ->
+            updateWriter { it.copy(accentColor = value) }
+        }
+
+        content.addView(TextView(this).apply {
+            text = "Reset to this theme's material"
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(IosUi.accent(this@ThemeEditorActivity))
+            setPadding(dp(8f), dp(14f), dp(8f), dp(8f))
+            setOnClickListener {
+                updateWriter { WriterPresets.forTheme(draft.id, darkMode) }
+            }
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ))
+
+        val scroll = ScrollView(this)
+        scroll.addView(content)
+        panel.addView(scroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            0,
+            1f,
+        ))
+        return panel
+    }
+
+    private fun writerSection(label: String): TextView = TextView(this).apply {
+        text = label
+        textSize = 10f
+        letterSpacing = 0.09f
+        paint.isFakeBoldText = true
+        setTextColor(IosUi.tertiaryLabel(this@ThemeEditorActivity))
+        setPadding(dp(2f), dp(11f), dp(2f), dp(4f))
+    }
+
+    private fun writerBody(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 12f
+        setTextColor(IosUi.secondaryLabel(this@ThemeEditorActivity))
+        setPadding(dp(2f), 0, dp(2f), dp(4f))
+    }
+
+    private fun writerScroll(row: LinearLayout): HorizontalScrollView =
+        HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(row)
+        }
+
+    private fun writerSlider(
+        title: String,
+        min: Int,
+        max: Int,
+        suffix: String,
+        read: () -> Int,
+        write: (Int) -> Unit,
+    ): WriterSliderRow {
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(TextView(this).apply {
+            text = title
+            textSize = 13f
+            setTextColor(IosUi.label(this@ThemeEditorActivity))
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val value = TextView(this).apply {
+            text = "$min$suffix"
+            textSize = 12f
+            setTextColor(IosUi.secondaryLabel(this@ThemeEditorActivity))
+        }
+        header.addView(value)
+        val bar = SeekBar(this).apply {
+            this.max = max - min
+            progress = (read() - min).coerceIn(0, max - min)
+            progressTintList = ColorStateList.valueOf(IosUi.accent(this@ThemeEditorActivity))
+            thumbTintList = ColorStateList.valueOf(IosUi.accent(this@ThemeEditorActivity))
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    val actual = min + progress
+                    value.text = "$actual$suffix"
+                    if (fromUser && !refreshingWriter) write(actual)
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+        }
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(header, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ))
+            addView(bar, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ))
+        }
+        return WriterSliderRow(wrapper, bar, value)
+    }
+
+    private fun writerColorField(
+        content: LinearLayout,
+        label: String,
+        get: () -> Long,
+        set: (Long) -> Unit,
+    ) {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(3f), 0, dp(3f))
+        }
+        row.addView(TextView(this).apply {
+            text = label
+            textSize = 13f
+            setTextColor(IosUi.label(this@ThemeEditorActivity))
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val field = EditText(this).apply {
+            hint = "Theme"
+            setSingleLine(true)
+            textSize = 12f
+            setTextColor(IosUi.label(this@ThemeEditorActivity))
+            setHintTextColor(IosUi.tertiaryLabel(this@ThemeEditorActivity))
+            background = IosUi.fieldBackground(this@ThemeEditorActivity)
+            setPadding(dp(8f), dp(6f), dp(8f), dp(6f))
+            inputType = InputType.TYPE_CLASS_TEXT
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                    if (refreshingWriter) return
+                    val parsed = writerColour(s?.toString().orEmpty()) ?: return
+                    set(parsed)
+                }
+                override fun afterTextChanged(s: Editable?) {}
+            })
+        }
+        row.addView(field, LinearLayout.LayoutParams(dp(116f), LinearLayout.LayoutParams.WRAP_CONTENT))
+        content.addView(row)
+        writerColorFields.add(WriterColorEntry(field, get, set))
+    }
+
+    private fun writerColour(text: String): Long? {
+        val raw = text.trim().removePrefix("#")
+        if (raw.isEmpty()) return 0L
+        if (raw.length !in 6..8) return null
+        val number = raw.toLongOrNull(16) ?: return null
+        return if (raw.length <= 6) 0xFF000000L or number else number
+    }
+
+    private fun updateWriter(transform: (ThemeWriterSpec) -> ThemeWriterSpec) {
+        val mode = currentMode()
+        val next = WriterPresets.normalize(transform(mode.writer))
+        draft = if (darkMode) draft.copy(dark = mode.copy(writer = next))
+        else draft.copy(light = mode.copy(writer = next))
+        refreshWriterPanel()
+    }
+
+    private fun refreshWriterPanel() {
+        if (!::writerPreview.isInitialized) return
+        val mode = currentMode()
+        val writer = mode.writer
+        writerPreview.setTheme(draft.id, mode, darkMode)
+
+        refreshingWriter = true
+        try {
+            val styleLabels = listOf(
+                WRITER_STYLE_AUTO to "Theme",
+                WRITER_STYLE_IOS to "iOS",
+                WRITER_STYLE_FLAT to "Flat",
+                WRITER_STYLE_GLASS to "Glass",
+                WRITER_STYLE_TERMINAL to "Terminal",
+                WRITER_STYLE_PAPER to "Paper",
+                WRITER_STYLE_NEON to "Neon",
+                WRITER_STYLE_CLAY to "Clay",
+            )
+            fillWriterChoices(writerStyleRow, styleLabels, writer.style) { picked ->
+                updateWriter { it.copy(style = picked) }
+            }
+            val shapeLabels = listOf(
+                WRITER_KEY_AUTO to "Theme",
+                WRITER_KEY_ROUNDED to "Rounded",
+                WRITER_KEY_PILL to "Pill",
+                WRITER_KEY_SQUARE to "Square",
+            )
+            fillWriterChoices(writerShapeRow, shapeLabels, writer.keyShape) { picked ->
+                updateWriter { it.copy(keyShape = picked) }
+            }
+
+            writerPanelOpacity.progress = (writer.panelOpacity - 20).coerceIn(0, 80)
+            writerPanelOpacityValue.text = "${writer.panelOpacity}%"
+            writerKeyOpacity.progress = (writer.keyOpacity - 20).coerceIn(0, 80)
+            writerKeyOpacityValue.text = "${writer.keyOpacity}%"
+            writerBorder.progress = writer.keyBorder.coerceIn(0, 4)
+            writerBorderValue.text = "${writer.keyBorder}dp"
+            writerGlow.isChecked = writer.keyGlow
+            writerShadow.isChecked = writer.keyShadow
+
+            for (entry in writerColorFields) {
+                if (entry.field.hasFocus()) continue
+                val value = entry.get()
+                val text = if (value == 0L) "" else String.format("#%08X", value)
+                if (entry.field.text.toString() != text) entry.field.setText(text)
+            }
+        } finally {
+            refreshingWriter = false
+        }
+    }
+
+    private fun fillWriterChoices(
+        row: LinearLayout,
+        labels: List<Pair<String, String>>,
+        selected: String,
+        onPick: (String) -> Unit,
+    ) {
+        row.removeAllViews()
+        for ((value, label) in labels) {
+            val isSelected = value == selected
+            row.addView(TextView(this).apply {
+                text = label
+                textSize = 12f
+                gravity = Gravity.CENTER
+                setPadding(dp(11f), dp(7f), dp(11f), dp(7f))
+                setTextColor(
+                    if (isSelected) IosUi.palette(this@ThemeEditorActivity).onAccent.toInt()
+                    else IosUi.secondaryLabel(this@ThemeEditorActivity)
+                )
+                background = GradientDrawable().apply {
+                    setColor(
+                        if (isSelected) IosUi.accent(this@ThemeEditorActivity)
+                        else IosUi.fill(this@ThemeEditorActivity)
+                    )
+                    cornerRadius = dp(9f).toFloat()
+                }
+                paint.isFakeBoldText = isSelected
+                setOnClickListener { onPick(value) }
+            }, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                leftMargin = dp(2f)
+                rightMargin = dp(2f)
+                topMargin = dp(2f)
+                bottomMargin = dp(2f)
+            })
+        }
+    }
+
     private fun refreshAll() {
         if (!::modeTabs.isInitialized) return
         modeTabs.children().forEach { child ->
@@ -966,6 +1638,8 @@ class ThemeEditorActivity : PrismBaseActivity() {
         refreshPanelVisibility()
         loadSelectedLayout()
         buildFileList()
+        refreshWriterPanel()
+        refreshVrPanel()
         updatePreview()
         paintDeleteZone()
     }
@@ -974,7 +1648,11 @@ class ThemeEditorActivity : PrismBaseActivity() {
         dragPanel.visibility = if (panel == Panel.DRAG) View.VISIBLE else View.GONE
         xmlPanel.visibility = if (panel == Panel.XML) View.VISIBLE else View.GONE
         codePanel.visibility = if (panel == Panel.CODE) View.VISIBLE else View.GONE
+        writerPanel.visibility = if (panel == Panel.WRITER) View.VISIBLE else View.GONE
+        vrPanel.visibility = if (panel == Panel.VR) View.VISIBLE else View.GONE
         if (panel == Panel.CODE) refreshCodePanel()
+        if (panel == Panel.WRITER) refreshWriterPanel()
+        if (panel == Panel.VR) refreshVrPanel()
         previewPopup.visibility = if (previewOpen) View.VISIBLE else View.GONE
         // The tab row stays where it is whichever panel is showing, which is the point of it
         // living above all of them instead of inside one.
@@ -1101,6 +1779,9 @@ class ThemeEditorActivity : PrismBaseActivity() {
     private fun commitCurrent(): Boolean {
         val name = nameInput.text.toString().trim()
         if (name.isNotEmpty()) draft = draft.copy(name = name)
+        // The Writer panel edits a value on the draft directly; there is no layout XML to parse
+        // when it is the active panel.
+        if (panel == Panel.WRITER) return true
         val xml = if (panel == Panel.XML) xmlEditor.text.toString() else canvas.xml()
         val parsed = ThemeXml.parse(xml).getOrElse {
             toast("That XML cannot be read: " + (it.message ?: "unknown error"))
@@ -1150,6 +1831,35 @@ class ThemeEditorActivity : PrismBaseActivity() {
                     loadSelectedLayout()
                     buildFileList()
                     if (panel == Panel.CODE) refreshCodePanel()
+                }
+            }, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(2f) })
+        }
+
+        filesList.addView(TextView(this).apply {
+            text = "SYSTEM SURFACES"
+            textSize = 10f
+            letterSpacing = 0.09f
+            paint.isFakeBoldText = true
+            setTextColor(IosUi.tertiaryLabel(this@ThemeEditorActivity))
+            setPadding(dp(8f), dp(14f), dp(6f), dp(4f))
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ))
+        listOf("Notification shade", "Quick controls", "Volume HUD", "Navigation bar").forEach { label ->
+            filesList.addView(TextView(this).apply {
+                text = label
+                textSize = 12f
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setPadding(dp(8f), dp(9f), dp(6f), dp(9f))
+                setTextColor(IosUi.secondaryLabel(this@ThemeEditorActivity))
+                setOnClickListener {
+                    if (!commitCurrent()) return@setOnClickListener
+                    startActivity(Intent(this@ThemeEditorActivity, SystemUiEditorActivity::class.java))
                 }
             }, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,

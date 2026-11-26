@@ -1,0 +1,1333 @@
+{
+ "floats": 9,
+ "materials": [
+  {
+   "name": "CITY_Limestone",
+   "layer": 7,
+   "tint": [
+    1.42,
+    1.34,
+    1.2
+   ],
+   "scale": 2.4,
+   "rough": 0.85,
+   "metal": 0.0,
+   "kind": "opaque"
+  },
+  {
+   "name": "CITY_LimestoneSmooth",
+   "layer": 10,
+   "tint": [
+    1.3,
+    1.25,
+    1.14
+   ],
+   "scale": 2.0,
+   "rough": 0.8,
+   "metal": 0.0,
+   "kind": "opaque"
+  },
+  {
+   "name": "CITY_Granite",
+   "layer": 6,
+   "tint": [
+    0.75,
+    0.72,
+    0.7
+   ],
+   "scale": 1.2,
+   "rough": 0.5,
+   "metal": 0.0,
+   "kind": "opaque"
+  },
+  {
+   "name": "CITY_Brick",
+   "layer": 2,
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "scale": 1.6,
+   "rough": 0.85,
+   "metal": 0.0,
+   "kind": "opaque"
+  },
+  {
+   "name": "CITY_Concrete",
+   "layer": 3,
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "scale": 2.0,
+   "rough": 0.85,
+   "metal": 0.0,
+   "kind": "opaque"
+  },
+  {
+   "name": "CITY_Sidewalk",
+   "layer": 4,
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "scale": 3.0,
+   "rough": 0.8,
+   "metal": 0.0,
+   "kind": "opaque"
+  },
+  {
+   "name": "CITY_Pavers",
+   "layer": 5,
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "scale": 2.0,
+   "rough": 0.8,
+   "metal": 0.0,
+   "kind": "opaque"
+  },
+  {
+   "name": "CITY_Asphalt",
+   "layer": 0,
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "scale": 4.0,
+   "rough": 0.9,
+   "metal": 0.0,
+   "kind": "opaque"
+  },
+  {
+   "name": "CITY_AsphaltPatch",
+   "layer": 1,
+   "tint": [
+    0.8,
+    0.8,
+    0.8
+   ],
+   "scale": 4.0,
+   "rough": 0.9,
+   "metal": 0.0,
+   "kind": "opaque"
+  },
+  {
+   "name": "CITY_Curb",
+   "layer": 6,
+   "tint": [
+    0.62,
+    0.6,
+    0.58
+   ],
+   "scale": 0.9,
+   "rough": 0.6,
+   "metal": 0.0,
+   "kind": "opaque"
+  },
+  {
+   "name": "CITY_Steel",
+   "layer": 8,
+   "tint": [
+    0.35,
+    0.36,
+    0.38
+   ],
+   "scale": 1.0,
+   "rough": 0.45,
+   "metal": 0.8,
+   "kind": "opaque"
+  },
+  {
+   "name": "CITY_Shutter",
+   "layer": 9,
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "scale": 1.5,
+   "rough": 0.6,
+   "metal": 0.3,
+   "kind": "opaque"
+  },
+  {
+   "name": "CITY_Pot",
+   "layer": 3,
+   "tint": [
+    0.82,
+    0.78,
+    0.7
+   ],
+   "scale": 0.6,
+   "rough": 0.85,
+   "metal": 0.0,
+   "kind": "opaque"
+  },
+  {
+   "name": "CITY_Glass",
+   "layer": -1,
+   "tint": [
+    0.72,
+    0.8,
+    0.82
+   ],
+   "scale": 1.0,
+   "rough": 0.02,
+   "metal": 0.0,
+   "kind": "glass"
+  },
+  {
+   "name": "CITY_GlassTinted",
+   "layer": -1,
+   "tint": [
+    0.45,
+    0.58,
+    0.6
+   ],
+   "scale": 1.0,
+   "rough": 0.015,
+   "metal": 0.0,
+   "kind": "glass"
+  },
+  {
+   "name": "CITY_Mullion",
+   "layer": -1,
+   "tint": [
+    0.09,
+    0.085,
+    0.08
+   ],
+   "scale": 1.0,
+   "rough": 0.35,
+   "metal": 0.9,
+   "kind": "opaque"
+  },
+  {
+   "name": "CITY_WindowFrame",
+   "layer": -1,
+   "tint": [
+    0.86,
+    0.85,
+    0.8
+   ],
+   "scale": 1.0,
+   "rough": 0.45,
+   "metal": 0.0,
+   "kind": "opaque"
+  },
+  {
+   "name": "CITY_Bronze",
+   "layer": -1,
+   "tint": [
+    0.22,
+    0.16,
+    0.1
+   ],
+   "scale": 1.0,
+   "rough": 0.3,
+   "metal": 0.95,
+   "kind": "opaque"
+  },
+  {
+   "name": "CITY_PaintWhite",
+   "layer": -1,
+   "tint": [
+    0.85,
+    0.84,
+    0.8
+   ],
+   "scale": 1.0,
+   "rough": 0.6,
+   "metal": 0.0,
+   "kind": "opaque"
+  },
+  {
+   "name": "CITY_PaintYellow",
+   "layer": -1,
+   "tint": [
+    0.85,
+    0.65,
+    0.12
+   ],
+   "scale": 1.0,
+   "rough": 0.6,
+   "metal": 0.0,
+   "kind": "opaque"
+  },
+  {
+   "name": "CITY_BikeLane",
+   "layer": -1,
+   "tint": [
+    0.12,
+    0.42,
+    0.24
+   ],
+   "scale": 1.0,
+   "rough": 0.7,
+   "metal": 0.0,
+   "kind": "opaque"
+  },
+  {
+   "name": "CITY_ShedGreen",
+   "layer": -1,
+   "tint": [
+    0.1,
+    0.3,
+    0.17
+   ],
+   "scale": 1.0,
+   "rough": 0.65,
+   "metal": 0.0,
+   "kind": "opaque"
+  },
+  {
+   "name": "CITY_BlackMetal",
+   "layer": -1,
+   "tint": [
+    0.025,
+    0.026,
+    0.028
+   ],
+   "scale": 1.0,
+   "rough": 0.45,
+   "metal": 0.7,
+   "kind": "opaque"
+  },
+  {
+   "name": "CITY_PoleGrey",
+   "layer": -1,
+   "tint": [
+    0.18,
+    0.19,
+    0.19
+   ],
+   "scale": 1.0,
+   "rough": 0.5,
+   "metal": 0.6,
+   "kind": "opaque"
+  },
+  {
+   "name": "CITY_Soil",
+   "layer": -1,
+   "tint": [
+    0.06,
+    0.045,
+    0.035
+   ],
+   "scale": 1.0,
+   "rough": 0.95,
+   "metal": 0.0,
+   "kind": "opaque"
+  },
+  {
+   "name": "CITY_Leaf",
+   "layer": -1,
+   "tint": [
+    0.07,
+    0.17,
+    0.05
+   ],
+   "scale": 1.0,
+   "rough": 0.6,
+   "metal": 0.0,
+   "kind": "opaque"
+  },
+  {
+   "name": "CITY_LeafCard",
+   "layer": -1,
+   "tint": [
+    0.09,
+    0.2,
+    0.05
+   ],
+   "scale": 1.0,
+   "rough": 0.55,
+   "metal": 0.0,
+   "kind": "leaf"
+  },
+  {
+   "name": "CITY_Bark",
+   "layer": -1,
+   "tint": [
+    0.12,
+    0.09,
+    0.07
+   ],
+   "scale": 1.0,
+   "rough": 0.9,
+   "metal": 0.0,
+   "kind": "opaque"
+  },
+  {
+   "name": "CITY_CarPaint",
+   "layer": -1,
+   "tint": [
+    0.05,
+    0.05,
+    0.06
+   ],
+   "scale": 1.0,
+   "rough": 0.25,
+   "metal": 0.4,
+   "kind": "paint"
+  },
+  {
+   "name": "CITY_Taxi",
+   "layer": -1,
+   "tint": [
+    0.95,
+    0.68,
+    0.05
+   ],
+   "scale": 1.0,
+   "rough": 0.25,
+   "metal": 0.3,
+   "kind": "opaque"
+  },
+  {
+   "name": "CITY_Tyre",
+   "layer": -1,
+   "tint": [
+    0.02,
+    0.02,
+    0.02
+   ],
+   "scale": 1.0,
+   "rough": 0.8,
+   "metal": 0.0,
+   "kind": "opaque"
+  },
+  {
+   "name": "CITY_Chrome",
+   "layer": -1,
+   "tint": [
+    0.8,
+    0.8,
+    0.82
+   ],
+   "scale": 1.0,
+   "rough": 0.08,
+   "metal": 1.0,
+   "kind": "opaque"
+  },
+  {
+   "name": "CITY_TailLight",
+   "layer": -1,
+   "tint": [
+    1.0,
+    0.05,
+    0.02
+   ],
+   "scale": 1.0,
+   "rough": 0.3,
+   "metal": 0.0,
+   "kind": "tail"
+  },
+  {
+   "name": "CITY_HeadLight",
+   "layer": -1,
+   "tint": [
+    1.0,
+    0.95,
+    0.85
+   ],
+   "scale": 1.0,
+   "rough": 0.3,
+   "metal": 0.0,
+   "kind": "head"
+  },
+  {
+   "name": "CITY_Signal",
+   "layer": -1,
+   "tint": [
+    0.2,
+    1.0,
+    0.45
+   ],
+   "scale": 1.0,
+   "rough": 0.3,
+   "metal": 0.0,
+   "kind": "signal"
+  },
+  {
+   "name": "CITY_StreetLamp",
+   "layer": -1,
+   "tint": [
+    1.0,
+    0.82,
+    0.6
+   ],
+   "scale": 1.0,
+   "rough": 0.3,
+   "metal": 0.0,
+   "kind": "lamp"
+  },
+  {
+   "name": "CITY_RoomLight",
+   "layer": -1,
+   "tint": [
+    1.0,
+    0.82,
+    0.6
+   ],
+   "scale": 1.0,
+   "rough": 0.5,
+   "metal": 0.0,
+   "kind": "room"
+  },
+  {
+   "name": "CITY_RoomWall",
+   "layer": -1,
+   "tint": [
+    0.72,
+    0.7,
+    0.66
+   ],
+   "scale": 1.0,
+   "rough": 0.8,
+   "metal": 0.0,
+   "kind": "interior"
+  },
+  {
+   "name": "CITY_RoomFloor",
+   "layer": -1,
+   "tint": [
+    0.25,
+    0.23,
+    0.22
+   ],
+   "scale": 1.0,
+   "rough": 0.7,
+   "metal": 0.0,
+   "kind": "interior"
+  },
+  {
+   "name": "CITY_Desk",
+   "layer": -1,
+   "tint": [
+    0.42,
+    0.33,
+    0.24
+   ],
+   "scale": 1.0,
+   "rough": 0.5,
+   "metal": 0.0,
+   "kind": "interior"
+  },
+  {
+   "name": "CITY_Blind",
+   "layer": -1,
+   "tint": [
+    0.82,
+    0.8,
+    0.74
+   ],
+   "scale": 1.0,
+   "rough": 0.7,
+   "metal": 0.0,
+   "kind": "interior"
+  },
+  {
+   "name": "CITY_SignGreen",
+   "layer": -1,
+   "tint": [
+    0.02,
+    0.32,
+    0.16
+   ],
+   "scale": 1.0,
+   "rough": 0.4,
+   "metal": 0.0,
+   "kind": "opaque"
+  },
+  {
+   "name": "CITY_TankWood",
+   "layer": -1,
+   "tint": [
+    0.25,
+    0.17,
+    0.1
+   ],
+   "scale": 1.0,
+   "rough": 0.85,
+   "metal": 0.0,
+   "kind": "opaque"
+  }
+ ],
+ "textureSets": [
+  "asphalt_02",
+  "asphalt_04",
+  "brick_wall_006",
+  "brushed_concrete_03",
+  "concrete_pavement_02",
+  "concrete_pavers_02",
+  "granite_tile_02",
+  "large_sandstone_blocks_01",
+  "metal_plate",
+  "painted_metal_shutter",
+  "plastered_stone_wall"
+ ],
+ "modules": [
+  {
+   "name": "stone_bay",
+   "lods": [
+    {
+     "vertexOffset": 0,
+     "vertexCount": 6736,
+     "indexOffset": 0,
+     "opaque": 8460,
+     "glass": 6
+    },
+    {
+     "vertexOffset": 6736,
+     "vertexCount": 2734,
+     "indexOffset": 8466,
+     "opaque": 2952,
+     "glass": 6
+    },
+    {
+     "vertexOffset": 9470,
+     "vertexCount": 844,
+     "indexOffset": 11424,
+     "opaque": 840,
+     "glass": 6
+    }
+   ]
+  },
+  {
+   "name": "stone_bay_arched",
+   "lods": [
+    {
+     "vertexOffset": 10314,
+     "vertexCount": 7120,
+     "indexOffset": 12270,
+     "opaque": 8964,
+     "glass": 6
+    },
+    {
+     "vertexOffset": 17434,
+     "vertexCount": 2854,
+     "indexOffset": 21240,
+     "opaque": 3132,
+     "glass": 6
+    },
+    {
+     "vertexOffset": 20288,
+     "vertexCount": 892,
+     "indexOffset": 24378,
+     "opaque": 888,
+     "glass": 6
+    }
+   ]
+  },
+  {
+   "name": "brick_bay",
+   "lods": [
+    {
+     "vertexOffset": 21180,
+     "vertexCount": 2860,
+     "indexOffset": 25272,
+     "opaque": 3948,
+     "glass": 6
+    },
+    {
+     "vertexOffset": 24040,
+     "vertexCount": 1230,
+     "indexOffset": 29226,
+     "opaque": 1374,
+     "glass": 6
+    },
+    {
+     "vertexOffset": 25270,
+     "vertexCount": 388,
+     "indexOffset": 30606,
+     "opaque": 384,
+     "glass": 6
+    }
+   ]
+  },
+  {
+   "name": "glass_bay",
+   "lods": [
+    {
+     "vertexOffset": 25658,
+     "vertexCount": 1612,
+     "indexOffset": 30996,
+     "opaque": 2136,
+     "glass": 42
+    },
+    {
+     "vertexOffset": 27270,
+     "vertexCount": 640,
+     "indexOffset": 33174,
+     "opaque": 744,
+     "glass": 18
+    },
+    {
+     "vertexOffset": 27910,
+     "vertexCount": 214,
+     "indexOffset": 33936,
+     "opaque": 198,
+     "glass": 18
+    }
+   ]
+  },
+  {
+   "name": "glass_bay_tall_spandrel",
+   "lods": [
+    {
+     "vertexOffset": 28124,
+     "vertexCount": 1588,
+     "indexOffset": 34152,
+     "opaque": 2100,
+     "glass": 42
+    },
+    {
+     "vertexOffset": 29712,
+     "vertexCount": 630,
+     "indexOffset": 36294,
+     "opaque": 726,
+     "glass": 18
+    },
+    {
+     "vertexOffset": 30342,
+     "vertexCount": 208,
+     "indexOffset": 37038,
+     "opaque": 192,
+     "glass": 18
+    }
+   ]
+  },
+  {
+   "name": "storefront",
+   "lods": [
+    {
+     "vertexOffset": 30550,
+     "vertexCount": 1300,
+     "indexOffset": 37248,
+     "opaque": 1704,
+     "glass": 6
+    },
+    {
+     "vertexOffset": 31850,
+     "vertexCount": 470,
+     "indexOffset": 38958,
+     "opaque": 588,
+     "glass": 6
+    },
+    {
+     "vertexOffset": 32320,
+     "vertexCount": 166,
+     "indexOffset": 39552,
+     "opaque": 162,
+     "glass": 6
+    }
+   ]
+  },
+  {
+   "name": "cornice",
+   "lods": [
+    {
+     "vertexOffset": 32486,
+     "vertexCount": 708,
+     "indexOffset": 39720,
+     "opaque": 1080,
+     "glass": 0
+    },
+    {
+     "vertexOffset": 33194,
+     "vertexCount": 366,
+     "indexOffset": 40800,
+     "opaque": 378,
+     "glass": 0
+    },
+    {
+     "vertexOffset": 33560,
+     "vertexCount": 168,
+     "indexOffset": 41178,
+     "opaque": 168,
+     "glass": 0
+    }
+   ]
+  },
+  {
+   "name": "quoin",
+   "lods": [
+    {
+     "vertexOffset": 33728,
+     "vertexCount": 2400,
+     "indexOffset": 41346,
+     "opaque": 2952,
+     "glass": 0
+    },
+    {
+     "vertexOffset": 36128,
+     "vertexCount": 1018,
+     "indexOffset": 44298,
+     "opaque": 1032,
+     "glass": 0
+    },
+    {
+     "vertexOffset": 37146,
+     "vertexCount": 294,
+     "indexOffset": 45330,
+     "opaque": 294,
+     "glass": 0
+    }
+   ]
+  },
+  {
+   "name": "blank_stone",
+   "lods": [
+    {
+     "vertexOffset": 37440,
+     "vertexCount": 7152,
+     "indexOffset": 45624,
+     "opaque": 8784,
+     "glass": 0
+    },
+    {
+     "vertexOffset": 44592,
+     "vertexCount": 3060,
+     "indexOffset": 54408,
+     "opaque": 3072,
+     "glass": 0
+    },
+    {
+     "vertexOffset": 47652,
+     "vertexCount": 876,
+     "indexOffset": 57480,
+     "opaque": 876,
+     "glass": 0
+    }
+   ]
+  },
+  {
+   "name": "hvac",
+   "lods": [
+    {
+     "vertexOffset": 48528,
+     "vertexCount": 720,
+     "indexOffset": 58356,
+     "opaque": 1476,
+     "glass": 0
+    },
+    {
+     "vertexOffset": 49248,
+     "vertexCount": 340,
+     "indexOffset": 59832,
+     "opaque": 516,
+     "glass": 0
+    },
+    {
+     "vertexOffset": 49588,
+     "vertexCount": 144,
+     "indexOffset": 60348,
+     "opaque": 150,
+     "glass": 0
+    }
+   ]
+  },
+  {
+   "name": "water_tower",
+   "lods": [
+    {
+     "vertexOffset": 49732,
+     "vertexCount": 1376,
+     "indexOffset": 60498,
+     "opaque": 3744,
+     "glass": 0
+    },
+    {
+     "vertexOffset": 51108,
+     "vertexCount": 674,
+     "indexOffset": 64242,
+     "opaque": 1308,
+     "glass": 0
+    },
+    {
+     "vertexOffset": 51782,
+     "vertexCount": 286,
+     "indexOffset": 65550,
+     "opaque": 372,
+     "glass": 0
+    }
+   ]
+  },
+  {
+   "name": "scaffold_shed",
+   "lods": [
+    {
+     "vertexOffset": 52068,
+     "vertexCount": 792,
+     "indexOffset": 65922,
+     "opaque": 1176,
+     "glass": 0
+    },
+    {
+     "vertexOffset": 52860,
+     "vertexCount": 394,
+     "indexOffset": 67098,
+     "opaque": 408,
+     "glass": 0
+    },
+    {
+     "vertexOffset": 53254,
+     "vertexCount": 180,
+     "indexOffset": 67506,
+     "opaque": 180,
+     "glass": 0
+    }
+   ]
+  },
+  {
+   "name": "streetlight",
+   "lods": [
+    {
+     "vertexOffset": 53434,
+     "vertexCount": 436,
+     "indexOffset": 67686,
+     "opaque": 2364,
+     "glass": 0
+    },
+    {
+     "vertexOffset": 53870,
+     "vertexCount": 171,
+     "indexOffset": 70050,
+     "opaque": 822,
+     "glass": 0
+    },
+    {
+     "vertexOffset": 54041,
+     "vertexCount": 122,
+     "indexOffset": 70872,
+     "opaque": 558,
+     "glass": 0
+    }
+   ]
+  },
+  {
+   "name": "traffic_light",
+   "lods": [
+    {
+     "vertexOffset": 54163,
+     "vertexCount": 1568,
+     "indexOffset": 71430,
+     "opaque": 3984,
+     "glass": 0
+    },
+    {
+     "vertexOffset": 55731,
+     "vertexCount": 504,
+     "indexOffset": 75414,
+     "opaque": 1392,
+     "glass": 0
+    },
+    {
+     "vertexOffset": 56235,
+     "vertexCount": 286,
+     "indexOffset": 76806,
+     "opaque": 396,
+     "glass": 0
+    }
+   ]
+  },
+  {
+   "name": "planter",
+   "lods": [
+    {
+     "vertexOffset": 56521,
+     "vertexCount": 1896,
+     "indexOffset": 77202,
+     "opaque": 3792,
+     "glass": 0
+    },
+    {
+     "vertexOffset": 58417,
+     "vertexCount": 816,
+     "indexOffset": 80994,
+     "opaque": 2172,
+     "glass": 0
+    },
+    {
+     "vertexOffset": 59233,
+     "vertexCount": 400,
+     "indexOffset": 83166,
+     "opaque": 1548,
+     "glass": 0
+    }
+   ]
+  },
+  {
+   "name": "bollard",
+   "lods": [
+    {
+     "vertexOffset": 59633,
+     "vertexCount": 100,
+     "indexOffset": 84714,
+     "opaque": 588,
+     "glass": 0
+    },
+    {
+     "vertexOffset": 59733,
+     "vertexCount": 41,
+     "indexOffset": 85302,
+     "opaque": 234,
+     "glass": 0
+    },
+    {
+     "vertexOffset": 59774,
+     "vertexCount": 41,
+     "indexOffset": 85536,
+     "opaque": 234,
+     "glass": 0
+    }
+   ]
+  },
+  {
+   "name": "hydrant",
+   "lods": [
+    {
+     "vertexOffset": 59815,
+     "vertexCount": 252,
+     "indexOffset": 85770,
+     "opaque": 1464,
+     "glass": 0
+    },
+    {
+     "vertexOffset": 60067,
+     "vertexCount": 93,
+     "indexOffset": 87234,
+     "opaque": 510,
+     "glass": 0
+    },
+    {
+     "vertexOffset": 60160,
+     "vertexCount": 50,
+     "indexOffset": 87744,
+     "opaque": 252,
+     "glass": 0
+    }
+   ]
+  },
+  {
+   "name": "trash_can",
+   "lods": [
+    {
+     "vertexOffset": 60210,
+     "vertexCount": 1032,
+     "indexOffset": 87996,
+     "opaque": 3540,
+     "glass": 0
+    },
+    {
+     "vertexOffset": 61242,
+     "vertexCount": 336,
+     "indexOffset": 91536,
+     "opaque": 1236,
+     "glass": 0
+    },
+    {
+     "vertexOffset": 61578,
+     "vertexCount": 299,
+     "indexOffset": 92772,
+     "opaque": 1014,
+     "glass": 0
+    }
+   ]
+  },
+  {
+   "name": "bike_rack",
+   "lods": [
+    {
+     "vertexOffset": 61877,
+     "vertexCount": 672,
+     "indexOffset": 93786,
+     "opaque": 3528,
+     "glass": 0
+    },
+    {
+     "vertexOffset": 62549,
+     "vertexCount": 289,
+     "indexOffset": 97314,
+     "opaque": 1230,
+     "glass": 0
+    },
+    {
+     "vertexOffset": 62838,
+     "vertexCount": 142,
+     "indexOffset": 98544,
+     "opaque": 348,
+     "glass": 0
+    }
+   ]
+  },
+  {
+   "name": "sign_pole",
+   "lods": [
+    {
+     "vertexOffset": 62980,
+     "vertexCount": 212,
+     "indexOffset": 98892,
+     "opaque": 372,
+     "glass": 0
+    },
+    {
+     "vertexOffset": 63192,
+     "vertexCount": 83,
+     "indexOffset": 99264,
+     "opaque": 126,
+     "glass": 0
+    },
+    {
+     "vertexOffset": 63275,
+     "vertexCount": 28,
+     "indexOffset": 99390,
+     "opaque": 36,
+     "glass": 0
+    }
+   ]
+  },
+  {
+   "name": "street_tree",
+   "lods": [
+    {
+     "vertexOffset": 63303,
+     "vertexCount": 13904,
+     "indexOffset": 99426,
+     "opaque": 22488,
+     "glass": 0
+    },
+    {
+     "vertexOffset": 77207,
+     "vertexCount": 4764,
+     "indexOffset": 121914,
+     "opaque": 8778,
+     "glass": 0
+    },
+    {
+     "vertexOffset": 81971,
+     "vertexCount": 1760,
+     "indexOffset": 130692,
+     "opaque": 4272,
+     "glass": 0
+    }
+   ]
+  },
+  {
+   "name": "car",
+   "lods": [
+    {
+     "vertexOffset": 83731,
+     "vertexCount": 2312,
+     "indexOffset": 134964,
+     "opaque": 3744,
+     "glass": 528
+    },
+    {
+     "vertexOffset": 86043,
+     "vertexCount": 888,
+     "indexOffset": 139236,
+     "opaque": 1296,
+     "glass": 198
+    },
+    {
+     "vertexOffset": 86931,
+     "vertexCount": 195,
+     "indexOffset": 140730,
+     "opaque": 426,
+     "glass": 0
+    }
+   ]
+  },
+  {
+   "name": "taxi",
+   "lods": [
+    {
+     "vertexOffset": 87126,
+     "vertexCount": 2576,
+     "indexOffset": 141156,
+     "opaque": 4068,
+     "glass": 528
+    },
+    {
+     "vertexOffset": 89702,
+     "vertexCount": 1002,
+     "indexOffset": 145752,
+     "opaque": 1398,
+     "glass": 210
+    },
+    {
+     "vertexOffset": 90704,
+     "vertexCount": 225,
+     "indexOffset": 147360,
+     "opaque": 456,
+     "glass": 0
+    }
+   ]
+  },
+  {
+   "name": "suv",
+   "lods": [
+    {
+     "vertexOffset": 90929,
+     "vertexCount": 2312,
+     "indexOffset": 147816,
+     "opaque": 3744,
+     "glass": 528
+    },
+    {
+     "vertexOffset": 93241,
+     "vertexCount": 890,
+     "indexOffset": 152088,
+     "opaque": 1296,
+     "glass": 198
+    },
+    {
+     "vertexOffset": 94131,
+     "vertexCount": 237,
+     "indexOffset": 153582,
+     "opaque": 402,
+     "glass": 24
+    }
+   ]
+  },
+  {
+   "name": "manhole",
+   "lods": [
+    {
+     "vertexOffset": 94368,
+     "vertexCount": 608,
+     "indexOffset": 154008,
+     "opaque": 2304,
+     "glass": 0
+    },
+    {
+     "vertexOffset": 94976,
+     "vertexCount": 292,
+     "indexOffset": 156312,
+     "opaque": 804,
+     "glass": 0
+    },
+    {
+     "vertexOffset": 95268,
+     "vertexCount": 106,
+     "indexOffset": 157116,
+     "opaque": 228,
+     "glass": 0
+    }
+   ]
+  },
+  {
+   "name": "drain",
+   "lods": [
+    {
+     "vertexOffset": 95374,
+     "vertexCount": 240,
+     "indexOffset": 157344,
+     "opaque": 360,
+     "glass": 0
+    },
+    {
+     "vertexOffset": 95614,
+     "vertexCount": 124,
+     "indexOffset": 157704,
+     "opaque": 126,
+     "glass": 0
+    },
+    {
+     "vertexOffset": 95738,
+     "vertexCount": 60,
+     "indexOffset": 157830,
+     "opaque": 60,
+     "glass": 0
+    }
+   ]
+  },
+  {
+   "name": "storefront_b",
+   "lods": [
+    {
+     "vertexOffset": 95798,
+     "vertexCount": 1396,
+     "indexOffset": 157890,
+     "opaque": 1848,
+     "glass": 6
+    },
+    {
+     "vertexOffset": 97194,
+     "vertexCount": 522,
+     "indexOffset": 159744,
+     "opaque": 642,
+     "glass": 6
+    },
+    {
+     "vertexOffset": 97716,
+     "vertexCount": 178,
+     "indexOffset": 160392,
+     "opaque": 174,
+     "glass": 6
+    }
+   ]
+  },
+  {
+   "name": "stone_bay_b",
+   "lods": [
+    {
+     "vertexOffset": 97894,
+     "vertexCount": 7000,
+     "indexOffset": 160572,
+     "opaque": 8784,
+     "glass": 6
+    },
+    {
+     "vertexOffset": 104894,
+     "vertexCount": 2848,
+     "indexOffset": 169362,
+     "opaque": 3066,
+     "glass": 6
+    },
+    {
+     "vertexOffset": 107742,
+     "vertexCount": 862,
+     "indexOffset": 172434,
+     "opaque": 870,
+     "glass": 6
+    }
+   ]
+  },
+  {
+   "name": "glass_bay_b",
+   "lods": [
+    {
+     "vertexOffset": 108604,
+     "vertexCount": 1588,
+     "indexOffset": 173310,
+     "opaque": 2100,
+     "glass": 42
+    },
+    {
+     "vertexOffset": 110192,
+     "vertexCount": 630,
+     "indexOffset": 175452,
+     "opaque": 726,
+     "glass": 18
+    },
+    {
+     "vertexOffset": 110822,
+     "vertexCount": 208,
+     "indexOffset": 176196,
+     "opaque": 192,
+     "glass": 18
+    }
+   ]
+  }
+ ]
+}

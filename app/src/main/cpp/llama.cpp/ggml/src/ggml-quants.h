@@ -99,6 +99,43 @@ GGML_API size_t quantize_q6_K(const float * GGML_RESTRICT src, void * GGML_RESTR
 GGML_API size_t quantize_q1_0(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrows, int64_t n_per_row, const float * imatrix);
 GGML_API size_t quantize_q2_0(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrows, int64_t n_per_row, const float * imatrix);
 GGML_API size_t quantize_q5_q0(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrows, int64_t n_per_row, const float * imatrix);
+
+// Kolmogorov-coded weights (see block_kc3 in ggml-common.h).
+GGML_API void ggml_kc_decode(const void * GGML_RESTRICT block, int bits, float * GGML_RESTRICT out);
+// The search: how many generator seeds the encoder tries per tile (1..256), and the user's time budget for a whole
+// conversion in seconds (0: none -- every tile searches all 256). The quantiser spreads the budget over the tensors.
+GGML_API void ggml_kc_set_search_seeds(int seeds);
+// A layer's own seed palette: the encoder tries exactly these seeds (n > 0), or seeds 0..search_seeds-1 (n = 0).
+GGML_API void ggml_kc_set_palette(const uint16_t * seeds, int n);
+GGML_API int ggml_kc_get_search_seeds(void);
+GGML_API void ggml_kc_set_budget(double seconds);
+
+GGML_API void dequantize_row_lb(const void * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k);
+GGML_API double ggml_kc_get_budget(void);
+// The tile program's parts, for kernels that run it on the activation side (w.y = v.(H S y)).
+GGML_API uint64_t ggml_kc_signs(uint16_t seed);
+GGML_API void ggml_kc_fwht64(float * v);
+// A tile's coordinates as (code - offset) and its scale.
+GGML_API float ggml_kc_coords(const void * GGML_RESTRICT block, int bits, float * GGML_RESTRICT coords, uint16_t * seed);
+GGML_API void quantize_row_kc3_ref(const float * GGML_RESTRICT x, block_kc3 * GGML_RESTRICT y, int64_t k);
+GGML_API void quantize_row_kc4_ref(const float * GGML_RESTRICT x, block_kc4 * GGML_RESTRICT y, int64_t k);
+GGML_API void quantize_row_kc5_ref(const float * GGML_RESTRICT x, block_kc5 * GGML_RESTRICT y, int64_t k);
+GGML_API void dequantize_row_kc3(const block_kc3 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k);
+GGML_API void dequantize_row_kc4(const block_kc4 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k);
+GGML_API void dequantize_row_kc5(const block_kc5 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k);
+GGML_API size_t quantize_kc3(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrows, int64_t n_per_row, const float * imatrix);
+GGML_API size_t quantize_kc4(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrows, int64_t n_per_row, const float * imatrix);
+GGML_API void quantize_row_th3_ref(const float * GGML_RESTRICT x, block_th3 * GGML_RESTRICT y, int64_t k);
+GGML_API void dequantize_row_th3(const block_th3 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k);
+GGML_API size_t quantize_th3(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrows, int64_t n_per_row, const float * imatrix);
+// TH3's parts, for kernels that run the bulk's transform on the activations.
+GGML_API void ggml_th_rotate(float * v);            // signs then the orthonormal 256-point Walsh-Hadamard transform
+GGML_API const float * ggml_th_levels(void);        // the 3-bit Lloyd-Max levels
+GGML_API const float * ggml_th4_levels(void);       // the 4-bit Lloyd-Max levels
+GGML_API void quantize_row_th4_ref(const float * GGML_RESTRICT x, block_th4 * GGML_RESTRICT y, int64_t k);
+GGML_API void dequantize_row_th4(const block_th4 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k);
+GGML_API size_t quantize_th4(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrows, int64_t n_per_row, const float * imatrix);
+GGML_API size_t quantize_kc5(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrows, int64_t n_per_row, const float * imatrix);
 GGML_API size_t quantize_q4_0(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrows, int64_t n_per_row, const float * imatrix);
 GGML_API size_t quantize_q4_1(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrows, int64_t n_per_row, const float * imatrix);
 GGML_API size_t quantize_q5_0(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrows, int64_t n_per_row, const float * imatrix);

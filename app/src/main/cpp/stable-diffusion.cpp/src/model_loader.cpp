@@ -178,6 +178,15 @@ size_t ModelLoader::add_file_path(const std::string& file_path) {
     return file_paths_.size() - 1;
 }
 
+bool ModelLoader::has_littlebit_tensors() const {
+    for (const auto& entry : tensor_storage_map) {
+        if (entry.second.type == GGML_TYPE_LB) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void ModelLoader::add_tensor_storage(const TensorStorage& tensor_storage) {
     if (tensor_storage_map.count(tensor_storage.name) != 0) {
         throw std::runtime_error("duplicate tensor in model source: " + tensor_storage.name);
@@ -1068,6 +1077,14 @@ bool ModelLoader::load_tensors(on_new_tensor_cb_t on_new_tensor_cb,
     if (!validate_sources(target_tensor_names)) {
         return false;
     }
+    // A LittleBit stub only means something once its factors are registered against the buffer it was read to,
+    // and a memory-mapped tensor is never read. Such a model is loaded the ordinary way, which is slower to start
+    // and identical once it runs.
+    if (enable_mmap && has_littlebit_tensors()) {
+        LOG_INFO("LittleBit weights are read instead of mapped, so their factors can be registered while loading");
+        enable_mmap = false;
+        invalidate_file_data();
+    }
     process_model_files(enable_mmap, false);
 
     std::atomic<int64_t> read_time_ms(0);
@@ -1142,6 +1159,28 @@ bool ModelLoader::load_tensors(on_new_tensor_cb_t on_new_tensor_cb,
             n_threads = 1;
         }
         last_n_threads = n_threads;
+
+        // One open of this file's tensor index, shared by its workers: ggml_lb_attach reads a stub's factors from
+        // here and registers them, which is what makes a LittleBit weight anything more than a placeholder.
+        struct LbFactors {
+            ggml_lb_file* file = nullptr;
+            ~LbFactors() { ggml_lb_file_close(file); }
+        } lb_factors;
+        bool file_has_lb = false;
+        for (const TensorStorage& ts : file_tensors) {
+            if (ts.type == GGML_TYPE_LB) {
+                file_has_lb = true;
+                break;
+            }
+        }
+        if (file_has_lb) {
+            lb_factors.file = ggml_lb_file_open(file_path.c_str());
+            if (lb_factors.file == nullptr) {
+                LOG_ERROR("could not read the LittleBit factors of '%s'", file_path.c_str());
+                success = false;
+                break;
+            }
+        }
 
         std::atomic<size_t> tensor_idx(0);
         std::atomic<bool> failed(false);
@@ -1320,6 +1359,19 @@ bool ModelLoader::load_tensors(on_new_tensor_cb_t on_new_tensor_cb,
                         f8_e5m2_to_f16_vec((uint8_t*)read_buf, (uint16_t*)target_buf, tensor_storage.nelements());
 #endif
                     }
+                    // The stub is all this file holds of a LittleBit weight: the factors sit beside it as
+                    // <name>.lb*.{v,u,g,l,h} and have to be registered at the buffer the conversion reads.
+                    const bool littlebit = tensor_storage.type == GGML_TYPE_LB;
+                    if (littlebit && (lb_factors.file == nullptr ||
+                                      !ggml_lb_attach(lb_factors.file,
+                                                      tensor_storage.name.c_str(),
+                                                      (void*)target_buf,
+                                                      (size_t)tensor_storage.nbytes()))) {
+                        LOG_ERROR("tensor '%s' is LittleBit but its factors are missing or malformed",
+                                  tensor_storage.name.c_str());
+                        failed = true;
+                        break;
+                    }
                     if (tensor_storage.type != dst_tensor->type) {
                         if (convert_buf == nullptr) {
                             LOG_ERROR("read tensor data failed: too less memory for conversion");
@@ -1337,6 +1389,10 @@ bool ModelLoader::load_tensors(on_new_tensor_cb_t on_new_tensor_cb,
                                        std::move(imatrix));
                     } else {
                         convert_buf = read_buf;
+                    }
+                    if (littlebit) {
+                        // The registration is keyed on the read buffer, which the next tensor reuses.
+                        ggml_lb_unregister(target_buf);
                     }
                     t1 = ggml_time_ms();
                     convert_time_ms.fetch_add(t1 - t0);

@@ -1,6 +1,9 @@
 package com.prism.desktop.ui
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -467,6 +470,7 @@ fun PrismSettingsPage() {
  * which OTHER rows are relevant and a row has no way to know that.
  */
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun SettingRow(item: SettingsCatalog.Item, onChanged: () -> Unit) {
     val colors = LocalPrismColors.current
     // A Choice can require confirmation (forced diffusion is the only one today). Kept here
@@ -507,16 +511,19 @@ private fun SettingRow(item: SettingsCatalog.Item, onChanged: () -> Unit) {
                 Spacer(Modifier.height(8.dp))
                 // Chips rather than a dropdown: with at most seven options there is room to show every
                 // choice, and the current one is then legible without opening anything.
-                // Scrolls rather than wraps: the inference-mode row alone has eight options, and
-                // a Row that overflows would push the last ones off the panel entirely.
-                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                // WRAP, rather than a horizontal scroll without a scrollbar. The scroll container
+                // started at Local AI and silently clipped Cloud API and Local Cloud (Ollama), so
+                // the two cloud choices looked deleted even though they were still in the list.
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     item.labels.forEachIndexed { index, label ->
                         val value = item.values.getOrElse(index) { label }
                         val active = value == current
                         Surface(
                             color = if (active) colors.accent else Color(0xFF23232B),
                             shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.padding(end = 6.dp),
                         ) {
                             Text(
                                 label,

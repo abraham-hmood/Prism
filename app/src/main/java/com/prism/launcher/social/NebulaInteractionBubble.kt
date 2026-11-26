@@ -73,6 +73,7 @@ object NebulaInteractionBubble {
         }
         bubbleLayout.addView(namesLayout)
 
+        com.prism.launcher.PrismDirection.apply(bubbleLayout)
         val popup = PopupWindow(bubbleLayout, 500, ViewGroup.LayoutParams.WRAP_CONTENT, true)
         popup.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         popup.elevation = 20f

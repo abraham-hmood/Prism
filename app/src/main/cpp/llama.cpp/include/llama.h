@@ -157,9 +157,35 @@ extern "C" {
         LLAMA_FTYPE_MOSTLY_Q1_0          = 40, // except 1d tensors
         LLAMA_FTYPE_MOSTLY_Q2_0          = 41, // except 1d tensors
         LLAMA_FTYPE_MOSTLY_Q5_Q0         = 42, // except 1d tensors
+        LLAMA_FTYPE_MOSTLY_KC3           = 43, // Kolmogorov-coded, except 1d tensors
+        LLAMA_FTYPE_MOSTLY_KC4           = 44, // Kolmogorov-coded, except 1d tensors
+        LLAMA_FTYPE_MOSTLY_KC5           = 45, // Kolmogorov-coded, except 1d tensors
+        LLAMA_FTYPE_MOSTLY_KC_AUTO       = 46, // Kolmogorov-coded, the shortest program per tensor found in the time budget
+        LLAMA_FTYPE_MOSTLY_TH3           = 47, // thermodynamic / mean-field (3-bit bulk; 4-bit for V and FFN-down), except 1d tensors
+        LLAMA_FTYPE_MOSTLY_TH4           = 48, // thermodynamic / mean-field, 4-bit bulk, except 1d tensors
+        LLAMA_FTYPE_MOSTLY_LITTLEBIT     = 49, // LittleBit (Lee et al. 2025): residual low-rank binary factors, Dual-SVID init
+        LLAMA_FTYPE_MOSTLY_LITTLEBIT2    = 50, // LittleBit-2 (Lee & Kim 2026): as LittleBit, with Joint-ITQ latent rotation
 
         LLAMA_FTYPE_GUESSED = 1024, // not specified in the model file
     };
+
+    // Prism's prompt-processing experiments (process-wide; 0 turns each off):
+    //  - ffn_skip_every: while processing a prompt batch, skip the feed-forward block of every Nth layer (layer skipping)
+    //  - attn_window / attn_sinks: attention sees only the last attn_window positions plus the first attn_sinks
+    //    (forced sparse attention, for long prompts)
+    LLAMA_API void llama_prism_set_prefill(int32_t ffn_skip_every, int32_t attn_window, int32_t attn_sinks);
+
+    // LittleBit / LittleBit-2 encoding (process-wide; <= 0 keeps the current value): target bits per weight of the
+    // quantized linear layers, Joint-ITQ iterations (LittleBit-2; the paper uses 50), and the K/V rank multiplier for
+    // grouped-query models (the paper uses 4).
+    LLAMA_API void llama_littlebit_params(double bpw, int32_t itq_iters, double kv_factor);
+
+    // Imports a LittleBit / LittleBit-2 checkpoint in the reference implementation's format (SamsungLabs/LittleBit:
+    // "<module>.U_packed", "V_packed", "u1", "u2", "v1", "v2" and "_R" residual twins in safetensors) onto an ordinary
+    // GGUF of the same base model, which supplies the tokenizer and metadata. Factored layers become GGML_TYPE_LB stubs
+    // with their factors; norms, biases, embeddings and the LM head are taken from the checkpoint when it has them.
+    // Returns 0 on success; the reason for a failure is logged.
+    LLAMA_API int32_t llama_littlebit_import(const char * base_gguf, const char * const * safetensors, int32_t n_files, const char * out_gguf);
 
     // Get the model file type (quantization) as a string, e.g. "Q8_0" or "Q4_K - Medium"
     LLAMA_API const char * llama_ftype_name(enum llama_ftype ftype);

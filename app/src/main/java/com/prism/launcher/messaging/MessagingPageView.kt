@@ -46,6 +46,7 @@ class MessagingPageView(context: Context) : LinearLayout(context) {
     /** Which of the three views the page is currently showing. See [renderBridgeMessages]. */
     private var showingContacts = false
     private var showingCharacters = false
+    private var showingMeshChat = false
 
 
     private val binding: PageMessagingRootBinding
@@ -64,6 +65,9 @@ class MessagingPageView(context: Context) : LinearLayout(context) {
 
     /** The characters list, built only if somebody opens it. */
     private var charactersView: com.prism.launcher.characters.CharactersView? = null
+
+    /** MeshChat, built only if somebody opens it. */
+    private var meshChatView: MeshChatView? = null
 
     /** Messages / Contacts. Contacts is where an emergency contact is designated. */
     private val tabs = com.prism.launcher.nora.IosSegmentedControl(context)
@@ -195,7 +199,7 @@ class MessagingPageView(context: Context) : LinearLayout(context) {
         bridgeRow.removeAllViews()
         val bridges = MessagingBridges.enabled()
         bridgeRow.visibility = if (
-            bridges.isEmpty() || showingContacts || showingCharacters
+            bridges.isEmpty() || showingContacts || showingCharacters || showingMeshChat
         ) GONE else VISIBLE
 
         bridges.forEach { bridge ->
@@ -233,7 +237,7 @@ class MessagingPageView(context: Context) : LinearLayout(context) {
     private fun renderBridgeMessages() {
         bridgeFeed.removeAllViews()
         val bridges = MessagingBridges.enabled()
-        if (bridges.isEmpty() || showingContacts || showingCharacters) {
+        if (bridges.isEmpty() || showingContacts || showingCharacters || showingMeshChat) {
             bridgeFeed.visibility = GONE
             return
         }
@@ -398,7 +402,7 @@ class MessagingPageView(context: Context) : LinearLayout(context) {
     private fun renderLinkedChats(threads: List<MessagingStore.Thread>) {
         linkedSection.removeAllViews()
         val configured = MessagingApps.configured()
-        linkedSection.visibility = if (showingContacts || showingCharacters) GONE else VISIBLE
+        linkedSection.visibility = if (showingContacts || showingCharacters || showingMeshChat) GONE else VISIBLE
 
         val header = LinearLayout(context).apply {
             orientation = HORIZONTAL
@@ -788,6 +792,7 @@ class MessagingPageView(context: Context) : LinearLayout(context) {
             setTextColor(com.prism.launcher.nora.IosUi.secondaryLabel(context))
         })
         panel.addView(menuRow("Messages") { showMessages() })
+        panel.addView(menuRow("MeshChat") { showMeshChat() })
         panel.addView(menuRow("Characters") { showCharacters() })
 
         val width = (resources.displayMetrics.widthPixels * 0.66f).toInt()
@@ -801,7 +806,10 @@ class MessagingPageView(context: Context) : LinearLayout(context) {
         )
         sidebar = panel
 
-        panel.translationX = width.toFloat()
+        // The menu is attached to END, so in RTL it sits on the left and must slide from there.
+        val fromEnd = width.toFloat() *
+            (if (layoutDirection == android.view.View.LAYOUT_DIRECTION_RTL) -1f else 1f)
+        panel.translationX = fromEnd
         panel.animate().translationX(0f).setDuration(220).start()
     }
 
@@ -813,7 +821,9 @@ class MessagingPageView(context: Context) : LinearLayout(context) {
         sidebar = null
         scrim = null
         if (panel != null) {
-            panel.animate().translationX(panel.width.toFloat()).setDuration(180)
+            val toEnd = panel.width.toFloat() *
+                (if (layoutDirection == android.view.View.LAYOUT_DIRECTION_RTL) -1f else 1f)
+            panel.animate().translationX(toEnd).setDuration(180)
                 .withEndAction { host?.removeView(panel) }.start()
         }
         if (dim != null) host?.removeView(dim)
@@ -834,6 +844,9 @@ class MessagingPageView(context: Context) : LinearLayout(context) {
         charactersView?.let { removeView(it) }
         charactersView = null
         showingCharacters = false
+        meshChatView?.let { removeView(it) }
+        meshChatView = null
+        showingMeshChat = false
         for (i in 0 until childCount) getChildAt(i).visibility = VISIBLE
         // Restoring every child shows the bridge row even when nothing is connected; refreshing
         // puts both the chips and the feed back to what they should be.
@@ -855,6 +868,8 @@ class MessagingPageView(context: Context) : LinearLayout(context) {
     private val backToMessages = object : androidx.activity.OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
             closeSidebar()
+            // Inside a MeshChat conversation, back goes to the MeshChat list first.
+            if (meshChatView?.handleBack() == true) return
             showMessages()
         }
     }
@@ -871,11 +886,34 @@ class MessagingPageView(context: Context) : LinearLayout(context) {
             charactersView?.refresh()
             return
         }
+        meshChatView?.let { removeView(it) }
+        meshChatView = null
+        showingMeshChat = false
         for (i in 0 until childCount) getChildAt(i).visibility = GONE
         showingCharacters = true
         val view = com.prism.launcher.characters.CharactersView(context) { openSidebar() }
         addView(view, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         charactersView = view
+        backToMessages.isEnabled = true
+    }
+
+    /**
+     * Swaps the page over to MeshChat: conversations and active mesh devices, then a conversation.
+     * The messaging children are hidden rather than removed, exactly as for Characters.
+     */
+    private fun showMeshChat() {
+        if (meshChatView != null) {
+            meshChatView?.refresh()
+            return
+        }
+        charactersView?.let { removeView(it) }
+        charactersView = null
+        showingCharacters = false
+        for (i in 0 until childCount) getChildAt(i).visibility = GONE
+        showingMeshChat = true
+        val view = MeshChatView(context) { openSidebar() }
+        addView(view, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        meshChatView = view
         backToMessages.isEnabled = true
     }
 

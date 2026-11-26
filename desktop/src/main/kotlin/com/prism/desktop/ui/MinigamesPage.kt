@@ -100,6 +100,10 @@ fun MinigamesPage() {
         GameFrame("Zombies", onBack = { open("") }) { ZombiesDesktopPage { open("") } }
         return
     }
+    if (game == GAME_STRINGLAB) {
+        GameFrame("String Lab", onBack = { open("") }) { StringLabPage() }
+        return
+    }
     if (game == GAME_ECHO) {
         if (!echoStarted) {
             GameFrame("Echo Chamber", onBack = { open("") }) {
@@ -179,6 +183,14 @@ fun MinigamesPage() {
                                 it.annexed.size + " province(s)."
                         } ?: "A base, a world of countries to invade, and a battle simulator.",
                         onOpen = { open(GAME_WAR) },
+                    )
+                    Hairline()
+                    GameRow(
+                        title = "String Lab",
+                        detail = "Build a vibrating string in 3D and see what particle it would be. " +
+                            MinigameStore.stringLabSolved().size + "/" +
+                            com.prism.launcher.science.StringTheory.CHALLENGES.size + " challenges solved.",
+                        onOpen = { open(GAME_STRINGLAB) },
                     )
                     ArcadeGames.ALL.forEach { cabinet ->
                         Hairline()
@@ -269,6 +281,7 @@ private const val GAME_WAR = "war"
 private const val GAME_ECHO = "echo"
 private const val GAME_DOOM = "doom"
 private const val GAME_ZOMBIES = "zombies"
+private const val GAME_STRINGLAB = "stringlab"
 
 @Composable
 private fun GameRow(title: String, detail: String, onOpen: () -> Unit) {

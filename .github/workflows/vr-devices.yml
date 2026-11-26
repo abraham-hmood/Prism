@@ -1,0 +1,165 @@
+name: VR device matrix
+
+# VR_IMPLEMENTATION.md, Phase 1: "a device matrix in CI: Quest 3/3S, an Android XR device, Pico 4
+# Ultra, and a phone (to prove the `phone` flavor is untouched)".
+#
+# THE DEVICE JOBS NEED SELF-HOSTED RUNNERS, ONE PER DEVICE, LABELLED WITH THE NAME IN THE MATRIX.
+# GitHub's hosted runners have no headset attached and no way to attach one, so those jobs wait for a
+# runner to be registered rather than pretending to test hardware they do not have. The `manifests`
+# job needs nothing but a JDK and runs anywhere, and it is the part that would catch the realistic
+# failure: a vr manifest that quietly stops stripping telephony, or a phone manifest that starts
+# declaring XR hardware.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "app/**"
+      - "core/**"
+      - "gradle/**"
+      - "*.gradle.kts"
+      - ".github/workflows/vr-devices.yml"
+
+concurrency:
+  group: vr-devices-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  manifests:
+    name: vr manifest is spatial, phone manifest unchanged
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v3
+
+      # Manifest merging only: no Kotlin, no native build, no Python wheels. That keeps the job to
+      # about a minute and still exercises the whole merger, which is where a flavor's overlay can
+      # silently do nothing.
+      - name: Merge both forms' manifests
+        run: ./gradlew --no-daemon :app:processPhoneDebugManifest :app:processVrDebugManifest
+
+      - name: Assert the vr manifest declares OpenXR and drops the phone-only pieces
+        run: |
+          set -euo pipefail
+          VR=$(find app/build/intermediates/merged_manifests -path '*vrDebug*' -name AndroidManifest.xml | head -1)
+          echo "vr manifest: $VR"
+          for want in \
+            org.khronos.openxr.intent.category.IMMERSIVE_HMD \
+            com.oculus.intent.category.VR \
+            org.khronos.openxr.permission.OPENXR \
+            android.hardware.vr.headtracking
+          do
+            grep -q "$want" "$VR" || { echo "::error::vr manifest is missing $want"; exit 1; }
+          done
+          for gone in \
+            SmsRelayReceiver \
+            PrismInCallService \
+            CallRecordingAccessService \
+            'android.intent.category.HOME'
+          do
+            if grep -q "$gone" "$VR"; then
+              echo "::error::vr manifest still declares $gone"
+              exit 1
+            fi
+          done
+
+      - name: Assert the phone manifest is the app that ships
+        run: |
+          set -euo pipefail
+          PHONE=$(find app/build/intermediates/merged_manifests -path '*phoneDebug*' -name AndroidManifest.xml | head -1)
+          echo "phone manifest: $PHONE"
+          for want in SmsRelayReceiver PrismInCallService 'android.intent.category.HOME'; do
+            grep -q "$want" "$PHONE" || { echo "::error::phone manifest lost $want"; exit 1; }
+          done
+          if grep -qiE 'openxr|com\.oculus' "$PHONE"; then
+            echo "::error::phone manifest declares VR hardware or the OpenXR broker"
+            exit 1
+          fi
+
+  devices:
+    name: ${{ matrix.device }}
+    needs: manifests
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The VR builds are the same APK on all four headsets: one flavor, four runtimes.
+          - device: quest3
+            flavor: vr
+            task: assembleVrDebug
+          - device: quest3s
+            flavor: vr
+            task: assembleVrDebug
+          - device: android-xr
+            flavor: vr
+            task: assembleVrDebug
+          - device: pico4ultra
+            flavor: vr
+            task: assembleVrDebug
+          # The control. If this row ever needs a special case, the phone build has regressed.
+          - device: phone
+            flavor: phone
+            task: assemblePhoneDebug
+    runs-on: [self-hosted, "${{ matrix.device }}"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v3
+
+      - name: Build the ${{ matrix.flavor }} APK
+        run: ./gradlew --no-daemon :app:${{ matrix.task }}
+
+      # Phase 1's acceptance test, scripted: the APK installs and the launcher comes up without
+      # crashing. On the headsets that is the 2D panel this phase is about; on the phone it is the
+      # app as it has always been.
+      - name: Install and launch
+        run: |
+          set -euo pipefail
+          APK=$(find "app/build/outputs/apk/${{ matrix.flavor }}/debug" -name '*.apk' | head -1)
+          echo "installing $APK"
+          adb install -r "$APK"
+          adb shell am force-stop com.prism.launcher
+          adb logcat -c
+          adb shell am start -W -n com.prism.launcher/.LauncherActivity
+          sleep 20
+
+          adb logcat -d > logcat.txt || true
+          PID=$(adb shell pidof com.prism.launcher | tr -d '\r')
+          if [ -z "$PID" ]; then
+            echo "::error::Prism is not running after launch on ${{ matrix.device }}"
+            exit 1
+          fi
+
+          # Scoped to Prism's own pid. These runners drive a real headset that also has other apps on
+          # it, so `logcat -c` bounds the window but does not stop a neighbour from crashing inside it.
+          # The threadtime format is `MM-DD HH:MM:SS.mmm PID TID L TAG: msg`, so the pid is column 3.
+          if awk -v pid="$PID" '$3 == pid' logcat.txt | grep -E 'FATAL EXCEPTION|E AndroidRuntime'; then
+            echo "::error::Prism crashed on launch on ${{ matrix.device }}"
+            exit 1
+          fi
+
+          adb shell dumpsys activity activities > activities.txt
+          # Two forms on purpose. A phone reports one display-wide `mResumedActivity`. Horizon OS
+          # never prints that line: it reports a `topResumedActivity` per task, and a headset nobody
+          # is wearing puts its sensor lock on top of display 0 while Prism's panel behind it stays
+          # RESUMED. Matching only the phone form failed on a Quest 3S with Prism plainly in front.
+          if ! grep -qE '(mResumedActivity|topResumedActivity)=.*com\.prism\.launcher' activities.txt; then
+            echo "::error::Prism is not in the foreground on ${{ matrix.device }}"
+            exit 1
+          fi
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logcat-${{ matrix.device }}
+          path: |
+            logcat.txt
+            activities.txt
+          if-no-files-found: ignore

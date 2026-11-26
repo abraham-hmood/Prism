@@ -45,10 +45,10 @@ object CoinConvertDialog {
             setPadding(pad, pad, pad, pad)
         }
 
-        val from = Spinner(context).apply {
+        val from = com.prism.launcher.PrismSpinner(context).apply {
             adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, symbols)
         }
-        val to = Spinner(context).apply {
+        val to = com.prism.launcher.PrismSpinner(context).apply {
             adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, symbols)
             if (symbols.size > 1) setSelection(1)
         }

@@ -274,12 +274,15 @@ fun KokoroSettingsPage(onNavigate: (PageId) -> Unit = {}) {
                         progressLine = "Downloading…"
                         val variant = PrismSettings.getKokoroVariant()
                         Thread({
-                            val error = KokoroInstall.downloadModel(variant) { copied, total ->
-                                if (total > 0) {
-                                    val pct = (copied * 100 / total).toInt()
-                                    progressLine = "Downloading Kokoro… $pct%"
-                                }
-                            }
+                            val error = KokoroInstall.downloadModel(
+                                variant,
+                                onProgress = { copied, total ->
+                                    if (total > 0) {
+                                        val pct = (copied * 100 / total).toInt()
+                                        progressLine = "Downloading Kokoro… $pct%"
+                                    }
+                                },
+                            )
                             // The chosen voice is useless without its tensor, so it comes along
                             // with the model rather than waiting for the picker to be opened again.
                             if (error == null) {

@@ -253,7 +253,7 @@ class SpeechEngineActivity : PrismBaseActivity() {
         val emotions = EmotionSteering.ALL
         val chosen = emotions.indexOfFirst { it.id == SpeechEngineStore.testEmotion(engine) }.coerceAtLeast(0)
         val sound = detailLine(emotions[chosen].sound)
-        val spinner = android.widget.Spinner(this).apply {
+        val spinner = com.prism.launcher.PrismSpinner(this).apply {
             adapter = android.widget.ArrayAdapter(this@SpeechEngineActivity, android.R.layout.simple_spinner_dropdown_item, emotions.map { it.label })
             setSelection(chosen)
             onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
@@ -423,17 +423,30 @@ class SpeechEngineActivity : PrismBaseActivity() {
         fun caption(text: String) = TextView(this).apply {
             this.text = text; textSize = 13f; setTextColor(IosUi.secondaryLabel(this@SpeechEngineActivity))
         }
-        val quantSpinner = android.widget.Spinner(this)
+        val quantSpinner = com.prism.launcher.PrismSpinner(this)
         var quantOptions: List<SpeechEngineCatalog.Variant> = emptyList()
+        var quantLevels: List<String> = emptyList()
         fun fillQuants(model: String, keep: String?) {
             quantOptions = engine.variants.filter { it.model == model }
+            // ALL TWELVE LEVELS PLUS THE PUBLISHED BUILDS. A published build downloads as it is; a
+            // level the repository does not publish is applied on-device after the download.
+            quantLevels = com.prism.launcher.models.DownloadVariants.choices(quantOptions.map { it.quant })
+            val saved = SpeechEngineStore.quantLevel(engine)
             quantSpinner.adapter = android.widget.ArrayAdapter(
                 this, android.R.layout.simple_spinner_dropdown_item,
-                quantOptions.map { "${it.quant} · ${it.approxBytes / 1_000_000} MB" },
+                quantLevels.map { level ->
+                    val match = quantOptions.firstOrNull { it.quant.equals(level, ignoreCase = true) }
+                    when {
+                        level == com.prism.launcher.models.DownloadVariants.NONE -> "No quantization"
+                        match != null -> "${match.quant} · ${match.approxBytes / 1_000_000} MB"
+                        else -> "$level · quantised on this device"
+                    }
+                },
             )
-            quantSpinner.setSelection(quantOptions.indexOfFirst { it.quant == keep }.coerceAtLeast(0))
+            val shown = if (saved != com.prism.launcher.models.DownloadVariants.NONE) saved else keep
+            quantSpinner.setSelection(quantLevels.indexOfFirst { it.equals(shown, ignoreCase = true) }.coerceAtLeast(0))
         }
-        val modelSpinner = android.widget.Spinner(this).apply {
+        val modelSpinner = com.prism.launcher.PrismSpinner(this).apply {
             adapter = android.widget.ArrayAdapter(this@SpeechEngineActivity, android.R.layout.simple_spinner_dropdown_item, models)
             setSelection(models.indexOf(selected.model).coerceAtLeast(0))
             onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
@@ -452,7 +465,22 @@ class SpeechEngineActivity : PrismBaseActivity() {
             .setTitle("Quality")
             .setView(box)
             .setPositiveButton("Choose") { _, _ ->
-                quantOptions.getOrNull(quantSpinner.selectedItemPosition)?.let { SpeechEngineStore.setSelectedVariant(engine, it) }
+                val chosen = quantLevels.getOrNull(quantSpinner.selectedItemPosition)
+                    ?: com.prism.launcher.models.DownloadVariants.NONE
+                val published = quantOptions.firstOrNull { it.quant.equals(chosen, ignoreCase = true) }
+                val variant = published
+                    ?: quantOptions.firstOrNull { it.id == selected.id }
+                    ?: quantOptions.maxByOrNull { it.approxBytes }
+                    ?: quantOptions.firstOrNull()
+                if (variant != null) {
+                    SpeechEngineStore.setSelectedVariant(engine, variant)
+                    SpeechEngineStore.setQuantLevel(
+                        engine,
+                        if (variant.quant.equals(chosen, ignoreCase = true) ||
+                            chosen == com.prism.launcher.models.DownloadVariants.NONE
+                        ) com.prism.launcher.models.DownloadVariants.NONE else chosen,
+                    )
+                }
                 refresh()
             }
             .setNegativeButton("Cancel", null)
@@ -480,7 +508,9 @@ class SpeechEngineActivity : PrismBaseActivity() {
                 .show()
             return
         }
-        SpeechEngineStore.startDownload(engine, wanted)
+        SpeechEngineStore.startDownload(
+            engine, wanted, SpeechEngineStore.onDeviceLevel(engine, wanted),
+        )
         refresh()
     }
 
@@ -532,14 +562,23 @@ class SpeechEngineActivity : PrismBaseActivity() {
                 else -> "Download"
             },
             when {
-                running != null -> "${running.file} · tap to stop"
+                running != null -> buildString {
+                    append(running.file)
+                    if (running.layerText.isNotBlank()) append(" · ").append(running.layerText)
+                    append(" · tap to stop")
+                }
                 download?.error != null -> "Last attempt failed: ${download.error}"
                 installed != null && installed.id == wanted.id -> installed.label
                 installed != null -> "Replace ${installed.label} with ${wanted.label} (${wanted.approxBytes / 1_000_000} MB)"
                 else -> "${wanted.label} · ${wanted.approxBytes / 1_000_000} MB"
             },
         )
-        setRowDetail(qualityRow, "Quality", wanted.label)
+        setRowDetail(
+            qualityRow, "Quality",
+            wanted.label + SpeechEngineStore.quantLevel(engine).let {
+                if (it == com.prism.launcher.models.DownloadVariants.NONE) "" else " · $it on-device"
+            },
+        )
         refreshMeshSection()
     }
 

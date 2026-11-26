@@ -21,17 +21,12 @@ import java.io.File
  * Speech for VideoCraft.
  *
  * Kokoro first because it is the only speech engine that can hand back samples on both platforms in
- * this build. An imported model satisfies the page's gate; when it cannot be opened, Kokoro is used
- * rather than silence, matching what PrismSpeaker does for a call. With neither, a quiet formant
- * voice keeps the soundtrack's timing intact.
+ * this build. An imported model satisfies the page's gate; when it cannot be opened, the line is
+ * silent. VideoCraft no longer substitutes a formant stand-in for a model that did not run.
  */
 class AndroidVideoCraftSpeech : VideoCraftSpeech {
-    override fun say(text: String, speaker: String, voiceId: String?): SpeechClip? {
-        val clip = KokoroVideoCraftSpeech.say(text, speaker, voiceId)
-        if (clip != null) return clip
-        if (PrismSettings.hasSpeechModel()) return FallbackVoice.say(text)
-        return null
-    }
+    override fun say(text: String, speaker: String, voiceId: String?): SpeechClip? =
+        KokoroVideoCraftSpeech.say(text, speaker, voiceId)
 
     fun describe(): String = when {
         PrismSettings.getLocalAudioModelPath().isNotEmpty() ->
@@ -68,7 +63,9 @@ object AndroidVideoCraftMediaPipe {
         val app = context.applicationContext
         VideoCraftLocalImages.mediaPipe = { request ->
             val path = PrismSettings.getLocalImageModelPath()
-            if (path.isEmpty() || !File(path).isFile) {
+            // ONLY A `.task` BUNDLE GOES TO MEDIAPIPE. A diffusion checkpoint is drawn by the
+            // sdcpp route above; feeding one to ImageGenerator is a SIGSEGV, not a failed load.
+            if (path.isEmpty() || !File(path).isFile || !path.endsWith(".task", ignoreCase = true)) {
                 null
             } else {
                 val bitmap = runCatching {

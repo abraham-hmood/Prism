@@ -2,9 +2,11 @@ package com.prism.launcher
 
 import android.content.Context
 import android.view.View
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 
@@ -53,12 +55,33 @@ object PrismDialogFactory {
         }
 
         if (customView != null) {
+            // EVERY CUSTOM DIALOG SCROLLS. The Add Cloud Model form is taller than the space a
+            // phone leaves for a dialog once the keyboard is open; without a bounded scroll
+            // container its fields ended up under the IME and the user typed blind. ScrollView
+            // measures against the space the resized window actually has and scrolls the rest.
+            val scroll = ScrollView(context).apply {
+                isFillViewport = false
+                overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+                addView(
+                    customView,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                    ),
+                )
+            }
             val container = FrameLayout(context).apply {
                 val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
                 lp.topMargin = (16 * resources.displayMetrics.density).toInt()
                 layoutParams = lp
+                addView(
+                    scroll,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                    ),
+                )
             }
-            container.addView(customView)
             root.addView(container)
         }
 
@@ -75,9 +98,14 @@ object PrismDialogFactory {
 
         val dialog = builder.create()
         dialog.show()
+        // A DIALOG WINDOW IS NOT THE ACTIVITY WINDOW. The activity's adjustResize says nothing
+        // about this one, so without this line the IME pans the dialog and its lower fields slide
+        // beneath the keyboard. Resize instead, so the scroll container above keeps them reachable.
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         // A dialog owns its own window, so the screen's tree walk cannot reach the card it floats
-        // on. Apply the theme after it is attached, when that window exists.
+        // on. Apply the theme and direction after it is attached, when that window exists.
         com.prism.launcher.theme.ThemeSkin.apply(dialog)
+        com.prism.launcher.PrismDirection.apply(dialog)
         return dialog
     }
 

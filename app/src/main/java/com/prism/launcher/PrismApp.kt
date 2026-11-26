@@ -11,6 +11,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import java.util.concurrent.TimeUnit
 import com.prism.launcher.browser.PrismTunnelEngine
+import com.prism.launcher.stereo.StereoscopicRuntime
 import com.prism.launcher.browser.DnsProxyService
 
 class PrismApp : Application(), ComponentCallbacks2 {
@@ -84,10 +85,14 @@ class PrismApp : Application(), ComponentCallbacks2 {
     private fun installThemeCoverage() {
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) {
+                // The same hook that covers every activity for theming covers every activity for
+                // direction, including the seven screens that do not extend PrismBaseActivity.
+                runCatching { PrismDirection.apply(activity) }
                 runCatching { com.prism.launcher.theme.ThemeSkin.apply(activity) }
             }
 
             override fun onActivityResumed(activity: android.app.Activity) {
+                runCatching { PrismDirection.apply(activity) }
                 runCatching { com.prism.launcher.theme.ThemeSkin.apply(activity) }
                 // A trusted device may have asked to bridge a folder while Prism was in the
                 // background. The phrase has to be read off THIS screen, so it is shown as soon as
@@ -188,8 +193,23 @@ class PrismApp : Application(), ComponentCallbacks2 {
     }
 
     override fun onCreate() {
+        // The stereoscopic display's controls arrive on the wireless display link. Installing
+        // the runner here means the route exists before any link can carry an action, and the
+        // runner is the one place that decides what an action id does on this device.
+        StereoscopicRuntime.appContext = this
+        StereoscopicRuntime.install()
         super.onCreate()
         instance = this
+
+        // THE MALSCAN SANDBOX RUNS NOTHING OF PRISM'S. That process is an isolatedProcess: a fresh
+        // UID with no permissions, no network and no access to Prism's files, which is the point of
+        // it. Every line below touches files, sockets or system services, and would either fail there
+        // or -- worse -- succeed in giving the sample something to reach. It gets a logger and the
+        // interpreter, and nothing else.
+        if (com.prism.launcher.security.MalScanSandboxService.isSandboxProcess(this)) {
+            com.prism.core.PrismPlatform.log = com.prism.launcher.platform.AndroidLog
+            return
+        }
 
         // Initialize Terminal Diagnostics & Crash Interceptor
         PrismLogger.init(this)
@@ -221,6 +241,10 @@ class PrismApp : Application(), ComponentCallbacks2 {
             audio = com.prism.launcher.speech.AndroidAudioSink(),
             main = com.prism.launcher.speech.AndroidMainThread
         )
+
+        // The mesh's static encryption keys are wrapped by the hardware keystore (StrongBox where the
+        // phone has one) before anything can start the mesh and make them.
+        com.prism.core.MeshSeal.keyWrap = com.prism.launcher.security.AndroidKeyWrap.create("prism_mesh_seal_wrap")
 
         // HOSTED FOLDERS ARE SERVED, NOT MERELY REMEMBERED. A share the user started yesterday must
         // answer today without opening Files first, so every saved host is rebound at process
@@ -449,15 +473,29 @@ class PrismApp : Application(), ComponentCallbacks2 {
         com.prism.launcher.display.WirelessDisplay.devicePlatform = { "android" }
         com.prism.launcher.display.WirelessDisplay.onMirror = { mirror ->
             com.prism.launcher.display.DisplayRequestNotification.clear(this)
-            runCatching {
-                startActivity(
-                    com.prism.launcher.display.DisplayReceiverActivity.intent(this, mirror)
-                )
-            }.onFailure {
-                com.prism.core.PrismPlatform.log.warn(
+            // A stereoscopic stream on a headset belongs to the XR stage, not to a flat window.
+            // The VR flavour registers the handler; the phone has none and falls through to the
+            // receiver exactly as before.
+            val stereo = com.prism.launcher.display.StereoViewer.handler
+            val taken = mirror.stereo && stereo != null &&
+                runCatching { stereo(mirror.host, mirror.port, mirror.token, mirror.width, mirror.height, mirror.from) }
+                    .getOrDefault(false)
+            if (taken) {
+                com.prism.core.PrismPlatform.log.info(
                     "PrismDisplay",
-                    "Could not open the display receiver: " + it.message,
+                    "stereoscopic stream from " + mirror.from + " is on the XR stage",
                 )
+            } else {
+                runCatching {
+                    startActivity(
+                        com.prism.launcher.display.DisplayReceiverActivity.intent(this, mirror)
+                    )
+                }.onFailure {
+                    com.prism.core.PrismPlatform.log.warn(
+                        "PrismDisplay",
+                        "Could not open the display receiver: " + it.message,
+                    )
+                }
             }
         }
         // EXTEND: the sender names the page to render. It is the same full-screen window a mirror
@@ -723,6 +761,11 @@ class PrismApp : Application(), ComponentCallbacks2 {
      * enqueues. Skipped entirely in the `:aether` process; see [isAetherProcess].
      */
     private fun onCreateMainProcess() {
+        // MalScan's install-time check and mesh gossip, and MeshChat's background loop (card
+        // announcements, resends, prekey rotation). Both are cheap until something happens.
+        runCatching { com.prism.launcher.security.MalScanImmunity.install(this) }
+        runCatching { com.prism.launcher.meshchat.MeshChat.start() }
+
         // The other half of the deferred model release (see onTrimMemory). Any activity of this
         // process becoming visible again means the user came back, so the pending release is
         // called off -- which is what makes "leave the chat, open an app, come back" free.
@@ -999,6 +1042,10 @@ class PrismApp : Application(), ComponentCallbacks2 {
         // Nora's unattended retraining cycle. Cancels itself if the option is off or the
         // Messages page isn't on a desktop slot, so calling this unconditionally is correct.
         com.prism.launcher.nora.NoraAutoTrainWorker.schedule(this)
+
+        // Phase 11: Aether sleeps once a day while the phone is idle and charging. Cancels itself
+        // if her sleep system is turned off in Aether settings.
+        com.prism.launcher.aether.AetherSleepWorker.schedule(this)
 
         // Periodic dataset discovery/download for Nora + Aether. Cancels itself if the option is
         // off, so calling this unconditionally is correct.

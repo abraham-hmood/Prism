@@ -748,6 +748,8 @@ class BrowserPageView(context: Context) : FrameLayout(context) {
         
         dialog.setContentView(sheetBinding.root)
         dialog.show()
+        // A BottomSheetDialog is its own window; it does not inherit the activity's direction.
+        com.prism.launcher.PrismDirection.apply(dialog)
     }
 
     /**

@@ -1,0 +1,7355 @@
+{
+ "format": 1,
+ "name": "AetherCortex first genome",
+ "version": "1.0.0",
+ "about": "Authored half of the genome. tools/build_genome.py merges it with measured BrainSpan expression into genome/aether_genome.json, which both ports read. Every number here is either cited or marked evidence=guess. Integers only: the development simulator is fixed-point so Python and Kotlin grow the same brain bit for bit.",
+ "coordinates": {
+  "sheet": 1000,
+  "grid": 50,
+  "midline_offset": 100,
+  "cortex_z": 1000,
+  "um_per_unit": 150,
+  "note": "One hemisphere's cortex is flattened onto a 1000x1000 sheet: x runs rostral (0) to caudal (1000), y lateral (0) to medial (1000). Globally Y = hemisphere * (midline_offset + sheet - y), so medial cortex sits next to the midline at Y = 0. 150 um per unit makes the sheet 150 mm across, the order of a flattened human hemisphere. evidence=guess"
+ },
+ "age_bins": [
+  {
+   "id": "early_fetal",
+   "label": "8-12 pcw",
+   "ages": [
+    "8 pcw",
+    "9 pcw",
+    "12 pcw"
+   ]
+  },
+  {
+   "id": "early_mid_fetal",
+   "label": "13-18 pcw",
+   "ages": [
+    "13 pcw",
+    "16 pcw",
+    "17 pcw"
+   ]
+  },
+  {
+   "id": "late_mid_fetal",
+   "label": "19-24 pcw",
+   "ages": [
+    "19 pcw",
+    "21 pcw",
+    "24 pcw"
+   ]
+  },
+  {
+   "id": "late_fetal",
+   "label": "25-38 pcw",
+   "ages": [
+    "25 pcw",
+    "26 pcw",
+    "35 pcw",
+    "37 pcw"
+   ]
+  },
+  {
+   "id": "infancy",
+   "label": "0-12 months",
+   "ages": [
+    "4 mos",
+    "10 mos"
+   ]
+  },
+  {
+   "id": "childhood",
+   "label": "1-11 years",
+   "ages": [
+    "1 yrs",
+    "2 yrs",
+    "3 yrs",
+    "4 yrs",
+    "8 yrs",
+    "11 yrs"
+   ]
+  },
+  {
+   "id": "adolescence",
+   "label": "12-19 years",
+   "ages": [
+    "13 yrs",
+    "15 yrs",
+    "18 yrs",
+    "19 yrs"
+   ]
+  },
+  {
+   "id": "adulthood",
+   "label": "20-40 years",
+   "ages": [
+    "21 yrs",
+    "23 yrs",
+    "30 yrs",
+    "36 yrs",
+    "37 yrs",
+    "40 yrs"
+   ]
+  }
+ ],
+ "age_bins_source": "Developmental periods of Kang et al. (2011) Nature 478:483-489, the BrainSpan donors' own staging.",
+ "structures": {
+  "OFC": {
+   "kind": "cortex",
+   "sheet": [
+    80,
+    400
+   ],
+   "aliases": []
+  },
+  "DFC": {
+   "kind": "cortex",
+   "sheet": [
+    180,
+    780
+   ],
+   "aliases": []
+  },
+  "VFC": {
+   "kind": "cortex",
+   "sheet": [
+    230,
+    230
+   ],
+   "aliases": []
+  },
+  "MFC": {
+   "kind": "cortex",
+   "sheet": [
+    120,
+    950
+   ],
+   "aliases": []
+  },
+  "M1C": {
+   "kind": "cortex",
+   "sheet": [
+    400,
+    720
+   ],
+   "aliases": [
+    "M1C-S1C"
+   ]
+  },
+  "S1C": {
+   "kind": "cortex",
+   "sheet": [
+    500,
+    680
+   ],
+   "aliases": [
+    "M1C-S1C"
+   ]
+  },
+  "IPC": {
+   "kind": "cortex",
+   "sheet": [
+    680,
+    560
+   ],
+   "aliases": [
+    "PCx"
+   ]
+  },
+  "A1C": {
+   "kind": "cortex",
+   "sheet": [
+    560,
+    230
+   ],
+   "aliases": [
+    "TCx"
+   ]
+  },
+  "STC": {
+   "kind": "cortex",
+   "sheet": [
+    680,
+    130
+   ],
+   "aliases": [
+    "TCx"
+   ]
+  },
+  "ITC": {
+   "kind": "cortex",
+   "sheet": [
+    820,
+    220
+   ],
+   "aliases": [
+    "TCx"
+   ]
+  },
+  "V1C": {
+   "kind": "cortex",
+   "sheet": [
+    950,
+    760
+   ],
+   "aliases": [
+    "Ocx"
+   ]
+  },
+  "STR": {
+   "kind": "nucleus",
+   "centre": [
+    380,
+    450,
+    600
+   ],
+   "radius": 120,
+   "aliases": [
+    "LGE"
+   ]
+  },
+  "HIP": {
+   "kind": "nucleus",
+   "centre": [
+    650,
+    550,
+    500
+   ],
+   "radius": 110,
+   "aliases": []
+  },
+  "AMY": {
+   "kind": "nucleus",
+   "centre": [
+    520,
+    600,
+    450
+   ],
+   "radius": 70,
+   "aliases": []
+  },
+  "CBC": {
+   "kind": "nucleus",
+   "centre": [
+    1000,
+    450,
+    150
+   ],
+   "radius": 160,
+   "aliases": [
+    "CB"
+   ]
+  },
+  "MD": {
+   "kind": "nucleus",
+   "centre": [
+    550,
+    120,
+    600
+   ],
+   "radius": 60,
+   "aliases": [
+    "DTH"
+   ]
+  },
+  "URL": {
+   "kind": "nucleus",
+   "centre": [
+    800,
+    150,
+    250
+   ],
+   "radius": 50,
+   "aliases": []
+  }
+ },
+ "structures_note": "Sheet anchors are approximate positions of each BrainSpan sampling site on a flattened hemisphere; nucleus centres are approximate positions in the same units. evidence=guess. URL (upper rhombic lip) stands in for the pontine relay its neurons become.",
+ "genes": {
+  "EMX2": {
+   "role": "patterning",
+   "age": "early_fetal",
+   "evidence": "mouse",
+   "source": "Bishop et al. 2000; Mallamaci et al. 2000",
+   "effect": "Graded transcription factor of the protomap; part of the combinatorial code each cortical position reads its area identity from."
+  },
+  "PAX6": {
+   "role": "patterning",
+   "age": "early_fetal",
+   "evidence": "mouse",
+   "source": "Bishop et al. 2000",
+   "effect": "Graded transcription factor of the protomap."
+  },
+  "SP8": {
+   "role": "patterning",
+   "age": "early_fetal",
+   "evidence": "mouse",
+   "source": "Sahara et al. 2007",
+   "effect": "Graded transcription factor of the protomap."
+  },
+  "NR2F1": {
+   "role": "patterning",
+   "age": "early_fetal",
+   "evidence": "mouse",
+   "source": "Armentano et al. 2007 (COUP-TFI)",
+   "effect": "Graded transcription factor of the protomap."
+  },
+  "FGF8": {
+   "role": "patterning",
+   "age": "early_fetal",
+   "evidence": "mouse",
+   "source": "Fukuchi-Shimogori & Grove 2001",
+   "effect": "Anterior signalling-centre morphogen of the protomap."
+  },
+  "NTN1": {
+   "role": "midline_cue",
+   "age": "early_mid_fetal",
+   "evidence": "mouse",
+   "source": "Serafini et al. 1996",
+   "effect": "Netrin at the midline: the attractant commissural growth cones climb."
+  },
+  "DCC": {
+   "role": "netrin_receptor",
+   "age": "early_mid_fetal",
+   "evidence": "human",
+   "source": "Srour et al. 2010; Marsh et al. 2017",
+   "effect": "Attraction toward netrin; scales how fast a commissural growth cone closes on the midline."
+  },
+  "SLIT2": {
+   "role": "midline_barrier",
+   "age": "early_mid_fetal",
+   "evidence": "mouse",
+   "source": "Long et al. 2004",
+   "effect": "Slit at the hindbrain floor plate: repels Robo1-bearing growth cones."
+  },
+  "ROBO1": {
+   "role": "slit_receptor",
+   "age": "early_mid_fetal",
+   "evidence": "mouse",
+   "source": "Long et al. 2004",
+   "effect": "Repulsion from Slit."
+  },
+  "ROBO3": {
+   "role": "slit_silencer",
+   "age": "early_mid_fetal",
+   "evidence": "human",
+   "source": "Jen et al. 2004; Marillat et al. 2004",
+   "effect": "Silences Robo1 before crossing so hindbrain commissural axons can enter the Slit-rich midline."
+  },
+  "EPHA4": {
+   "role": "topographic_receptor",
+   "axis": 0,
+   "age": "early_mid_fetal",
+   "evidence": "mouse",
+   "source": "Sperry 1963; Feldheim & O'Leary 2010",
+   "effect": "Graded receptor setting how precisely an axon's first label axis is matched to the target."
+  },
+  "EFNA5": {
+   "role": "topographic_ligand",
+   "axis": 0,
+   "age": "early_mid_fetal",
+   "evidence": "mouse",
+   "source": "Feldheim & O'Leary 2010",
+   "effect": "Graded target ligand for label axis 0."
+  },
+  "EPHA7": {
+   "role": "topographic_receptor",
+   "axis": 1,
+   "age": "early_mid_fetal",
+   "evidence": "mouse",
+   "source": "Miller et al. 2006",
+   "effect": "Graded receptor for label axis 1."
+  },
+  "EFNA2": {
+   "role": "topographic_ligand",
+   "axis": 1,
+   "age": "early_mid_fetal",
+   "evidence": "mouse",
+   "source": "Feldheim & O'Leary 2010",
+   "effect": "Graded target ligand for label axis 1."
+  },
+  "RELN": {
+   "role": "migration_signal",
+   "age": "early_mid_fetal",
+   "evidence": "mouse",
+   "source": "D'Arcangelo et al. 1995",
+   "effect": "Reelin at the marginal zone lets each arriving neuron pass the earlier-born ones: inside-out layering."
+  },
+  "DAB1": {
+   "role": "migration_transducer",
+   "age": "early_mid_fetal",
+   "evidence": "mouse",
+   "source": "Howell et al. 1997",
+   "effect": "Reelin's intracellular transducer; without it Reelin is not read."
+  },
+  "TBR1": {
+   "role": "fate_L6",
+   "age": "late_mid_fetal",
+   "evidence": "human",
+   "source": "Molyneaux et al. 2007",
+   "effect": "Earliest-born deep-layer (L6) fate; sets L6's share of an area."
+  },
+  "BCL11B": {
+   "role": "fate_L5",
+   "age": "late_mid_fetal",
+   "evidence": "human",
+   "source": "Molyneaux et al. 2007 (CTIP2)",
+   "effect": "Subcerebral L5 fate; with FEZF2 sets L5's share."
+  },
+  "FEZF2": {
+   "role": "fate_L5",
+   "age": "late_mid_fetal",
+   "evidence": "mouse",
+   "source": "Molyneaux et al. 2005",
+   "effect": "Subcerebral L5 fate."
+  },
+  "RORB": {
+   "role": "fate_L4",
+   "age": "late_mid_fetal",
+   "evidence": "human",
+   "source": "Nakagawa & O'Leary 2003",
+   "effect": "Granular L4 fate; sets L4's share (thick in V1)."
+  },
+  "CUX2": {
+   "role": "fate_L23",
+   "age": "late_mid_fetal",
+   "evidence": "mouse",
+   "source": "Molyneaux et al. 2007",
+   "effect": "Upper-layer L2/3 fate."
+  },
+  "SATB2": {
+   "role": "fate_callosal",
+   "age": "late_mid_fetal",
+   "evidence": "mouse",
+   "source": "Alcamo et al. 2008; Britanova et al. 2008",
+   "effect": "Callosal identity: scales how many upper-layer neurons send a commissural axon. Without it they project subcortically."
+  },
+  "FOXP2": {
+   "role": "arbor_growth",
+   "age": "early_mid_fetal",
+   "evidence": "human",
+   "source": "Lai et al. 2001; Vernes et al. 2011; Groszer et al. 2008",
+   "effect": "Promotes neurite outgrowth and corticostriatal plasticity: scales dendritic arbor reach and developmental Hebbian gain where expressed."
+  },
+  "GAP43": {
+   "role": "growth_cone_speed",
+   "age": "early_mid_fetal",
+   "evidence": "mouse",
+   "source": "Strittmatter et al. 1995",
+   "effect": "Growth-cone motility: scales commissural growth-cone speed."
+  },
+  "L1CAM": {
+   "role": "fasciculation",
+   "age": "early_mid_fetal",
+   "evidence": "human",
+   "source": "Kenwrick et al. 2000",
+   "effect": "Axon fasciculation: keeps one axon's branches landing close together."
+  },
+  "C1QA": {
+   "role": "complement_tag",
+   "age": "infancy",
+   "evidence": "mouse",
+   "source": "Stevens et al. 2007",
+   "effect": "Tags weak synapses for elimination."
+  },
+  "C3": {
+   "role": "complement_tag",
+   "age": "infancy",
+   "evidence": "mouse",
+   "source": "Stevens et al. 2007; Schafer et al. 2012",
+   "effect": "Tags weak synapses for elimination."
+  },
+  "CX3CR1": {
+   "role": "microglial_engulfment",
+   "age": "infancy",
+   "evidence": "mouse",
+   "source": "Paolicelli et al. 2011",
+   "effect": "Microglial fractalkine receptor: sets the engulfment rate of tagged synapses."
+  },
+  "PCDHGC3": {
+   "role": "self_avoidance",
+   "age": "early_mid_fetal",
+   "evidence": "mouse",
+   "source": "Lefebvre et al. 2012",
+   "effect": "Clustered protocadherin self-recognition: a neuron's axon avoids its own dendrites, so no autapses form."
+  },
+  "CDH8": {
+   "role": "circuit_adhesion",
+   "age": "late_mid_fetal",
+   "evidence": "mouse",
+   "source": "Friedman et al. 2015",
+   "effect": "Cadherin-8 matching between corticostriatal neurons and striatal targets raises synapse formation on that projection."
+  },
+  "BDNF": {
+   "role": "activity_gain",
+   "age": "infancy",
+   "evidence": "mouse",
+   "source": "Huang et al. 1999; Hensch 2005",
+   "effect": "Activity-dependent strengthening: scales the developmental Hebbian rate."
+  },
+  "ARHGAP11B": {
+   "role": "progenitor_amplification",
+   "age": "early_mid_fetal",
+   "evidence": "human",
+   "source": "Florio et al. 2015",
+   "effect": "Human-specific basal-progenitor amplification: enlarges the upper-layer (L2/3) share."
+  },
+  "SRGAP2": {
+   "role": "spine_maturation",
+   "age": "late_fetal",
+   "evidence": "mouse",
+   "source": "Charrier et al. 2012",
+   "effect": "Ancestral SRGAP2 speeds spine maturation and limits spine density."
+  },
+  "SRGAP2C": {
+   "role": "spine_neoteny",
+   "age": "late_fetal",
+   "brainspan_symbol": "SRGAP2P1",
+   "evidence": "human",
+   "source": "Charrier et al. 2012; Dennis et al. 2012",
+   "effect": "Human-specific paralog that inhibits SRGAP2: raises adult cortical synapse density. Annotated SRGAP2P1 in BrainSpan's Gencode v10."
+  }
+ },
+ "populations": {
+  "retina_map": {
+   "structure": "MD",
+   "kind": "input",
+   "labels": "retinotopic",
+   "note": "V3 feature map (8x8xfilters), each feature at its visual-field position. Thalamic relay expression stands in for LGN, which BrainSpan does not sample."
+  },
+  "cochlea": {
+   "structure": "MD",
+   "kind": "input",
+   "labels": "tonotopic",
+   "note": "Auditory tokens. The articulatory mel band carries cochlear frequency; the symbolic bands are diffuse. Thalamic expression stands in for MGN."
+  },
+  "v3": {
+   "structure": "V1C",
+   "kind": "cortex"
+  },
+  "a1": {
+   "structure": "A1C",
+   "kind": "cortex"
+  },
+  "wernicke": {
+   "structure": "STC",
+   "kind": "cortex"
+  },
+  "vwfa": {
+   "structure": "ITC",
+   "kind": "cortex"
+  },
+  "parietal": {
+   "structure": "IPC",
+   "kind": "cortex"
+  },
+  "pfc1": {
+   "structure": "MFC",
+   "kind": "cortex"
+  },
+  "pfc2": {
+   "structure": "DFC",
+   "kind": "cortex"
+  },
+  "pfc3": {
+   "structure": "OFC",
+   "kind": "cortex"
+  },
+  "broca": {
+   "structure": "VFC",
+   "kind": "cortex"
+  },
+  "motor_strip": {
+   "structure": "M1C",
+   "kind": "cortex"
+  },
+  "hippocampus": {
+   "structure": "HIP",
+   "kind": "nucleus"
+  },
+  "amygdala": {
+   "structure": "AMY",
+   "kind": "nucleus"
+  },
+  "striatum": {
+   "structure": "STR",
+   "kind": "nucleus"
+  },
+  "cerebellum": {
+   "structure": "CBC",
+   "kind": "nucleus"
+  }
+ },
+ "laminar_rules": {
+  "layers": [
+   "L6",
+   "L5",
+   "L4",
+   "L23"
+  ],
+  "origin": {
+   "feedforward": {
+    "L6": 250,
+    "L5": 450,
+    "L4": 300,
+    "L23": 1000
+   },
+   "feedback": {
+    "L6": 1000,
+    "L5": 800,
+    "L4": 150,
+    "L23": 350
+   },
+   "local": {
+    "L6": 700,
+    "L5": 800,
+    "L4": 900,
+    "L23": 1000
+   },
+   "corticostriatal": {
+    "L6": 300,
+    "L5": 1000,
+    "L4": 150,
+    "L23": 400
+   },
+   "corticopontine": {
+    "L6": 200,
+    "L5": 1000,
+    "L4": 100,
+    "L23": 150
+   },
+   "thalamocortical": {
+    "L6": 1000,
+    "L5": 1000,
+    "L4": 1000,
+    "L23": 1000
+   },
+   "nuclear": {
+    "L6": 1000,
+    "L5": 1000,
+    "L4": 1000,
+    "L23": 1000
+   }
+  },
+  "target": {
+   "feedforward": {
+    "L6": 300,
+    "L5": 450,
+    "L4": 1000,
+    "L23": 600
+   },
+   "thalamocortical": {
+    "L6": 450,
+    "L5": 350,
+    "L4": 1000,
+    "L23": 300
+   },
+   "feedback": {
+    "L6": 900,
+    "L5": 500,
+    "L4": 200,
+    "L23": 1000
+   },
+   "local": {
+    "L6": 800,
+    "L5": 900,
+    "L4": 800,
+    "L23": 1000
+   },
+   "nuclear": {
+    "L6": 700,
+    "L5": 700,
+    "L4": 1000,
+    "L23": 700
+   },
+   "corticostriatal": {
+    "L6": 1000,
+    "L5": 1000,
+    "L4": 1000,
+    "L23": 1000
+   },
+   "corticopontine": {
+    "L6": 1000,
+    "L5": 1000,
+    "L4": 1000,
+    "L23": 1000
+   }
+  },
+  "source": "Felleman & Van Essen 1991; Douglas & Martin 2004; Harris & Shepherd 2015. Permille preference of a projection class for each fate (origin) or depth (target). evidence=guess for the exact values."
+ },
+ "projections": [
+  {
+   "layer": "visual.dense",
+   "post": "v3",
+   "class": "thalamocortical",
+   "sources": [
+    {
+     "pop": "retina_map",
+     "route": "chiasm"
+    }
+   ],
+   "density": 200,
+   "branches": 3,
+   "lambda": 120,
+   "topography": 950,
+   "commissural": 0
+  },
+  {
+   "layer": "temporal.primary_auditory",
+   "post": "a1",
+   "class": "thalamocortical",
+   "sources": [
+    {
+     "pop": "cochlea",
+     "route": "bilateral"
+    }
+   ],
+   "density": 200,
+   "branches": 3,
+   "lambda": 120,
+   "topography": 900,
+   "commissural": 0
+  },
+  {
+   "layer": "temporal.wernickes_area",
+   "post": "wernicke",
+   "class": "feedforward",
+   "sources": [
+    {
+     "pop": "a1",
+     "route": "ipsilateral"
+    }
+   ],
+   "density": 200,
+   "branches": 3,
+   "lambda": 130,
+   "topography": 600,
+   "commissural": 100
+  },
+  {
+   "layer": "temporal.wernickes_area.recurrent",
+   "post": "wernicke",
+   "class": "local",
+   "sources": [
+    {
+     "pop": "wernicke",
+     "route": "local"
+    }
+   ],
+   "density": 180,
+   "branches": 2,
+   "lambda": 100,
+   "topography": 700,
+   "commissural": 200
+  },
+  {
+   "layer": "vwfa",
+   "post": "vwfa",
+   "class": "feedforward",
+   "sources": [
+    {
+     "pop": "v3",
+     "route": "ipsilateral"
+    }
+   ],
+   "density": 200,
+   "branches": 3,
+   "lambda": 130,
+   "topography": 600,
+   "commissural": 100
+  },
+  {
+   "layer": "parietal",
+   "post": "parietal",
+   "class": "feedforward",
+   "sources": [
+    {
+     "pop": "v3",
+     "route": "ipsilateral"
+    },
+    {
+     "pop": "wernicke",
+     "route": "ipsilateral"
+    }
+   ],
+   "density": 200,
+   "branches": 3,
+   "lambda": 130,
+   "topography": 500,
+   "commissural": 100
+  },
+  {
+   "layer": "parietal.recurrent",
+   "post": "parietal",
+   "class": "local",
+   "sources": [
+    {
+     "pop": "parietal",
+     "route": "local"
+    }
+   ],
+   "density": 180,
+   "branches": 2,
+   "lambda": 100,
+   "topography": 700,
+   "commissural": 250
+  },
+  {
+   "layer": "hippocampus",
+   "post": "hippocampus",
+   "class": "nuclear",
+   "sources": [
+    {
+     "pop": "parietal",
+     "route": "ipsilateral"
+    }
+   ],
+   "density": 220,
+   "branches": 3,
+   "lambda": 120,
+   "topography": 300,
+   "commissural": 0
+  },
+  {
+   "layer": "hippocampus.recurrent",
+   "post": "hippocampus",
+   "class": "local",
+   "sources": [
+    {
+     "pop": "hippocampus",
+     "route": "local"
+    }
+   ],
+   "density": 180,
+   "branches": 3,
+   "lambda": 100,
+   "topography": 200,
+   "commissural": 120
+  },
+  {
+   "layer": "executive.layer1",
+   "post": "pfc1",
+   "class": "feedforward",
+   "sources": [
+    {
+     "pop": "hippocampus",
+     "route": "ipsilateral"
+    }
+   ],
+   "density": 200,
+   "branches": 3,
+   "lambda": 130,
+   "topography": 300,
+   "commissural": 0
+  },
+  {
+   "layer": "executive.layer2",
+   "post": "pfc2",
+   "class": "feedforward",
+   "sources": [
+    {
+     "pop": "pfc1",
+     "route": "ipsilateral"
+    }
+   ],
+   "density": 200,
+   "branches": 3,
+   "lambda": 130,
+   "topography": 500,
+   "commissural": 150
+  },
+  {
+   "layer": "executive.layer2.recurrent",
+   "post": "pfc2",
+   "class": "local",
+   "sources": [
+    {
+     "pop": "pfc2",
+     "route": "local"
+    }
+   ],
+   "density": 180,
+   "branches": 2,
+   "lambda": 100,
+   "topography": 700,
+   "commissural": 250
+  },
+  {
+   "layer": "executive.layer3",
+   "post": "pfc3",
+   "class": "feedforward",
+   "sources": [
+    {
+     "pop": "pfc2",
+     "route": "ipsilateral"
+    }
+   ],
+   "density": 200,
+   "branches": 3,
+   "lambda": 130,
+   "topography": 500,
+   "commissural": 150
+  },
+  {
+   "layer": "amygdala",
+   "post": "amygdala",
+   "class": "nuclear",
+   "sources": [
+    {
+     "pop": "v3",
+     "route": "ipsilateral"
+    },
+    {
+     "pop": "wernicke",
+     "route": "ipsilateral"
+    }
+   ],
+   "density": 220,
+   "branches": 2,
+   "lambda": 120,
+   "topography": 200,
+   "commissural": 0
+  },
+  {
+   "layer": "basal_ganglia",
+   "post": "striatum",
+   "class": "corticostriatal",
+   "sources": [
+    {
+     "pop": "pfc3",
+     "route": "ipsilateral"
+    }
+   ],
+   "density": 220,
+   "branches": 3,
+   "lambda": 120,
+   "topography": 600,
+   "commissural": 0
+  },
+  {
+   "layer": "broca",
+   "post": "broca",
+   "class": "nuclear",
+   "sources": [
+    {
+     "pop": "striatum",
+     "route": "ipsilateral"
+    }
+   ],
+   "density": 220,
+   "branches": 3,
+   "lambda": 120,
+   "topography": 400,
+   "commissural": 0
+  },
+  {
+   "layer": "cerebellum",
+   "post": "cerebellum",
+   "class": "corticopontine",
+   "sources": [
+    {
+     "pop": "broca",
+     "route": "pontine",
+     "offset": "cerebellum_band_low"
+    }
+   ],
+   "density": 200,
+   "branches": 3,
+   "lambda": 120,
+   "topography": 600,
+   "commissural": 950
+  },
+  {
+   "layer": "motor_strip.dense",
+   "post": "motor_strip",
+   "class": "feedforward",
+   "sources": [
+    {
+     "pop": "pfc3",
+     "route": "ipsilateral"
+    }
+   ],
+   "density": 200,
+   "branches": 3,
+   "lambda": 130,
+   "topography": 300,
+   "commissural": 100
+  }
+ ],
+ "projections_note": "The first genome: today's hand-designed region graph (brain/connectome.py) written as growth rules. Each projection names its connectome layer, its class (laminar_rules), how many terminal branches each axon makes, the arbor length constant lambda (sheet units), topographic precision (permille), the share of axons that are commissural (permille) and the adult synapse density (permille of all possible pairs). Densities are scaled up from the ~10% of real local cortex because these populations are 10^4-10^6 times smaller than real areas; evidence=guess. Not grown: the phoneme articulator (its weights are the analytic articulation prior, an innate map), the preSMA and lexical-context projections (plain matrices with no structural mask), and the imagery deconvolutions.",
+ "conv_footprints": {
+  "visual.conv1": {
+   "kernel": 7,
+   "radius_min": 200,
+   "radius_max": 360
+  },
+  "visual.conv2": {
+   "kernel": 5,
+   "radius_min": 150,
+   "radius_max": 260
+  },
+  "visual.conv3": {
+   "kernel": 3,
+   "radius_min": 100,
+   "radius_max": 150
+  },
+  "note": "Each filter's dendritic field, in hundredths of a kernel tap, drawn per filter. Taps outside the field get no synapse. evidence=guess, after the growth of receptive-field size along the visual hierarchy (Hubel & Wiesel 1962)."
+ },
+ "development": {
+  "overproduction": 1600,
+  "synaptogenesis_substeps": 4,
+  "descent_steps": 48,
+  "descent_noise_base": 15,
+  "descent_noise_scale": 600,
+  "branch_spread": 120,
+  "crossing": {
+   "steps": 96,
+   "base_speed": 3,
+   "attract_gain": 60,
+   "netrin_width": 600,
+   "slit_width": 70,
+   "slit_gain": 110,
+   "jitter": 8
+  },
+  "waves": {
+   "count": 32,
+   "retina_radius_min": 150,
+   "retina_radius_max": 330,
+   "cochlea_width_min": 60,
+   "cochlea_width_max": 160,
+   "level": 256
+  },
+  "activity": {
+   "threshold": 12,
+   "gain": 640,
+   "eta": 48,
+   "strength_init": 128,
+   "strength_max": 255
+  },
+  "pruning": {
+   "tag_threshold": 104,
+   "passes": 4,
+   "engulf": 420
+  },
+  "handoff_age_days": 180,
+  "source": "Synapse overproduction then elimination (Huttenlocher & Dabholkar 1997); spontaneous retinal and cochlear activity (Katz & Shatz 1996; Kirkby et al. 2013; Tritsch et al. 2007); complement tagging and microglial engulfment (Stevens et al. 2007; Schafer et al. 2012). Rates are evidence=guess."
+ },
+ "structural": {
+  "eta": 400,
+  "growth_rate": 2,
+  "new_weight_scale": 100,
+  "lambda": 70,
+  "source": "Butz & van Ooyen 2013: each neuron grows synaptic elements while its activity is between eta*epsilon and its set point epsilon and retracts them outside that band; vacant axonal and dendritic elements pair up by proximity. Rates are evidence=guess."
+ },
+ "knockout_expectations": {
+  "RELN": "Layers fill outside-in (D'Arcangelo et al. 1995).",
+  "ROBO3": "Hindbrain (pontine) axons fail to cross the midline (Jen et al. 2004).",
+  "DCC": "Commissural crossing collapses with incomplete penetrance (Srour et al. 2010; Marsh et al. 2017).",
+  "EMX2": "The visual area shrinks and frontal areas grow (Bishop et al. 2000).",
+  "FOXP2": "Articulation is worse after the same calibration (Lai et al. 2001)."
+ },
+ "order": {
+  "structures": [
+   "OFC",
+   "DFC",
+   "VFC",
+   "MFC",
+   "M1C",
+   "S1C",
+   "IPC",
+   "A1C",
+   "STC",
+   "ITC",
+   "V1C",
+   "STR",
+   "HIP",
+   "AMY",
+   "CBC",
+   "MD",
+   "URL"
+  ],
+  "populations": [
+   "retina_map",
+   "cochlea",
+   "v3",
+   "a1",
+   "wernicke",
+   "vwfa",
+   "parietal",
+   "pfc1",
+   "pfc2",
+   "pfc3",
+   "broca",
+   "motor_strip",
+   "hippocampus",
+   "amygdala",
+   "striatum",
+   "cerebellum"
+  ],
+  "genes": [
+   "EMX2",
+   "PAX6",
+   "SP8",
+   "NR2F1",
+   "FGF8",
+   "NTN1",
+   "DCC",
+   "SLIT2",
+   "ROBO1",
+   "ROBO3",
+   "EPHA4",
+   "EFNA5",
+   "EPHA7",
+   "EFNA2",
+   "RELN",
+   "DAB1",
+   "TBR1",
+   "BCL11B",
+   "FEZF2",
+   "RORB",
+   "CUX2",
+   "SATB2",
+   "FOXP2",
+   "GAP43",
+   "L1CAM",
+   "C1QA",
+   "C3",
+   "CX3CR1",
+   "PCDHGC3",
+   "CDH8",
+   "BDNF",
+   "ARHGAP11B",
+   "SRGAP2",
+   "SRGAP2C"
+  ],
+  "conv_footprints": [
+   "visual.conv1",
+   "visual.conv2",
+   "visual.conv3"
+  ]
+ },
+ "expression": {
+  "EMX2": {
+   "OFC": [
+    3006,
+    2188,
+    1953,
+    2200,
+    2826,
+    2909,
+    2982,
+    1935
+   ],
+   "DFC": [
+    2949,
+    2118,
+    2103,
+    3174,
+    2546,
+    2457,
+    2919,
+    1801
+   ],
+   "VFC": [
+    1999,
+    1673,
+    2232,
+    2653,
+    3039,
+    2655,
+    2756,
+    1614
+   ],
+   "MFC": [
+    3585,
+    2593,
+    2227,
+    2492,
+    2393,
+    2776,
+    3179,
+    1869
+   ],
+   "M1C": [
+    2848,
+    1498,
+    2106,
+    2963,
+    3320,
+    2452,
+    2603,
+    1771
+   ],
+   "S1C": [
+    2807,
+    1502,
+    1845,
+    2807,
+    1686,
+    2823,
+    2722,
+    1765
+   ],
+   "IPC": [
+    2702,
+    1597,
+    1627,
+    2367,
+    1866,
+    2758,
+    2589,
+    1661
+   ],
+   "A1C": [
+    2125,
+    1572,
+    1536,
+    3455,
+    3369,
+    2433,
+    2687,
+    1763
+   ],
+   "STC": [
+    2843,
+    2056,
+    1376,
+    3111,
+    2632,
+    2796,
+    2452,
+    1601
+   ],
+   "ITC": [
+    2618,
+    2063,
+    1577,
+    1725,
+    2791,
+    2999,
+    2609,
+    2191
+   ],
+   "V1C": [
+    3624,
+    2849,
+    2084,
+    3422,
+    2123,
+    2838,
+    2936,
+    1446
+   ],
+   "STR": [
+    1535,
+    851,
+    1689,
+    3131,
+    2252,
+    2658,
+    2388,
+    2516
+   ],
+   "HIP": [
+    5174,
+    4118,
+    3877,
+    3489,
+    3109,
+    2898,
+    3236,
+    2275
+   ],
+   "AMY": [
+    2283,
+    2797,
+    3208,
+    3316,
+    2758,
+    2930,
+    2541,
+    2514
+   ],
+   "CBC": [
+    75,
+    178,
+    67,
+    531,
+    125,
+    346,
+    443,
+    236
+   ],
+   "MD": [
+    529,
+    1107,
+    1721,
+    1713,
+    1136,
+    1754,
+    1676,
+    1349
+   ],
+   "URL": [
+    223,
+    223,
+    223,
+    223,
+    223,
+    223,
+    223,
+    223
+   ]
+  },
+  "PAX6": {
+   "OFC": [
+    2263,
+    1815,
+    1093,
+    1538,
+    1664,
+    1307,
+    1351,
+    991
+   ],
+   "DFC": [
+    2215,
+    1219,
+    972,
+    1577,
+    1499,
+    1095,
+    1414,
+    920
+   ],
+   "VFC": [
+    1295,
+    801,
+    1288,
+    1590,
+    1708,
+    1352,
+    1305,
+    844
+   ],
+   "MFC": [
+    2601,
+    1957,
+    1573,
+    1692,
+    1248,
+    1301,
+    1502,
+    1058
+   ],
+   "M1C": [
+    2084,
+    623,
+    1022,
+    1747,
+    1816,
+    1406,
+    1059,
+    947
+   ],
+   "S1C": [
+    2086,
+    593,
+    772,
+    1655,
+    947,
+    1218,
+    1108,
+    866
+   ],
+   "IPC": [
+    1899,
+    717,
+    841,
+    1263,
+    1724,
+    1456,
+    1120,
+    848
+   ],
+   "A1C": [
+    1291,
+    1010,
+    708,
+    1909,
+    1854,
+    1227,
+    1239,
+    823
+   ],
+   "STC": [
+    1999,
+    1347,
+    704,
+    1916,
+    1379,
+    1418,
+    1065,
+    795
+   ],
+   "ITC": [
+    1929,
+    1180,
+    863,
+    912,
+    1397,
+    1603,
+    1178,
+    1096
+   ],
+   "V1C": [
+    2369,
+    1956,
+    953,
+    1607,
+    785,
+    1320,
+    1287,
+    604
+   ],
+   "STR": [
+    1886,
+    1001,
+    1286,
+    1966,
+    1231,
+    1197,
+    1274,
+    1266
+   ],
+   "HIP": [
+    3084,
+    2602,
+    2110,
+    2527,
+    1899,
+    1344,
+    1379,
+    1271
+   ],
+   "AMY": [
+    3018,
+    2806,
+    2495,
+    2080,
+    1694,
+    1609,
+    1401,
+    1427
+   ],
+   "CBC": [
+    3039,
+    3930,
+    4035,
+    4630,
+    4316,
+    3967,
+    3747,
+    3631
+   ],
+   "MD": [
+    1595,
+    955,
+    1135,
+    1409,
+    807,
+    949,
+    867,
+    741
+   ],
+   "URL": [
+    2394,
+    2394,
+    2394,
+    2394,
+    2394,
+    2394,
+    2394,
+    2394
+   ]
+  },
+  "SP8": {
+   "OFC": [
+    2420,
+    1967,
+    1113,
+    1038,
+    634,
+    444,
+    539,
+    608
+   ],
+   "DFC": [
+    2089,
+    1274,
+    1436,
+    337,
+    616,
+    371,
+    659,
+    440
+   ],
+   "VFC": [
+    1445,
+    1177,
+    1515,
+    911,
+    740,
+    383,
+    601,
+    444
+   ],
+   "MFC": [
+    2671,
+    1526,
+    1401,
+    1046,
+    841,
+    512,
+    630,
+    477
+   ],
+   "M1C": [
+    1782,
+    832,
+    1331,
+    723,
+    790,
+    396,
+    294,
+    459
+   ],
+   "S1C": [
+    1656,
+    707,
+    1079,
+    329,
+    785,
+    366,
+    386,
+    453
+   ],
+   "IPC": [
+    1373,
+    777,
+    1153,
+    1038,
+    865,
+    332,
+    549,
+    410
+   ],
+   "A1C": [
+    936,
+    1290,
+    1316,
+    491,
+    756,
+    435,
+    512,
+    551
+   ],
+   "STC": [
+    1548,
+    1603,
+    1437,
+    1134,
+    703,
+    415,
+    422,
+    500
+   ],
+   "ITC": [
+    2143,
+    1461,
+    1292,
+    1472,
+    661,
+    490,
+    540,
+    670
+   ],
+   "V1C": [
+    1578,
+    1087,
+    1179,
+    607,
+    733,
+    331,
+    374,
+    377
+   ],
+   "STR": [
+    1620,
+    1282,
+    1335,
+    1005,
+    152,
+    72,
+    42,
+    43
+   ],
+   "HIP": [
+    2140,
+    2065,
+    1739,
+    1058,
+    628,
+    272,
+    264,
+    372
+   ],
+   "AMY": [
+    3494,
+    2909,
+    3088,
+    682,
+    728,
+    408,
+    378,
+    506
+   ],
+   "CBC": [
+    0,
+    27,
+    14,
+    79,
+    9,
+    0,
+    14,
+    3
+   ],
+   "MD": [
+    537,
+    597,
+    281,
+    25,
+    7,
+    8,
+    25,
+    48
+   ],
+   "URL": [
+    1057,
+    1057,
+    1057,
+    1057,
+    1057,
+    1057,
+    1057,
+    1057
+   ]
+  },
+  "NR2F1": {
+   "OFC": [
+    2665,
+    3380,
+    4574,
+    5925,
+    4440,
+    3894,
+    4367,
+    4201
+   ],
+   "DFC": [
+    2932,
+    3255,
+    4938,
+    5225,
+    4347,
+    3755,
+    4446,
+    4008
+   ],
+   "VFC": [
+    2781,
+    4126,
+    5406,
+    5635,
+    4691,
+    3908,
+    4202,
+    3958
+   ],
+   "MFC": [
+    2264,
+    3079,
+    4025,
+    5572,
+    4766,
+    3651,
+    4055,
+    4061
+   ],
+   "M1C": [
+    3666,
+    3600,
+    4648,
+    5492,
+    4633,
+    3777,
+    3703,
+    3774
+   ],
+   "S1C": [
+    4057,
+    4002,
+    5022,
+    5872,
+    4351,
+    3877,
+    3972,
+    3989
+   ],
+   "IPC": [
+    4825,
+    4896,
+    4791,
+    6025,
+    4598,
+    4024,
+    4290,
+    4127
+   ],
+   "A1C": [
+    5540,
+    5743,
+    5945,
+    5652,
+    4880,
+    4350,
+    4234,
+    4226
+   ],
+   "STC": [
+    5757,
+    5931,
+    6250,
+    6606,
+    4632,
+    4339,
+    4309,
+    4388
+   ],
+   "ITC": [
+    6332,
+    5913,
+    5702,
+    6269,
+    4857,
+    4302,
+    4368,
+    4302
+   ],
+   "V1C": [
+    5517,
+    5630,
+    5893,
+    5350,
+    4894,
+    4352,
+    4494,
+    4338
+   ],
+   "STR": [
+    4498,
+    3625,
+    3704,
+    4145,
+    3411,
+    2901,
+    2729,
+    2952
+   ],
+   "HIP": [
+    6682,
+    6080,
+    5496,
+    5868,
+    5143,
+    3513,
+    4110,
+    3841
+   ],
+   "AMY": [
+    7198,
+    6630,
+    6493,
+    5317,
+    5367,
+    4281,
+    4462,
+    4071
+   ],
+   "CBC": [
+    6422,
+    6098,
+    4757,
+    5767,
+    4982,
+    4595,
+    4295,
+    4196
+   ],
+   "MD": [
+    6247,
+    6156,
+    5935,
+    5084,
+    4439,
+    4425,
+    4544,
+    4427
+   ],
+   "URL": [
+    7655,
+    7655,
+    7655,
+    7655,
+    7655,
+    7655,
+    7655,
+    7655
+   ]
+  },
+  "FGF8": {
+   "OFC": [
+    0,
+    0,
+    40,
+    55,
+    340,
+    193,
+    240,
+    252
+   ],
+   "DFC": [
+    0,
+    3,
+    76,
+    121,
+    294,
+    260,
+    166,
+    336
+   ],
+   "VFC": [
+    27,
+    40,
+    16,
+    99,
+    111,
+    152,
+    336,
+    271
+   ],
+   "MFC": [
+    14,
+    45,
+    0,
+    113,
+    244,
+    115,
+    255,
+    295
+   ],
+   "M1C": [
+    10,
+    10,
+    16,
+    51,
+    35,
+    340,
+    276,
+    336
+   ],
+   "S1C": [
+    18,
+    10,
+    0,
+    0,
+    122,
+    237,
+    66,
+    324
+   ],
+   "IPC": [
+    0,
+    17,
+    48,
+    0,
+    399,
+    134,
+    287,
+    206
+   ],
+   "A1C": [
+    0,
+    24,
+    23,
+    215,
+    119,
+    202,
+    218,
+    284
+   ],
+   "STC": [
+    10,
+    30,
+    34,
+    0,
+    294,
+    321,
+    233,
+    286
+   ],
+   "ITC": [
+    0,
+    11,
+    14,
+    0,
+    194,
+    167,
+    218,
+    248
+   ],
+   "V1C": [
+    6,
+    16,
+    50,
+    0,
+    254,
+    192,
+    468,
+    385
+   ],
+   "STR": [
+    18,
+    62,
+    117,
+    50,
+    103,
+    77,
+    0,
+    46
+   ],
+   "HIP": [
+    382,
+    18,
+    167,
+    69,
+    165,
+    145,
+    198,
+    422
+   ],
+   "AMY": [
+    22,
+    28,
+    0,
+    212,
+    202,
+    124,
+    245,
+    148
+   ],
+   "CBC": [
+    454,
+    894,
+    748,
+    301,
+    59,
+    0,
+    0,
+    18
+   ],
+   "MD": [
+    40,
+    161,
+    158,
+    0,
+    54,
+    70,
+    0,
+    70
+   ],
+   "URL": [
+    227,
+    227,
+    227,
+    227,
+    227,
+    227,
+    227,
+    227
+   ]
+  },
+  "NTN1": {
+   "OFC": [
+    1809,
+    1971,
+    1483,
+    2008,
+    2015,
+    1669,
+    1522,
+    1118
+   ],
+   "DFC": [
+    1459,
+    1814,
+    1373,
+    2226,
+    1738,
+    1441,
+    1485,
+    883
+   ],
+   "VFC": [
+    2009,
+    2032,
+    1486,
+    2088,
+    2508,
+    1500,
+    1483,
+    1040
+   ],
+   "MFC": [
+    1816,
+    1860,
+    1556,
+    1964,
+    1404,
+    1446,
+    1643,
+    1079
+   ],
+   "M1C": [
+    1738,
+    1572,
+    1491,
+    2861,
+    2500,
+    1607,
+    1350,
+    932
+   ],
+   "S1C": [
+    1477,
+    1527,
+    1315,
+    2244,
+    1303,
+    1661,
+    1561,
+    895
+   ],
+   "IPC": [
+    1135,
+    1134,
+    1116,
+    2019,
+    1460,
+    1722,
+    1436,
+    965
+   ],
+   "A1C": [
+    1327,
+    1478,
+    1319,
+    2455,
+    2234,
+    1513,
+    1249,
+    934
+   ],
+   "STC": [
+    1775,
+    1162,
+    1254,
+    1267,
+    1766,
+    1574,
+    1360,
+    1003
+   ],
+   "ITC": [
+    1350,
+    1156,
+    1268,
+    1905,
+    1524,
+    1713,
+    1373,
+    1012
+   ],
+   "V1C": [
+    753,
+    857,
+    854,
+    1953,
+    1704,
+    1653,
+    1565,
+    772
+   ],
+   "STR": [
+    4554,
+    5369,
+    4956,
+    3096,
+    2862,
+    1960,
+    1458,
+    1517
+   ],
+   "HIP": [
+    1130,
+    1740,
+    1631,
+    2575,
+    2277,
+    1701,
+    1807,
+    1388
+   ],
+   "AMY": [
+    2231,
+    2318,
+    1949,
+    2581,
+    2971,
+    1831,
+    1773,
+    1290
+   ],
+   "CBC": [
+    1834,
+    2811,
+    3109,
+    3312,
+    1741,
+    1536,
+    1554,
+    1577
+   ],
+   "MD": [
+    2204,
+    1934,
+    1606,
+    2626,
+    1389,
+    2265,
+    2517,
+    1664
+   ],
+   "URL": [
+    3094,
+    3094,
+    3094,
+    3094,
+    3094,
+    3094,
+    3094,
+    3094
+   ]
+  },
+  "DCC": {
+   "OFC": [
+    4340,
+    3584,
+    2427,
+    1612,
+    1476,
+    1113,
+    1336,
+    1582
+   ],
+   "DFC": [
+    4324,
+    3617,
+    2246,
+    1185,
+    1490,
+    1107,
+    1447,
+    1601
+   ],
+   "VFC": [
+    4237,
+    3389,
+    2268,
+    1361,
+    1516,
+    1099,
+    1234,
+    1648
+   ],
+   "MFC": [
+    4369,
+    3592,
+    2663,
+    1395,
+    1448,
+    1011,
+    1195,
+    1386
+   ],
+   "M1C": [
+    4435,
+    3797,
+    2197,
+    1499,
+    1422,
+    1091,
+    1071,
+    1258
+   ],
+   "S1C": [
+    4435,
+    3692,
+    2149,
+    1369,
+    1129,
+    1005,
+    1221,
+    1330
+   ],
+   "IPC": [
+    4688,
+    3609,
+    1946,
+    1854,
+    1413,
+    1127,
+    1433,
+    1691
+   ],
+   "A1C": [
+    4366,
+    2752,
+    1397,
+    1372,
+    1278,
+    1334,
+    1093,
+    1334
+   ],
+   "STC": [
+    4811,
+    2666,
+    1381,
+    2796,
+    1501,
+    1198,
+    1338,
+    1612
+   ],
+   "ITC": [
+    4398,
+    3549,
+    1978,
+    1595,
+    1664,
+    1246,
+    1338,
+    1491
+   ],
+   "V1C": [
+    5078,
+    4097,
+    2184,
+    1021,
+    1546,
+    1040,
+    1089,
+    1476
+   ],
+   "STR": [
+    4061,
+    4236,
+    3551,
+    1494,
+    2186,
+    1822,
+    2335,
+    1898
+   ],
+   "HIP": [
+    4297,
+    4094,
+    3599,
+    1143,
+    1999,
+    1751,
+    1516,
+    1657
+   ],
+   "AMY": [
+    3616,
+    3139,
+    2610,
+    1320,
+    1611,
+    1290,
+    1346,
+    1124
+   ],
+   "CBC": [
+    5277,
+    3836,
+    4209,
+    1256,
+    1094,
+    553,
+    478,
+    444
+   ],
+   "MD": [
+    3476,
+    2487,
+    1935,
+    1035,
+    907,
+    796,
+    1044,
+    473
+   ],
+   "URL": [
+    4405,
+    4405,
+    4405,
+    4405,
+    4405,
+    4405,
+    4405,
+    4405
+   ]
+  },
+  "SLIT2": {
+   "OFC": [
+    1203,
+    1232,
+    1894,
+    2365,
+    1990,
+    1821,
+    2212,
+    2569
+   ],
+   "DFC": [
+    708,
+    1145,
+    2118,
+    1577,
+    2286,
+    1822,
+    2244,
+    2492
+   ],
+   "VFC": [
+    437,
+    1020,
+    1996,
+    1861,
+    2297,
+    1750,
+    2246,
+    2644
+   ],
+   "MFC": [
+    2415,
+    1251,
+    1621,
+    2137,
+    2939,
+    1543,
+    1891,
+    2604
+   ],
+   "M1C": [
+    597,
+    869,
+    1579,
+    1839,
+    2135,
+    1922,
+    1990,
+    2535
+   ],
+   "S1C": [
+    580,
+    829,
+    1754,
+    2004,
+    2543,
+    1644,
+    2182,
+    2555
+   ],
+   "IPC": [
+    746,
+    864,
+    1541,
+    2391,
+    2399,
+    1754,
+    2266,
+    2509
+   ],
+   "A1C": [
+    1250,
+    1142,
+    1425,
+    1683,
+    1933,
+    2015,
+    1994,
+    2516
+   ],
+   "STC": [
+    1307,
+    1226,
+    1583,
+    2410,
+    2426,
+    1723,
+    2158,
+    2559
+   ],
+   "ITC": [
+    1513,
+    1509,
+    2272,
+    2693,
+    2562,
+    1675,
+    2180,
+    2379
+   ],
+   "V1C": [
+    888,
+    825,
+    1690,
+    1604,
+    3086,
+    1863,
+    2033,
+    2633
+   ],
+   "STR": [
+    1187,
+    1123,
+    1393,
+    913,
+    1940,
+    1778,
+    2397,
+    2112
+   ],
+   "HIP": [
+    3401,
+    2716,
+    2780,
+    1406,
+    2247,
+    1800,
+    1937,
+    2162
+   ],
+   "AMY": [
+    2963,
+    2072,
+    2012,
+    969,
+    1719,
+    1473,
+    1843,
+    1999
+   ],
+   "CBC": [
+    2734,
+    3436,
+    2017,
+    1045,
+    383,
+    274,
+    345,
+    311
+   ],
+   "MD": [
+    1364,
+    1400,
+    982,
+    805,
+    2130,
+    1477,
+    1770,
+    1548
+   ],
+   "URL": [
+    3529,
+    3529,
+    3529,
+    3529,
+    3529,
+    3529,
+    3529,
+    3529
+   ]
+  },
+  "ROBO1": {
+   "OFC": [
+    5626,
+    5521,
+    5021,
+    4105,
+    3489,
+    2334,
+    2258,
+    2314
+   ],
+   "DFC": [
+    5433,
+    5631,
+    4846,
+    3085,
+    3292,
+    2083,
+    2425,
+    2143
+   ],
+   "VFC": [
+    5741,
+    5397,
+    5024,
+    3491,
+    3671,
+    2106,
+    2245,
+    2202
+   ],
+   "MFC": [
+    5462,
+    5562,
+    4988,
+    4053,
+    3360,
+    2254,
+    2425,
+    2345
+   ],
+   "M1C": [
+    5694,
+    5490,
+    4466,
+    3315,
+    3481,
+    2434,
+    2007,
+    2085
+   ],
+   "S1C": [
+    5309,
+    5202,
+    4436,
+    3047,
+    2792,
+    2090,
+    1995,
+    1995
+   ],
+   "IPC": [
+    4898,
+    4654,
+    4367,
+    3671,
+    2977,
+    2314,
+    2273,
+    2129
+   ],
+   "A1C": [
+    4702,
+    4878,
+    4529,
+    3458,
+    3385,
+    2361,
+    2013,
+    2029
+   ],
+   "STC": [
+    4750,
+    4628,
+    4563,
+    3812,
+    3121,
+    2357,
+    2149,
+    2229
+   ],
+   "ITC": [
+    4332,
+    4744,
+    5512,
+    4070,
+    3499,
+    2569,
+    2438,
+    2428
+   ],
+   "V1C": [
+    3931,
+    4058,
+    3535,
+    2523,
+    2710,
+    1915,
+    1898,
+    1712
+   ],
+   "STR": [
+    5792,
+    5984,
+    5590,
+    3584,
+    3488,
+    2620,
+    3152,
+    2871
+   ],
+   "HIP": [
+    3719,
+    4652,
+    4412,
+    3102,
+    3465,
+    2434,
+    2343,
+    2559
+   ],
+   "AMY": [
+    5084,
+    5074,
+    5558,
+    3166,
+    3621,
+    2677,
+    2838,
+    2761
+   ],
+   "CBC": [
+    4018,
+    3902,
+    4187,
+    3842,
+    3398,
+    2817,
+    2438,
+    2402
+   ],
+   "MD": [
+    5521,
+    4715,
+    4207,
+    3522,
+    4429,
+    3032,
+    3088,
+    3227
+   ],
+   "URL": [
+    4345,
+    4345,
+    4345,
+    4345,
+    4345,
+    4345,
+    4345,
+    4345
+   ]
+  },
+  "ROBO3": {
+   "OFC": [
+    608,
+    606,
+    693,
+    2568,
+    1467,
+    1308,
+    1424,
+    1246
+   ],
+   "DFC": [
+    560,
+    532,
+    904,
+    2087,
+    1362,
+    1129,
+    1288,
+    1095
+   ],
+   "VFC": [
+    356,
+    584,
+    986,
+    2866,
+    1748,
+    1276,
+    1440,
+    1235
+   ],
+   "MFC": [
+    792,
+    790,
+    1042,
+    2699,
+    1013,
+    1223,
+    1556,
+    1053
+   ],
+   "M1C": [
+    514,
+    404,
+    780,
+    2812,
+    1620,
+    1076,
+    1373,
+    1248
+   ],
+   "S1C": [
+    497,
+    449,
+    805,
+    2499,
+    724,
+    1316,
+    1401,
+    1270
+   ],
+   "IPC": [
+    456,
+    475,
+    739,
+    2070,
+    830,
+    1134,
+    1236,
+    1025
+   ],
+   "A1C": [
+    362,
+    669,
+    774,
+    1920,
+    1767,
+    1064,
+    1259,
+    1224
+   ],
+   "STC": [
+    489,
+    847,
+    1095,
+    1620,
+    1216,
+    1066,
+    1199,
+    1093
+   ],
+   "ITC": [
+    585,
+    842,
+    1208,
+    2190,
+    1298,
+    1158,
+    1326,
+    982
+   ],
+   "V1C": [
+    523,
+    798,
+    925,
+    2172,
+    785,
+    1276,
+    1536,
+    1235
+   ],
+   "STR": [
+    864,
+    996,
+    1308,
+    2982,
+    1034,
+    969,
+    768,
+    1270
+   ],
+   "HIP": [
+    893,
+    1551,
+    1463,
+    3241,
+    1532,
+    1218,
+    1582,
+    1387
+   ],
+   "AMY": [
+    533,
+    998,
+    1258,
+    3128,
+    1854,
+    1208,
+    1182,
+    1554
+   ],
+   "CBC": [
+    1813,
+    2558,
+    2250,
+    2732,
+    1341,
+    1299,
+    768,
+    879
+   ],
+   "MD": [
+    910,
+    1224,
+    1421,
+    2613,
+    855,
+    1182,
+    1527,
+    1200
+   ],
+   "URL": [
+    3363,
+    3363,
+    3363,
+    3363,
+    3363,
+    3363,
+    3363,
+    3363
+   ]
+  },
+  "EPHA4": {
+   "OFC": [
+    2384,
+    2854,
+    3473,
+    3756,
+    4174,
+    3646,
+    4060,
+    4696
+   ],
+   "DFC": [
+    2816,
+    2955,
+    3690,
+    2712,
+    4249,
+    3719,
+    4350,
+    4725
+   ],
+   "VFC": [
+    2329,
+    3001,
+    3710,
+    3320,
+    3779,
+    3699,
+    4004,
+    4662
+   ],
+   "MFC": [
+    2607,
+    2825,
+    3453,
+    3323,
+    4677,
+    3403,
+    3523,
+    4598
+   ],
+   "M1C": [
+    3088,
+    2863,
+    3119,
+    2957,
+    3774,
+    3860,
+    3581,
+    4259
+   ],
+   "S1C": [
+    3259,
+    2956,
+    3153,
+    3778,
+    4997,
+    3560,
+    3745,
+    4495
+   ],
+   "IPC": [
+    3349,
+    3249,
+    3247,
+    3993,
+    4777,
+    3845,
+    4471,
+    4795
+   ],
+   "A1C": [
+    3221,
+    3338,
+    2897,
+    3321,
+    3767,
+    4120,
+    3716,
+    4300
+   ],
+   "STC": [
+    3557,
+    3433,
+    3108,
+    4105,
+    4430,
+    3860,
+    4172,
+    4717
+   ],
+   "ITC": [
+    3907,
+    3363,
+    3897,
+    3687,
+    4246,
+    3639,
+    4138,
+    4613
+   ],
+   "V1C": [
+    3449,
+    3918,
+    4704,
+    3339,
+    5432,
+    3857,
+    3719,
+    4766
+   ],
+   "STR": [
+    5193,
+    5474,
+    5359,
+    2536,
+    3435,
+    2726,
+    3321,
+    3079
+   ],
+   "HIP": [
+    4413,
+    4786,
+    4907,
+    1938,
+    3603,
+    3707,
+    3264,
+    4005
+   ],
+   "AMY": [
+    4455,
+    4159,
+    3713,
+    2318,
+    2988,
+    3201,
+    4096,
+    3536
+   ],
+   "CBC": [
+    5321,
+    3868,
+    3635,
+    1453,
+    1132,
+    2359,
+    3265,
+    3200
+   ],
+   "MD": [
+    4482,
+    4348,
+    4120,
+    1693,
+    5011,
+    3441,
+    3502,
+    3865
+   ],
+   "URL": [
+    5472,
+    5472,
+    5472,
+    5472,
+    5472,
+    5472,
+    5472,
+    5472
+   ]
+  },
+  "EFNA5": {
+   "OFC": [
+    2670,
+    2700,
+    2945,
+    2832,
+    2573,
+    2477,
+    2741,
+    2661
+   ],
+   "DFC": [
+    2600,
+    2987,
+    2681,
+    2017,
+    2751,
+    2268,
+    2836,
+    2686
+   ],
+   "VFC": [
+    2551,
+    2966,
+    2446,
+    2083,
+    2769,
+    2356,
+    2721,
+    2763
+   ],
+   "MFC": [
+    3177,
+    2794,
+    2935,
+    2567,
+    2750,
+    1817,
+    2477,
+    2653
+   ],
+   "M1C": [
+    2795,
+    3422,
+    2743,
+    2306,
+    2745,
+    2358,
+    2598,
+    2704
+   ],
+   "S1C": [
+    2822,
+    3418,
+    3028,
+    2627,
+    2709,
+    2170,
+    2633,
+    2702
+   ],
+   "IPC": [
+    2845,
+    3299,
+    2908,
+    2505,
+    2458,
+    2133,
+    2814,
+    2794
+   ],
+   "A1C": [
+    2900,
+    2830,
+    3174,
+    2193,
+    2918,
+    2658,
+    2650,
+    2607
+   ],
+   "STC": [
+    2472,
+    2531,
+    2927,
+    2269,
+    2523,
+    2016,
+    2540,
+    2688
+   ],
+   "ITC": [
+    2007,
+    2258,
+    2447,
+    2418,
+    2216,
+    1844,
+    2396,
+    2242
+   ],
+   "V1C": [
+    2643,
+    2741,
+    2401,
+    2236,
+    3026,
+    2694,
+    2685,
+    3088
+   ],
+   "STR": [
+    1864,
+    2167,
+    2492,
+    1745,
+    1796,
+    1424,
+    2001,
+    1588
+   ],
+   "HIP": [
+    1593,
+    1646,
+    1232,
+    892,
+    1306,
+    946,
+    1073,
+    1406
+   ],
+   "AMY": [
+    1501,
+    1972,
+    1256,
+    1094,
+    1434,
+    1382,
+    1735,
+    1756
+   ],
+   "CBC": [
+    2676,
+    2791,
+    3354,
+    2717,
+    2467,
+    1753,
+    1941,
+    1654
+   ],
+   "MD": [
+    2365,
+    2695,
+    3127,
+    1255,
+    2936,
+    1731,
+    1874,
+    1642
+   ],
+   "URL": [
+    3095,
+    3095,
+    3095,
+    3095,
+    3095,
+    3095,
+    3095,
+    3095
+   ]
+  },
+  "EPHA7": {
+   "OFC": [
+    5151,
+    4333,
+    3200,
+    1812,
+    1878,
+    1339,
+    1420,
+    1704
+   ],
+   "DFC": [
+    5612,
+    4296,
+    2828,
+    1382,
+    2003,
+    1383,
+    1510,
+    1899
+   ],
+   "VFC": [
+    5664,
+    4182,
+    3267,
+    1539,
+    1891,
+    1523,
+    1563,
+    1818
+   ],
+   "MFC": [
+    4910,
+    4245,
+    2991,
+    2171,
+    2326,
+    1510,
+    1382,
+    1864
+   ],
+   "M1C": [
+    5495,
+    4651,
+    3033,
+    2365,
+    1638,
+    1752,
+    1460,
+    1787
+   ],
+   "S1C": [
+    5478,
+    4599,
+    3345,
+    2253,
+    2646,
+    1556,
+    1440,
+    1838
+   ],
+   "IPC": [
+    5713,
+    4644,
+    3428,
+    2416,
+    2337,
+    1699,
+    1748,
+    1992
+   ],
+   "A1C": [
+    5495,
+    4395,
+    3057,
+    1492,
+    1849,
+    1944,
+    1620,
+    1760
+   ],
+   "STC": [
+    5708,
+    4443,
+    3144,
+    3294,
+    2243,
+    1649,
+    1657,
+    1934
+   ],
+   "ITC": [
+    5539,
+    4949,
+    3604,
+    2281,
+    2348,
+    1569,
+    1500,
+    2013
+   ],
+   "V1C": [
+    5490,
+    4650,
+    3574,
+    1460,
+    2573,
+    1692,
+    1186,
+    2000
+   ],
+   "STR": [
+    4391,
+    4355,
+    4467,
+    1405,
+    3190,
+    2210,
+    2867,
+    2572
+   ],
+   "HIP": [
+    4321,
+    3554,
+    3396,
+    719,
+    2329,
+    2116,
+    1728,
+    2331
+   ],
+   "AMY": [
+    3810,
+    3663,
+    3046,
+    1354,
+    1850,
+    1541,
+    1800,
+    1892
+   ],
+   "CBC": [
+    6208,
+    4141,
+    4663,
+    2263,
+    2271,
+    2030,
+    2119,
+    2183
+   ],
+   "MD": [
+    4433,
+    3882,
+    2783,
+    1324,
+    1656,
+    998,
+    1242,
+    890
+   ],
+   "URL": [
+    4030,
+    4030,
+    4030,
+    4030,
+    4030,
+    4030,
+    4030,
+    4030
+   ]
+  },
+  "EFNA2": {
+   "OFC": [
+    2895,
+    3188,
+    3268,
+    3313,
+    1498,
+    876,
+    554,
+    313
+   ],
+   "DFC": [
+    3001,
+    3589,
+    3912,
+    2710,
+    1289,
+    637,
+    495,
+    337
+   ],
+   "VFC": [
+    3249,
+    3723,
+    3853,
+    3246,
+    1982,
+    650,
+    764,
+    444
+   ],
+   "MFC": [
+    2824,
+    3046,
+    3646,
+    3547,
+    1586,
+    467,
+    479,
+    291
+   ],
+   "M1C": [
+    3418,
+    3328,
+    3675,
+    3532,
+    1939,
+    832,
+    438,
+    416
+   ],
+   "S1C": [
+    3292,
+    3493,
+    3870,
+    3298,
+    1509,
+    512,
+    539,
+    251
+   ],
+   "IPC": [
+    3043,
+    3501,
+    3509,
+    3714,
+    1635,
+    601,
+    742,
+    187
+   ],
+   "A1C": [
+    3150,
+    3520,
+    3650,
+    2111,
+    1790,
+    762,
+    148,
+    423
+   ],
+   "STC": [
+    3322,
+    3687,
+    3858,
+    2892,
+    1352,
+    648,
+    638,
+    446
+   ],
+   "ITC": [
+    2890,
+    3021,
+    3406,
+    4367,
+    1078,
+    449,
+    638,
+    229
+   ],
+   "V1C": [
+    3038,
+    3258,
+    3818,
+    2339,
+    1853,
+    747,
+    323,
+    346
+   ],
+   "STR": [
+    4057,
+    4020,
+    4240,
+    3195,
+    2555,
+    1459,
+    950,
+    840
+   ],
+   "HIP": [
+    2119,
+    2695,
+    2544,
+    2922,
+    1648,
+    435,
+    671,
+    361
+   ],
+   "AMY": [
+    3705,
+    3517,
+    3164,
+    2703,
+    2204,
+    988,
+    699,
+    448
+   ],
+   "CBC": [
+    3977,
+    4255,
+    3091,
+    2741,
+    1377,
+    845,
+    590,
+    785
+   ],
+   "MD": [
+    4736,
+    4020,
+    3642,
+    2838,
+    2538,
+    1715,
+    2477,
+    1702
+   ],
+   "URL": [
+    4746,
+    4746,
+    4746,
+    4746,
+    4746,
+    4746,
+    4746,
+    4746
+   ]
+  },
+  "RELN": {
+   "OFC": [
+    4915,
+    3314,
+    2295,
+    3129,
+    2816,
+    1918,
+    2227,
+    2612
+   ],
+   "DFC": [
+    3995,
+    3156,
+    2528,
+    1443,
+    2698,
+    1784,
+    2403,
+    2384
+   ],
+   "VFC": [
+    3933,
+    3338,
+    3011,
+    3161,
+    3117,
+    1833,
+    2243,
+    2314
+   ],
+   "MFC": [
+    4282,
+    2882,
+    2614,
+    3254,
+    3439,
+    1957,
+    2126,
+    2511
+   ],
+   "M1C": [
+    3929,
+    3782,
+    2784,
+    4284,
+    2787,
+    1810,
+    1720,
+    2207
+   ],
+   "S1C": [
+    3645,
+    3746,
+    2372,
+    3780,
+    3125,
+    1626,
+    1993,
+    2297
+   ],
+   "IPC": [
+    3976,
+    3339,
+    2605,
+    2778,
+    4067,
+    1831,
+    2003,
+    2266
+   ],
+   "A1C": [
+    4219,
+    3104,
+    2851,
+    3105,
+    2544,
+    2016,
+    1947,
+    2493
+   ],
+   "STC": [
+    4514,
+    2930,
+    2327,
+    3373,
+    2920,
+    2023,
+    2040,
+    2304
+   ],
+   "ITC": [
+    4806,
+    4286,
+    2994,
+    3080,
+    3206,
+    2086,
+    2145,
+    2449
+   ],
+   "V1C": [
+    4495,
+    3040,
+    1921,
+    2115,
+    3101,
+    1469,
+    1615,
+    1775
+   ],
+   "STR": [
+    4218,
+    4735,
+    3688,
+    1116,
+    2345,
+    2031,
+    2436,
+    2340
+   ],
+   "HIP": [
+    4579,
+    3652,
+    3801,
+    2257,
+    3404,
+    2072,
+    2428,
+    2524
+   ],
+   "AMY": [
+    3131,
+    2776,
+    1957,
+    2028,
+    2739,
+    2145,
+    2203,
+    2650
+   ],
+   "CBC": [
+    4655,
+    5339,
+    5774,
+    5132,
+    6156,
+    6271,
+    6391,
+    6117
+   ],
+   "MD": [
+    2051,
+    2604,
+    2573,
+    727,
+    1524,
+    1017,
+    1421,
+    1361
+   ],
+   "URL": [
+    4045,
+    4045,
+    4045,
+    4045,
+    4045,
+    4045,
+    4045,
+    4045
+   ]
+  },
+  "DAB1": {
+   "OFC": [
+    5026,
+    5270,
+    4856,
+    3199,
+    3039,
+    1978,
+    1789,
+    1819
+   ],
+   "DFC": [
+    5306,
+    5301,
+    4747,
+    2491,
+    2863,
+    1970,
+    1963,
+    1741
+   ],
+   "VFC": [
+    5574,
+    5289,
+    4637,
+    2981,
+    2883,
+    2188,
+    1733,
+    1730
+   ],
+   "MFC": [
+    5014,
+    4865,
+    4690,
+    2877,
+    2997,
+    2174,
+    2135,
+    2071
+   ],
+   "M1C": [
+    5281,
+    5647,
+    4469,
+    2664,
+    2709,
+    2145,
+    1382,
+    1475
+   ],
+   "S1C": [
+    5279,
+    5599,
+    4507,
+    2823,
+    2598,
+    1808,
+    1506,
+    1616
+   ],
+   "IPC": [
+    5561,
+    5509,
+    4455,
+    3037,
+    2843,
+    2162,
+    1898,
+    1788
+   ],
+   "A1C": [
+    5808,
+    5211,
+    4507,
+    2850,
+    2813,
+    2046,
+    1538,
+    1645
+   ],
+   "STC": [
+    5445,
+    4959,
+    4263,
+    4072,
+    2881,
+    2227,
+    1796,
+    1713
+   ],
+   "ITC": [
+    5344,
+    5268,
+    4753,
+    3170,
+    3160,
+    2365,
+    1899,
+    2051
+   ],
+   "V1C": [
+    5445,
+    5311,
+    4472,
+    2284,
+    2706,
+    1703,
+    1439,
+    1551
+   ],
+   "STR": [
+    2273,
+    2155,
+    1988,
+    1911,
+    1812,
+    1218,
+    1197,
+    866
+   ],
+   "HIP": [
+    4466,
+    4094,
+    4184,
+    2009,
+    3141,
+    2510,
+    2208,
+    2287
+   ],
+   "AMY": [
+    2223,
+    3336,
+    3272,
+    2362,
+    2667,
+    2025,
+    1554,
+    1762
+   ],
+   "CBC": [
+    6058,
+    4455,
+    4786,
+    1749,
+    3245,
+    3107,
+    3008,
+    2975
+   ],
+   "MD": [
+    2591,
+    2140,
+    2240,
+    1860,
+    1079,
+    875,
+    914,
+    657
+   ],
+   "URL": [
+    4341,
+    4341,
+    4341,
+    4341,
+    4341,
+    4341,
+    4341,
+    4341
+   ]
+  },
+  "TBR1": {
+   "OFC": [
+    6135,
+    5978,
+    5291,
+    3752,
+    2490,
+    2219,
+    3159,
+    3655
+   ],
+   "DFC": [
+    6331,
+    6195,
+    4934,
+    2796,
+    2479,
+    2430,
+    3440,
+    3876
+   ],
+   "VFC": [
+    6545,
+    6136,
+    4996,
+    3403,
+    2602,
+    2486,
+    3222,
+    3828
+   ],
+   "MFC": [
+    5925,
+    5638,
+    4892,
+    3646,
+    3309,
+    2036,
+    2443,
+    3613
+   ],
+   "M1C": [
+    6394,
+    6325,
+    4955,
+    3178,
+    2347,
+    2488,
+    2920,
+    3684
+   ],
+   "S1C": [
+    6257,
+    6267,
+    4953,
+    3313,
+    3271,
+    2337,
+    3081,
+    3827
+   ],
+   "IPC": [
+    6548,
+    6021,
+    4753,
+    4058,
+    2980,
+    2475,
+    3331,
+    3941
+   ],
+   "A1C": [
+    6617,
+    5587,
+    4604,
+    2227,
+    2730,
+    3143,
+    3154,
+    3705
+   ],
+   "STC": [
+    6735,
+    5400,
+    4585,
+    4538,
+    2811,
+    2571,
+    3044,
+    3978
+   ],
+   "ITC": [
+    6180,
+    5681,
+    4809,
+    4167,
+    2897,
+    2376,
+    3010,
+    3491
+   ],
+   "V1C": [
+    6375,
+    5690,
+    4370,
+    2375,
+    3366,
+    3103,
+    3223,
+    4460
+   ],
+   "STR": [
+    1813,
+    1710,
+    432,
+    744,
+    333,
+    392,
+    158,
+    120
+   ],
+   "HIP": [
+    4389,
+    4192,
+    2828,
+    1991,
+    2124,
+    1532,
+    1271,
+    2520
+   ],
+   "AMY": [
+    3967,
+    4443,
+    4536,
+    2314,
+    2467,
+    2395,
+    2854,
+    2522
+   ],
+   "CBC": [
+    240,
+    745,
+    56,
+    63,
+    17,
+    16,
+    85,
+    18
+   ],
+   "MD": [
+    353,
+    258,
+    68,
+    19,
+    52,
+    31,
+    23,
+    71
+   ],
+   "URL": [
+    880,
+    880,
+    880,
+    880,
+    880,
+    880,
+    880,
+    880
+   ]
+  },
+  "BCL11B": {
+   "OFC": [
+    5826,
+    5320,
+    3508,
+    1972,
+    1322,
+    1007,
+    1347,
+    1376
+   ],
+   "DFC": [
+    6031,
+    5416,
+    3456,
+    1502,
+    1325,
+    941,
+    1604,
+    1528
+   ],
+   "VFC": [
+    6008,
+    5143,
+    3672,
+    1580,
+    1691,
+    1006,
+    1484,
+    1517
+   ],
+   "MFC": [
+    6012,
+    5035,
+    3637,
+    2027,
+    1943,
+    1138,
+    1452,
+    1844
+   ],
+   "M1C": [
+    6127,
+    5553,
+    3362,
+    1849,
+    1437,
+    1363,
+    1490,
+    1673
+   ],
+   "S1C": [
+    5784,
+    5451,
+    3433,
+    1787,
+    1842,
+    1081,
+    1297,
+    1473
+   ],
+   "IPC": [
+    5719,
+    5044,
+    3213,
+    2188,
+    1474,
+    1048,
+    1395,
+    1424
+   ],
+   "A1C": [
+    5784,
+    4474,
+    3272,
+    1452,
+    1493,
+    1215,
+    1191,
+    1292
+   ],
+   "STC": [
+    5955,
+    4517,
+    3381,
+    3608,
+    1449,
+    1017,
+    1140,
+    1404
+   ],
+   "ITC": [
+    5214,
+    4895,
+    3390,
+    2443,
+    1618,
+    1093,
+    1334,
+    1338
+   ],
+   "V1C": [
+    5930,
+    4918,
+    2900,
+    970,
+    1567,
+    975,
+    1150,
+    1348
+   ],
+   "STR": [
+    5401,
+    6282,
+    5962,
+    2592,
+    4332,
+    3195,
+    3756,
+    3450
+   ],
+   "HIP": [
+    4100,
+    4644,
+    3875,
+    1387,
+    3027,
+    2352,
+    2351,
+    2713
+   ],
+   "AMY": [
+    4892,
+    5012,
+    3984,
+    2180,
+    2427,
+    2216,
+    2665,
+    2166
+   ],
+   "CBC": [
+    2305,
+    1512,
+    955,
+    161,
+    99,
+    49,
+    51,
+    74
+   ],
+   "MD": [
+    2520,
+    1563,
+    886,
+    316,
+    112,
+    153,
+    194,
+    187
+   ],
+   "URL": [
+    2297,
+    2297,
+    2297,
+    2297,
+    2297,
+    2297,
+    2297,
+    2297
+   ]
+  },
+  "FEZF2": {
+   "OFC": [
+    6553,
+    6067,
+    4506,
+    3984,
+    3738,
+    2790,
+    3288,
+    2876
+   ],
+   "DFC": [
+    6788,
+    6440,
+    4475,
+    3427,
+    3804,
+    2855,
+    3299,
+    2958
+   ],
+   "VFC": [
+    6602,
+    6185,
+    4699,
+    3844,
+    3566,
+    2825,
+    3188,
+    3051
+   ],
+   "MFC": [
+    7194,
+    6185,
+    4794,
+    4169,
+    4159,
+    2717,
+    3241,
+    3441
+   ],
+   "M1C": [
+    6790,
+    6214,
+    4370,
+    3250,
+    3154,
+    3167,
+    3256,
+    3199
+   ],
+   "S1C": [
+    6818,
+    6347,
+    4488,
+    3550,
+    4021,
+    2719,
+    2742,
+    2869
+   ],
+   "IPC": [
+    6837,
+    6084,
+    4226,
+    3936,
+    3743,
+    2633,
+    3039,
+    2809
+   ],
+   "A1C": [
+    6770,
+    5714,
+    4680,
+    3051,
+    3515,
+    3244,
+    2903,
+    2782
+   ],
+   "STC": [
+    6689,
+    5826,
+    5093,
+    5779,
+    3919,
+    2898,
+    3105,
+    3143
+   ],
+   "ITC": [
+    6317,
+    6290,
+    4453,
+    4701,
+    3935,
+    2706,
+    3286,
+    2917
+   ],
+   "V1C": [
+    7741,
+    6932,
+    4895,
+    2679,
+    3844,
+    2596,
+    2906,
+    3059
+   ],
+   "STR": [
+    1401,
+    1614,
+    620,
+    1320,
+    482,
+    910,
+    1170,
+    1298
+   ],
+   "HIP": [
+    6870,
+    5847,
+    5009,
+    3789,
+    4274,
+    3704,
+    4295,
+    4225
+   ],
+   "AMY": [
+    4391,
+    5019,
+    4227,
+    3515,
+    3488,
+    3505,
+    3752,
+    3020
+   ],
+   "CBC": [
+    200,
+    386,
+    11,
+    13,
+    31,
+    49,
+    67,
+    39
+   ],
+   "MD": [
+    183,
+    187,
+    118,
+    269,
+    95,
+    81,
+    84,
+    83
+   ],
+   "URL": [
+    132,
+    132,
+    132,
+    132,
+    132,
+    132,
+    132,
+    132
+   ]
+  },
+  "RORB": {
+   "OFC": [
+    3713,
+    3498,
+    2296,
+    2988,
+    2198,
+    2217,
+    2366,
+    3069
+   ],
+   "DFC": [
+    3605,
+    3374,
+    2679,
+    1850,
+    2215,
+    1968,
+    2757,
+    2849
+   ],
+   "VFC": [
+    3972,
+    3488,
+    2480,
+    2357,
+    2381,
+    2098,
+    2341,
+    3034
+   ],
+   "MFC": [
+    3647,
+    3174,
+    2435,
+    2412,
+    2107,
+    1948,
+    2011,
+    2424
+   ],
+   "M1C": [
+    3418,
+    3765,
+    2212,
+    2234,
+    2272,
+    2203,
+    1985,
+    2593
+   ],
+   "S1C": [
+    3055,
+    3622,
+    2681,
+    3379,
+    2013,
+    2312,
+    2534,
+    2828
+   ],
+   "IPC": [
+    2875,
+    3414,
+    2617,
+    3101,
+    2049,
+    2405,
+    2840,
+    3453
+   ],
+   "A1C": [
+    3167,
+    3270,
+    2515,
+    3222,
+    2637,
+    2646,
+    2482,
+    3116
+   ],
+   "STC": [
+    2567,
+    2695,
+    2254,
+    2151,
+    2589,
+    2312,
+    2807,
+    3398
+   ],
+   "ITC": [
+    2309,
+    3077,
+    3276,
+    2800,
+    2417,
+    2458,
+    2477,
+    2771
+   ],
+   "V1C": [
+    1510,
+    2248,
+    2306,
+    2991,
+    2908,
+    3058,
+    2968,
+    3502
+   ],
+   "STR": [
+    2109,
+    1063,
+    1069,
+    1802,
+    1019,
+    904,
+    1745,
+    1487
+   ],
+   "HIP": [
+    843,
+    1384,
+    1192,
+    1320,
+    1585,
+    1073,
+    1185,
+    1398
+   ],
+   "AMY": [
+    2141,
+    2551,
+    2117,
+    2012,
+    1695,
+    1297,
+    1971,
+    1718
+   ],
+   "CBC": [
+    3045,
+    2083,
+    1527,
+    919,
+    494,
+    422,
+    346,
+    300
+   ],
+   "MD": [
+    2297,
+    2242,
+    1250,
+    1776,
+    814,
+    1025,
+    1179,
+    1169
+   ],
+   "URL": [
+    3292,
+    3292,
+    3292,
+    3292,
+    3292,
+    3292,
+    3292,
+    3292
+   ]
+  },
+  "CUX2": {
+   "OFC": [
+    846,
+    3218,
+    4250,
+    3162,
+    2971,
+    2960,
+    3344,
+    3435
+   ],
+   "DFC": [
+    950,
+    3318,
+    4571,
+    2034,
+    3310,
+    2784,
+    3492,
+    3181
+   ],
+   "VFC": [
+    1423,
+    3926,
+    4429,
+    2841,
+    3130,
+    2837,
+    3205,
+    3228
+   ],
+   "MFC": [
+    772,
+    2731,
+    4307,
+    2116,
+    4030,
+    2542,
+    2633,
+    2994
+   ],
+   "M1C": [
+    1358,
+    3571,
+    4380,
+    1874,
+    3047,
+    2783,
+    2757,
+    3217
+   ],
+   "S1C": [
+    1579,
+    3701,
+    4316,
+    2616,
+    3630,
+    2513,
+    3130,
+    3352
+   ],
+   "IPC": [
+    1949,
+    4220,
+    4237,
+    3063,
+    3640,
+    2642,
+    3493,
+    3416
+   ],
+   "A1C": [
+    3067,
+    4288,
+    4465,
+    2620,
+    2737,
+    3113,
+    2959,
+    3439
+   ],
+   "STC": [
+    2655,
+    4582,
+    4174,
+    2900,
+    3273,
+    2850,
+    3250,
+    3465
+   ],
+   "ITC": [
+    2468,
+    3454,
+    4503,
+    3305,
+    3211,
+    2550,
+    3331,
+    3330
+   ],
+   "V1C": [
+    1036,
+    3397,
+    4845,
+    2456,
+    4638,
+    3086,
+    3097,
+    3566
+   ],
+   "STR": [
+    1709,
+    1870,
+    2259,
+    544,
+    1134,
+    651,
+    545,
+    559
+   ],
+   "HIP": [
+    2004,
+    2515,
+    2215,
+    1091,
+    1620,
+    929,
+    1048,
+    1265
+   ],
+   "AMY": [
+    2273,
+    3585,
+    4228,
+    1109,
+    2267,
+    1843,
+    2538,
+    2147
+   ],
+   "CBC": [
+    3154,
+    2977,
+    2924,
+    1940,
+    1736,
+    1138,
+    1259,
+    1294
+   ],
+   "MD": [
+    2035,
+    2257,
+    2246,
+    753,
+    3057,
+    2210,
+    2824,
+    3276
+   ],
+   "URL": [
+    3609,
+    3609,
+    3609,
+    3609,
+    3609,
+    3609,
+    3609,
+    3609
+   ]
+  },
+  "SATB2": {
+   "OFC": [
+    3209,
+    5877,
+    6594,
+    4257,
+    3216,
+    2497,
+    2791,
+    3298
+   ],
+   "DFC": [
+    3572,
+    6170,
+    6375,
+    2814,
+    3306,
+    2461,
+    3047,
+    3430
+   ],
+   "VFC": [
+    4841,
+    6608,
+    5904,
+    4010,
+    3246,
+    2582,
+    2724,
+    3340
+   ],
+   "MFC": [
+    2462,
+    5083,
+    6181,
+    4051,
+    3734,
+    2356,
+    2464,
+    3273
+   ],
+   "M1C": [
+    3824,
+    6466,
+    6181,
+    3725,
+    2835,
+    2635,
+    2544,
+    3008
+   ],
+   "S1C": [
+    3744,
+    6391,
+    6380,
+    4087,
+    3730,
+    2315,
+    2576,
+    3096
+   ],
+   "IPC": [
+    4003,
+    6550,
+    6309,
+    4757,
+    3485,
+    2539,
+    3056,
+    3360
+   ],
+   "A1C": [
+    5722,
+    6702,
+    6406,
+    2828,
+    3158,
+    2917,
+    2594,
+    3069
+   ],
+   "STC": [
+    4628,
+    6326,
+    6081,
+    4072,
+    3372,
+    2507,
+    2804,
+    3338
+   ],
+   "ITC": [
+    4550,
+    5614,
+    6234,
+    4686,
+    3466,
+    2482,
+    2843,
+    3081
+   ],
+   "V1C": [
+    1435,
+    4881,
+    6359,
+    2833,
+    3785,
+    2603,
+    2514,
+    3405
+   ],
+   "STR": [
+    1036,
+    1817,
+    591,
+    809,
+    490,
+    555,
+    622,
+    630
+   ],
+   "HIP": [
+    1561,
+    2685,
+    2159,
+    946,
+    1607,
+    1303,
+    1114,
+    1599
+   ],
+   "AMY": [
+    1076,
+    3877,
+    4133,
+    1396,
+    1798,
+    1560,
+    1586,
+    2037
+   ],
+   "CBC": [
+    1147,
+    1517,
+    1942,
+    1730,
+    500,
+    235,
+    250,
+    243
+   ],
+   "MD": [
+    268,
+    567,
+    360,
+    576,
+    143,
+    418,
+    531,
+    546
+   ],
+   "URL": [
+    620,
+    620,
+    620,
+    620,
+    620,
+    620,
+    620,
+    620
+   ]
+  },
+  "FOXP2": {
+   "OFC": [
+    855,
+    897,
+    1373,
+    968,
+    903,
+    981,
+    887,
+    985
+   ],
+   "DFC": [
+    780,
+    656,
+    1089,
+    617,
+    882,
+    818,
+    806,
+    1025
+   ],
+   "VFC": [
+    607,
+    1000,
+    1090,
+    1075,
+    961,
+    1018,
+    764,
+    990
+   ],
+   "MFC": [
+    908,
+    931,
+    1012,
+    709,
+    1097,
+    602,
+    581,
+    879
+   ],
+   "M1C": [
+    1096,
+    1233,
+    1259,
+    735,
+    608,
+    718,
+    686,
+    733
+   ],
+   "S1C": [
+    1241,
+    1322,
+    1488,
+    1054,
+    966,
+    919,
+    788,
+    901
+   ],
+   "IPC": [
+    1198,
+    1427,
+    1393,
+    1202,
+    1019,
+    1062,
+    1013,
+    1092
+   ],
+   "A1C": [
+    1225,
+    1346,
+    1198,
+    739,
+    905,
+    1185,
+    822,
+    871
+   ],
+   "STC": [
+    1091,
+    1317,
+    1405,
+    718,
+    1155,
+    1027,
+    1003,
+    1099
+   ],
+   "ITC": [
+    1207,
+    1139,
+    1486,
+    1168,
+    1105,
+    1150,
+    1014,
+    1036
+   ],
+   "V1C": [
+    829,
+    893,
+    1299,
+    427,
+    1329,
+    1099,
+    824,
+    1366
+   ],
+   "STR": [
+    3890,
+    3432,
+    2941,
+    871,
+    1425,
+    863,
+    903,
+    886
+   ],
+   "HIP": [
+    932,
+    591,
+    483,
+    283,
+    446,
+    338,
+    123,
+    443
+   ],
+   "AMY": [
+    2316,
+    1766,
+    816,
+    271,
+    400,
+    532,
+    469,
+    685
+   ],
+   "CBC": [
+    6113,
+    4018,
+    3934,
+    823,
+    557,
+    190,
+    245,
+    242
+   ],
+   "MD": [
+    4872,
+    4482,
+    4027,
+    1114,
+    2476,
+    1654,
+    1702,
+    1663
+   ],
+   "URL": [
+    5380,
+    5380,
+    5380,
+    5380,
+    5380,
+    5380,
+    5380,
+    5380
+   ]
+  },
+  "GAP43": {
+   "OFC": [
+    7685,
+    7716,
+    8674,
+    8203,
+    7412,
+    6626,
+    7499,
+    7511
+   ],
+   "DFC": [
+    7385,
+    7733,
+    8277,
+    6901,
+    7672,
+    7095,
+    7646,
+    7701
+   ],
+   "VFC": [
+    7759,
+    7763,
+    8268,
+    7763,
+    7200,
+    7101,
+    7515,
+    7548
+   ],
+   "MFC": [
+    7522,
+    8022,
+    8522,
+    8051,
+    8265,
+    6961,
+    7086,
+    7611
+   ],
+   "M1C": [
+    7131,
+    7843,
+    8355,
+    7048,
+    6678,
+    7211,
+    6962,
+    7704
+   ],
+   "S1C": [
+    7178,
+    7935,
+    8355,
+    6862,
+    8164,
+    6514,
+    6695,
+    7649
+   ],
+   "IPC": [
+    7476,
+    7733,
+    8471,
+    8127,
+    8159,
+    6706,
+    7416,
+    7600
+   ],
+   "A1C": [
+    7310,
+    7767,
+    8334,
+    6477,
+    6582,
+    7213,
+    6549,
+    7421
+   ],
+   "STC": [
+    7233,
+    7705,
+    8569,
+    8072,
+    7668,
+    7094,
+    7147,
+    7528
+   ],
+   "ITC": [
+    7474,
+    7869,
+    8421,
+    8293,
+    8112,
+    6989,
+    7330,
+    7695
+   ],
+   "V1C": [
+    7452,
+    7391,
+    7855,
+    5703,
+    7746,
+    6273,
+    6565,
+    7029
+   ],
+   "STR": [
+    7863,
+    8023,
+    8251,
+    5177,
+    7010,
+    6571,
+    6048,
+    6131
+   ],
+   "HIP": [
+    7835,
+    7813,
+    8389,
+    4984,
+    7408,
+    6409,
+    5992,
+    6920
+   ],
+   "AMY": [
+    7643,
+    7558,
+    7034,
+    6102,
+    6946,
+    7316,
+    7441,
+    7121
+   ],
+   "CBC": [
+    8229,
+    7854,
+    7266,
+    6937,
+    7056,
+    6889,
+    6891,
+    6714
+   ],
+   "MD": [
+    9153,
+    9310,
+    9540,
+    5083,
+    8858,
+    7348,
+    8010,
+    7986
+   ],
+   "URL": [
+    8360,
+    8360,
+    8360,
+    8360,
+    8360,
+    8360,
+    8360,
+    8360
+   ]
+  },
+  "L1CAM": {
+   "OFC": [
+    5222,
+    5942,
+    6199,
+    5804,
+    3801,
+    3543,
+    4620,
+    4964
+   ],
+   "DFC": [
+    5372,
+    6146,
+    6158,
+    4021,
+    3975,
+    3630,
+    4682,
+    4688
+   ],
+   "VFC": [
+    5485,
+    6368,
+    6271,
+    4966,
+    4340,
+    3353,
+    4518,
+    4940
+   ],
+   "MFC": [
+    5377,
+    5917,
+    6302,
+    5812,
+    5104,
+    3272,
+    3838,
+    4817
+   ],
+   "M1C": [
+    5754,
+    6379,
+    5803,
+    5163,
+    3980,
+    3511,
+    4051,
+    4773
+   ],
+   "S1C": [
+    5571,
+    6438,
+    5993,
+    5075,
+    4342,
+    3145,
+    4050,
+    4796
+   ],
+   "IPC": [
+    5625,
+    6418,
+    5947,
+    5973,
+    4747,
+    3126,
+    4446,
+    4810
+   ],
+   "A1C": [
+    5867,
+    6113,
+    5946,
+    4020,
+    3455,
+    3894,
+    3611,
+    4625
+   ],
+   "STC": [
+    5933,
+    6095,
+    6101,
+    5707,
+    3920,
+    3263,
+    4212,
+    5080
+   ],
+   "ITC": [
+    5538,
+    6155,
+    6463,
+    6453,
+    4107,
+    3016,
+    4449,
+    4542
+   ],
+   "V1C": [
+    5691,
+    6177,
+    5838,
+    3543,
+    5048,
+    3305,
+    3666,
+    4775
+   ],
+   "STR": [
+    5200,
+    6153,
+    6108,
+    3478,
+    4275,
+    3054,
+    3683,
+    3842
+   ],
+   "HIP": [
+    4718,
+    5641,
+    5563,
+    3170,
+    4250,
+    2888,
+    3271,
+    3971
+   ],
+   "AMY": [
+    5145,
+    5599,
+    5511,
+    3809,
+    4126,
+    3480,
+    4746,
+    4075
+   ],
+   "CBC": [
+    5556,
+    5942,
+    5807,
+    5615,
+    5832,
+    5324,
+    5663,
+    5504
+   ],
+   "MD": [
+    6118,
+    5897,
+    5556,
+    1639,
+    5085,
+    3646,
+    4489,
+    4254
+   ],
+   "URL": [
+    6143,
+    6143,
+    6143,
+    6143,
+    6143,
+    6143,
+    6143,
+    6143
+   ]
+  },
+  "C1QA": {
+   "OFC": [
+    2294,
+    1470,
+    1590,
+    5315,
+    3242,
+    3588,
+    3073,
+    2576
+   ],
+   "DFC": [
+    1969,
+    1471,
+    2102,
+    4435,
+    3041,
+    3723,
+    2738,
+    2444
+   ],
+   "VFC": [
+    1895,
+    1687,
+    2070,
+    2941,
+    3504,
+    3934,
+    2577,
+    2242
+   ],
+   "MFC": [
+    1659,
+    1591,
+    1719,
+    5374,
+    2950,
+    3428,
+    2142,
+    2537
+   ],
+   "M1C": [
+    1435,
+    1155,
+    2122,
+    6003,
+    3226,
+    3696,
+    2393,
+    2544
+   ],
+   "S1C": [
+    1445,
+    1174,
+    1664,
+    6196,
+    3346,
+    3365,
+    2399,
+    2292
+   ],
+   "IPC": [
+    1856,
+    1370,
+    1461,
+    5399,
+    3565,
+    3426,
+    2609,
+    2387
+   ],
+   "A1C": [
+    1739,
+    1621,
+    2116,
+    4266,
+    2794,
+    3945,
+    2122,
+    2576
+   ],
+   "STC": [
+    2227,
+    1970,
+    2036,
+    3580,
+    2877,
+    3769,
+    2544,
+    2559
+   ],
+   "ITC": [
+    2032,
+    1514,
+    1295,
+    5027,
+    2705,
+    3660,
+    2930,
+    2681
+   ],
+   "V1C": [
+    2038,
+    1796,
+    1769,
+    4112,
+    2804,
+    3194,
+    1975,
+    1612
+   ],
+   "STR": [
+    917,
+    1419,
+    2025,
+    5465,
+    3730,
+    3821,
+    2456,
+    2979
+   ],
+   "HIP": [
+    2017,
+    2007,
+    3278,
+    6182,
+    3251,
+    3491,
+    2775,
+    2741
+   ],
+   "AMY": [
+    1190,
+    1281,
+    2347,
+    5945,
+    3309,
+    3577,
+    2617,
+    2918
+   ],
+   "CBC": [
+    1240,
+    2409,
+    1769,
+    3013,
+    3139,
+    2819,
+    2505,
+    2419
+   ],
+   "MD": [
+    1115,
+    1979,
+    3623,
+    6707,
+    2153,
+    2817,
+    2867,
+    2603
+   ],
+   "URL": [
+    2360,
+    2360,
+    2360,
+    2360,
+    2360,
+    2360,
+    2360,
+    2360
+   ]
+  },
+  "C3": {
+   "OFC": [
+    1886,
+    1587,
+    1417,
+    3347,
+    2285,
+    2747,
+    2413,
+    2624
+   ],
+   "DFC": [
+    1752,
+    1394,
+    1752,
+    2705,
+    2270,
+    3046,
+    2390,
+    2507
+   ],
+   "VFC": [
+    1871,
+    1623,
+    2314,
+    1608,
+    3528,
+    3069,
+    2404,
+    2431
+   ],
+   "MFC": [
+    1654,
+    1592,
+    2063,
+    3519,
+    2699,
+    2581,
+    1816,
+    2725
+   ],
+   "M1C": [
+    1621,
+    1272,
+    1772,
+    3645,
+    3516,
+    2731,
+    2242,
+    2574
+   ],
+   "S1C": [
+    1640,
+    1247,
+    1416,
+    3973,
+    2260,
+    2641,
+    2233,
+    2278
+   ],
+   "IPC": [
+    1967,
+    1710,
+    1399,
+    3281,
+    2559,
+    2701,
+    2092,
+    2353
+   ],
+   "A1C": [
+    2193,
+    1726,
+    1666,
+    2915,
+    2456,
+    2971,
+    1643,
+    2464
+   ],
+   "STC": [
+    2295,
+    2056,
+    1550,
+    2803,
+    2482,
+    2976,
+    2134,
+    2488
+   ],
+   "ITC": [
+    2431,
+    2142,
+    1638,
+    3060,
+    2231,
+    2923,
+    2467,
+    2737
+   ],
+   "V1C": [
+    2182,
+    2024,
+    1874,
+    2285,
+    2216,
+    2401,
+    1644,
+    1561
+   ],
+   "STR": [
+    1048,
+    1848,
+    2701,
+    3650,
+    3355,
+    2589,
+    2458,
+    3214
+   ],
+   "HIP": [
+    1996,
+    2235,
+    3635,
+    4150,
+    2951,
+    2585,
+    1919,
+    2647
+   ],
+   "AMY": [
+    1558,
+    1846,
+    3439,
+    3866,
+    2930,
+    2783,
+    2382,
+    3066
+   ],
+   "CBC": [
+    1986,
+    2795,
+    3140,
+    1834,
+    2869,
+    2096,
+    2039,
+    2040
+   ],
+   "MD": [
+    986,
+    2312,
+    3416,
+    4514,
+    1549,
+    2176,
+    2714,
+    2918
+   ],
+   "URL": [
+    2137,
+    2137,
+    2137,
+    2137,
+    2137,
+    2137,
+    2137,
+    2137
+   ]
+  },
+  "CX3CR1": {
+   "OFC": [
+    2152,
+    1483,
+    1636,
+    944,
+    1539,
+    1701,
+    1649,
+    1981
+   ],
+   "DFC": [
+    2061,
+    1388,
+    1709,
+    1207,
+    1529,
+    2041,
+    1817,
+    2030
+   ],
+   "VFC": [
+    2305,
+    1500,
+    2196,
+    451,
+    2778,
+    2193,
+    1661,
+    1823
+   ],
+   "MFC": [
+    1900,
+    1645,
+    1788,
+    914,
+    1740,
+    1848,
+    1303,
+    2125
+   ],
+   "M1C": [
+    1777,
+    1287,
+    1793,
+    1371,
+    2786,
+    1994,
+    1524,
+    1749
+   ],
+   "S1C": [
+    1905,
+    1275,
+    1369,
+    1699,
+    1576,
+    1587,
+    1566,
+    1632
+   ],
+   "IPC": [
+    2212,
+    1693,
+    1217,
+    988,
+    1523,
+    1962,
+    1712,
+    1777
+   ],
+   "A1C": [
+    2480,
+    1738,
+    1515,
+    1453,
+    1731,
+    2141,
+    1243,
+    1766
+   ],
+   "STC": [
+    2373,
+    1950,
+    1443,
+    1923,
+    1688,
+    2134,
+    1692,
+    1798
+   ],
+   "ITC": [
+    2700,
+    2053,
+    1466,
+    790,
+    1740,
+    2239,
+    1980,
+    2070
+   ],
+   "V1C": [
+    2275,
+    1946,
+    1631,
+    979,
+    1412,
+    1629,
+    1179,
+    1055
+   ],
+   "STR": [
+    1074,
+    1733,
+    2365,
+    750,
+    2765,
+    1730,
+    1799,
+    2293
+   ],
+   "HIP": [
+    2049,
+    2010,
+    3446,
+    1765,
+    2423,
+    1585,
+    954,
+    1902
+   ],
+   "AMY": [
+    1507,
+    1645,
+    3252,
+    1613,
+    2339,
+    2039,
+    1683,
+    2265
+   ],
+   "CBC": [
+    2380,
+    2187,
+    3033,
+    354,
+    2025,
+    1205,
+    1290,
+    1187
+   ],
+   "MD": [
+    886,
+    2062,
+    3226,
+    2754,
+    1190,
+    1431,
+    1765,
+    2008
+   ],
+   "URL": [
+    1509,
+    1509,
+    1509,
+    1509,
+    1509,
+    1509,
+    1509,
+    1509
+   ]
+  },
+  "PCDHGC3": {
+   "OFC": [
+    6076,
+    6477,
+    7138,
+    7991,
+    7541,
+    6856,
+    7200,
+    6377
+   ],
+   "DFC": [
+    5923,
+    6548,
+    7140,
+    7996,
+    7171,
+    6716,
+    7142,
+    6103
+   ],
+   "VFC": [
+    6059,
+    6748,
+    7229,
+    7715,
+    7923,
+    6768,
+    7000,
+    6118
+   ],
+   "MFC": [
+    5880,
+    6382,
+    7034,
+    8055,
+    6940,
+    6784,
+    7123,
+    6443
+   ],
+   "M1C": [
+    6015,
+    6541,
+    7018,
+    8163,
+    8053,
+    6937,
+    6821,
+    6069
+   ],
+   "S1C": [
+    5954,
+    6593,
+    6917,
+    7803,
+    6601,
+    6757,
+    6839,
+    6020
+   ],
+   "IPC": [
+    6101,
+    6536,
+    6811,
+    7981,
+    6823,
+    6941,
+    6795,
+    6108
+   ],
+   "A1C": [
+    6441,
+    6698,
+    7104,
+    8114,
+    7741,
+    6898,
+    6602,
+    6033
+   ],
+   "STC": [
+    6559,
+    6637,
+    7244,
+    7225,
+    7087,
+    6901,
+    6678,
+    6295
+   ],
+   "ITC": [
+    6626,
+    6757,
+    7177,
+    8017,
+    7024,
+    7059,
+    6887,
+    6490
+   ],
+   "V1C": [
+    6150,
+    6411,
+    6937,
+    7629,
+    6831,
+    6834,
+    6868,
+    5844
+   ],
+   "STR": [
+    6119,
+    7042,
+    7541,
+    8046,
+    7734,
+    7002,
+    7222,
+    6928
+   ],
+   "HIP": [
+    6307,
+    6877,
+    7382,
+    8188,
+    7968,
+    6749,
+    7504,
+    6639
+   ],
+   "AMY": [
+    6741,
+    6783,
+    7241,
+    7897,
+    8113,
+    7259,
+    7282,
+    6936
+   ],
+   "CBC": [
+    6912,
+    7283,
+    7408,
+    7210,
+    7023,
+    7164,
+    7030,
+    6757
+   ],
+   "MD": [
+    6433,
+    6663,
+    7168,
+    7957,
+    6739,
+    7082,
+    7223,
+    6233
+   ],
+   "URL": [
+    7329,
+    7329,
+    7329,
+    7329,
+    7329,
+    7329,
+    7329,
+    7329
+   ]
+  },
+  "CDH8": {
+   "OFC": [
+    847,
+    1635,
+    2900,
+    3724,
+    2913,
+    2838,
+    3419,
+    3809
+   ],
+   "DFC": [
+    336,
+    1574,
+    2937,
+    2583,
+    3259,
+    2891,
+    3548,
+    3832
+   ],
+   "VFC": [
+    630,
+    1611,
+    2879,
+    3132,
+    2940,
+    2832,
+    3150,
+    3605
+   ],
+   "MFC": [
+    614,
+    1444,
+    1964,
+    2666,
+    3725,
+    2577,
+    2591,
+    3557
+   ],
+   "M1C": [
+    359,
+    980,
+    2155,
+    2217,
+    2275,
+    2689,
+    2587,
+    3014
+   ],
+   "S1C": [
+    359,
+    801,
+    2340,
+    2263,
+    3082,
+    2336,
+    2535,
+    3125
+   ],
+   "IPC": [
+    365,
+    723,
+    1944,
+    3316,
+    3196,
+    2680,
+    3401,
+    3538
+   ],
+   "A1C": [
+    445,
+    882,
+    1230,
+    1792,
+    2292,
+    2971,
+    2547,
+    3047
+   ],
+   "STC": [
+    609,
+    908,
+    1609,
+    2020,
+    3087,
+    2640,
+    3197,
+    3472
+   ],
+   "ITC": [
+    1042,
+    1004,
+    2603,
+    3392,
+    3283,
+    2650,
+    3366,
+    3750
+   ],
+   "V1C": [
+    357,
+    1109,
+    2586,
+    1940,
+    3655,
+    2262,
+    2221,
+    3045
+   ],
+   "STR": [
+    3798,
+    4630,
+    4477,
+    1824,
+    3853,
+    3132,
+    3859,
+    3693
+   ],
+   "HIP": [
+    1434,
+    2165,
+    2829,
+    1335,
+    3125,
+    3073,
+    2623,
+    3598
+   ],
+   "AMY": [
+    2523,
+    2431,
+    2811,
+    1721,
+    2595,
+    2657,
+    3586,
+    3133
+   ],
+   "CBC": [
+    3401,
+    3358,
+    2470,
+    1568,
+    728,
+    585,
+    712,
+    636
+   ],
+   "MD": [
+    4310,
+    4707,
+    4341,
+    1376,
+    4409,
+    3023,
+    3331,
+    3629
+   ],
+   "URL": [
+    4285,
+    4285,
+    4285,
+    4285,
+    4285,
+    4285,
+    4285,
+    4285
+   ]
+  },
+  "BDNF": {
+   "OFC": [
+    227,
+    507,
+    1288,
+    267,
+    1554,
+    1436,
+    1632,
+    1547
+   ],
+   "DFC": [
+    112,
+    448,
+    435,
+    452,
+    1525,
+    1389,
+    1836,
+    1628
+   ],
+   "VFC": [
+    197,
+    742,
+    1115,
+    442,
+    1594,
+    1507,
+    1508,
+    1556
+   ],
+   "MFC": [
+    188,
+    654,
+    1336,
+    477,
+    1751,
+    1390,
+    1593,
+    1895
+   ],
+   "M1C": [
+    69,
+    511,
+    734,
+    443,
+    1500,
+    1425,
+    1327,
+    1294
+   ],
+   "S1C": [
+    62,
+    418,
+    759,
+    412,
+    2078,
+    1203,
+    1270,
+    1359
+   ],
+   "IPC": [
+    42,
+    72,
+    611,
+    168,
+    1890,
+    1442,
+    1717,
+    1608
+   ],
+   "A1C": [
+    144,
+    379,
+    135,
+    560,
+    1338,
+    1573,
+    1487,
+    1459
+   ],
+   "STC": [
+    100,
+    228,
+    167,
+    463,
+    1653,
+    1458,
+    1788,
+    1659
+   ],
+   "ITC": [
+    201,
+    226,
+    804,
+    346,
+    1671,
+    1490,
+    1794,
+    1916
+   ],
+   "V1C": [
+    90,
+    67,
+    117,
+    372,
+    1618,
+    1274,
+    1338,
+    1412
+   ],
+   "STR": [
+    685,
+    277,
+    223,
+    491,
+    550,
+    506,
+    457,
+    470
+   ],
+   "HIP": [
+    443,
+    728,
+    1581,
+    477,
+    1602,
+    1780,
+    1537,
+    2116
+   ],
+   "AMY": [
+    366,
+    335,
+    405,
+    558,
+    1239,
+    1700,
+    2010,
+    1683
+   ],
+   "CBC": [
+    594,
+    342,
+    365,
+    243,
+    1359,
+    1747,
+    1703,
+    1691
+   ],
+   "MD": [
+    1401,
+    2132,
+    2419,
+    826,
+    3168,
+    1647,
+    1677,
+    1627
+   ],
+   "URL": [
+    780,
+    780,
+    780,
+    780,
+    780,
+    780,
+    780,
+    780
+   ]
+  },
+  "ARHGAP11B": {
+   "OFC": [
+    874,
+    464,
+    0,
+    0,
+    153,
+    107,
+    81,
+    102
+   ],
+   "DFC": [
+    971,
+    437,
+    110,
+    24,
+    29,
+    47,
+    43,
+    126
+   ],
+   "VFC": [
+    373,
+    239,
+    155,
+    348,
+    111,
+    104,
+    52,
+    141
+   ],
+   "MFC": [
+    777,
+    487,
+    178,
+    63,
+    0,
+    92,
+    4,
+    154
+   ],
+   "M1C": [
+    958,
+    176,
+    128,
+    56,
+    88,
+    15,
+    128,
+    126
+   ],
+   "S1C": [
+    1016,
+    245,
+    38,
+    0,
+    60,
+    68,
+    114,
+    75
+   ],
+   "IPC": [
+    830,
+    213,
+    34,
+    0,
+    72,
+    59,
+    23,
+    134
+   ],
+   "A1C": [
+    581,
+    210,
+    73,
+    162,
+    148,
+    167,
+    129,
+    81
+   ],
+   "STC": [
+    859,
+    347,
+    88,
+    202,
+    136,
+    61,
+    201,
+    110
+   ],
+   "ITC": [
+    899,
+    382,
+    137,
+    142,
+    65,
+    101,
+    172,
+    85
+   ],
+   "V1C": [
+    1117,
+    824,
+    58,
+    95,
+    48,
+    22,
+    38,
+    178
+   ],
+   "STR": [
+    1065,
+    470,
+    532,
+    54,
+    141,
+    149,
+    157,
+    213
+   ],
+   "HIP": [
+    657,
+    864,
+    297,
+    146,
+    172,
+    117,
+    141,
+    102
+   ],
+   "AMY": [
+    965,
+    1089,
+    297,
+    175,
+    206,
+    98,
+    62,
+    88
+   ],
+   "CBC": [
+    248,
+    565,
+    682,
+    595,
+    384,
+    97,
+    83,
+    28
+   ],
+   "MD": [
+    362,
+    160,
+    212,
+    172,
+    46,
+    159,
+    40,
+    264
+   ],
+   "URL": [
+    325,
+    325,
+    325,
+    325,
+    325,
+    325,
+    325,
+    325
+   ]
+  },
+  "SRGAP2": {
+   "OFC": [
+    4149,
+    4563,
+    4873,
+    4134,
+    3258,
+    2787,
+    3046,
+    3150
+   ],
+   "DFC": [
+    4324,
+    4681,
+    4817,
+    3645,
+    3354,
+    2758,
+    3120,
+    3117
+   ],
+   "VFC": [
+    4199,
+    4862,
+    4727,
+    4181,
+    3599,
+    2800,
+    3074,
+    3264
+   ],
+   "MFC": [
+    4295,
+    4440,
+    4935,
+    4040,
+    3741,
+    2681,
+    2942,
+    3255
+   ],
+   "M1C": [
+    4672,
+    5022,
+    4587,
+    3879,
+    3533,
+    2871,
+    3121,
+    3175
+   ],
+   "S1C": [
+    4653,
+    5059,
+    4748,
+    3784,
+    3293,
+    2811,
+    2965,
+    3148
+   ],
+   "IPC": [
+    4594,
+    5140,
+    4615,
+    4230,
+    3795,
+    2750,
+    3043,
+    3108
+   ],
+   "A1C": [
+    5036,
+    4983,
+    4631,
+    3727,
+    3429,
+    2973,
+    2856,
+    3072
+   ],
+   "STC": [
+    4709,
+    4845,
+    4658,
+    4217,
+    3276,
+    2705,
+    3058,
+    3260
+   ],
+   "ITC": [
+    4581,
+    4784,
+    4906,
+    4409,
+    3328,
+    2751,
+    3170,
+    3123
+   ],
+   "V1C": [
+    4667,
+    4881,
+    4643,
+    3563,
+    3507,
+    2786,
+    2832,
+    3256
+   ],
+   "STR": [
+    4246,
+    4668,
+    4353,
+    3387,
+    3153,
+    2683,
+    3175,
+    3081
+   ],
+   "HIP": [
+    4163,
+    4514,
+    4074,
+    3391,
+    3369,
+    2952,
+    2930,
+    3081
+   ],
+   "AMY": [
+    3927,
+    4392,
+    4316,
+    3298,
+    3568,
+    3153,
+    3205,
+    3052
+   ],
+   "CBC": [
+    4991,
+    4740,
+    4644,
+    4329,
+    5626,
+    5616,
+    5705,
+    5457
+   ],
+   "MD": [
+    4309,
+    4426,
+    4128,
+    2718,
+    3002,
+    2576,
+    2903,
+    2930
+   ],
+   "URL": [
+    4992,
+    4992,
+    4992,
+    4992,
+    4992,
+    4992,
+    4992,
+    4992
+   ]
+  },
+  "SRGAP2C": {
+   "OFC": [
+    2534,
+    2693,
+    2278,
+    2519,
+    2140,
+    1612,
+    1538,
+    2001
+   ],
+   "DFC": [
+    2623,
+    2494,
+    2257,
+    2039,
+    2031,
+    1544,
+    1422,
+    1727
+   ],
+   "VFC": [
+    2316,
+    2670,
+    2267,
+    1745,
+    2447,
+    1485,
+    1544,
+    2014
+   ],
+   "MFC": [
+    2461,
+    2536,
+    2333,
+    2397,
+    1960,
+    1618,
+    1654,
+    1884
+   ],
+   "M1C": [
+    2748,
+    2855,
+    2006,
+    2272,
+    2423,
+    1732,
+    1806,
+    1861
+   ],
+   "S1C": [
+    2809,
+    2878,
+    1872,
+    2174,
+    1743,
+    1908,
+    1618,
+    1801
+   ],
+   "IPC": [
+    2884,
+    2930,
+    1975,
+    2208,
+    2378,
+    1712,
+    1561,
+    2077
+   ],
+   "A1C": [
+    2804,
+    2877,
+    2252,
+    1995,
+    2002,
+    1839,
+    1507,
+    1889
+   ],
+   "STC": [
+    2684,
+    2854,
+    2137,
+    2348,
+    2293,
+    1392,
+    1886,
+    2044
+   ],
+   "ITC": [
+    2774,
+    2863,
+    2556,
+    1942,
+    2132,
+    1593,
+    1709,
+    1924
+   ],
+   "V1C": [
+    2875,
+    2921,
+    2058,
+    2173,
+    2288,
+    1523,
+    1535,
+    1932
+   ],
+   "STR": [
+    2583,
+    2995,
+    2676,
+    2639,
+    2255,
+    1651,
+    2341,
+    1965
+   ],
+   "HIP": [
+    2675,
+    2805,
+    2328,
+    2372,
+    2388,
+    1699,
+    1610,
+    1806
+   ],
+   "AMY": [
+    2384,
+    2696,
+    2316,
+    2253,
+    2215,
+    1642,
+    1824,
+    1835
+   ],
+   "CBC": [
+    2373,
+    2704,
+    2419,
+    1950,
+    3708,
+    3625,
+    3728,
+    4048
+   ],
+   "MD": [
+    2212,
+    2318,
+    1838,
+    1926,
+    1787,
+    1366,
+    1446,
+    1819
+   ],
+   "URL": [
+    2454,
+    2454,
+    2454,
+    2454,
+    2454,
+    2454,
+    2454,
+    2454
+   ]
+  }
+ },
+ "expression_units": "1000 * mean log2(RPKM + 1), per structure, per age bin (age_bins order)",
+ "expression_source": "BrainSpan Atlas of the Developing Human Brain, RNA-Seq Gencode v10 summarized to genes (Miller et al. 2014; Kang et al. 2011), www.brainspan.org",
+ "provenance": {
+  "samples_per_structure_bin": {
+   "A1C/early_fetal": 4,
+   "A1C/early_mid_fetal": 7,
+   "A1C/late_mid_fetal": 2,
+   "A1C/late_fetal": 2,
+   "A1C/infancy": 2,
+   "A1C/childhood": 6,
+   "A1C/adolescence": 3,
+   "A1C/adulthood": 6,
+   "AMY/early_fetal": 5,
+   "AMY/early_mid_fetal": 6,
+   "AMY/late_mid_fetal": 2,
+   "AMY/late_fetal": 1,
+   "AMY/infancy": 3,
+   "AMY/childhood": 7,
+   "AMY/adolescence": 3,
+   "AMY/adulthood": 6,
+   "CBC/early_fetal": 2,
+   "CBC/early_mid_fetal": 4,
+   "CBC/late_mid_fetal": 3,
+   "CBC/late_fetal": 2,
+   "CBC/infancy": 3,
+   "CBC/childhood": 8,
+   "CBC/adolescence": 4,
+   "CBC/adulthood": 6,
+   "DFC/early_fetal": 5,
+   "DFC/early_mid_fetal": 7,
+   "DFC/late_mid_fetal": 3,
+   "DFC/late_fetal": 2,
+   "DFC/infancy": 3,
+   "DFC/childhood": 7,
+   "DFC/adolescence": 3,
+   "DFC/adulthood": 5,
+   "HIP/early_fetal": 5,
+   "HIP/early_mid_fetal": 6,
+   "HIP/late_mid_fetal": 3,
+   "HIP/late_fetal": 1,
+   "HIP/infancy": 2,
+   "HIP/childhood": 6,
+   "HIP/adolescence": 3,
+   "HIP/adulthood": 6,
+   "IPC/early_fetal": 5,
+   "IPC/early_mid_fetal": 7,
+   "IPC/late_mid_fetal": 3,
+   "IPC/late_fetal": 1,
+   "IPC/infancy": 2,
+   "IPC/childhood": 7,
+   "IPC/adolescence": 4,
+   "IPC/adulthood": 6,
+   "ITC/early_fetal": 5,
+   "ITC/early_mid_fetal": 5,
+   "ITC/late_mid_fetal": 3,
+   "ITC/late_fetal": 1,
+   "ITC/infancy": 4,
+   "ITC/childhood": 7,
+   "ITC/adolescence": 4,
+   "ITC/adulthood": 6,
+   "M1C/early_fetal": 5,
+   "M1C/early_mid_fetal": 6,
+   "M1C/late_mid_fetal": 3,
+   "M1C/late_fetal": 1,
+   "M1C/infancy": 2,
+   "M1C/childhood": 5,
+   "M1C/adolescence": 3,
+   "M1C/adulthood": 6,
+   "MD/early_fetal": 5,
+   "MD/early_mid_fetal": 5,
+   "MD/late_mid_fetal": 2,
+   "MD/late_fetal": 1,
+   "MD/infancy": 3,
+   "MD/childhood": 5,
+   "MD/adolescence": 2,
+   "MD/adulthood": 6,
+   "MFC/early_fetal": 4,
+   "MFC/early_mid_fetal": 7,
+   "MFC/late_mid_fetal": 3,
+   "MFC/late_fetal": 1,
+   "MFC/infancy": 3,
+   "MFC/childhood": 6,
+   "MFC/adolescence": 3,
+   "MFC/adulthood": 5,
+   "OFC/early_fetal": 5,
+   "OFC/early_mid_fetal": 6,
+   "OFC/late_mid_fetal": 2,
+   "OFC/late_fetal": 1,
+   "OFC/infancy": 3,
+   "OFC/childhood": 5,
+   "OFC/adolescence": 3,
+   "OFC/adulthood": 6,
+   "S1C/early_fetal": 5,
+   "S1C/early_mid_fetal": 6,
+   "S1C/late_mid_fetal": 3,
+   "S1C/late_fetal": 1,
+   "S1C/infancy": 2,
+   "S1C/childhood": 5,
+   "S1C/adolescence": 3,
+   "S1C/adulthood": 6,
+   "STC/early_fetal": 4,
+   "STC/early_mid_fetal": 6,
+   "STC/late_mid_fetal": 3,
+   "STC/late_fetal": 2,
+   "STC/infancy": 4,
+   "STC/childhood": 8,
+   "STC/adolescence": 4,
+   "STC/adulthood": 6,
+   "STR/early_fetal": 5,
+   "STR/early_mid_fetal": 7,
+   "STR/late_mid_fetal": 3,
+   "STR/late_fetal": 1,
+   "STR/infancy": 2,
+   "STR/childhood": 4,
+   "STR/adolescence": 2,
+   "STR/adulthood": 6,
+   "URL/early_fetal": 2,
+   "V1C/early_fetal": 5,
+   "V1C/early_mid_fetal": 7,
+   "V1C/late_mid_fetal": 3,
+   "V1C/late_fetal": 2,
+   "V1C/infancy": 3,
+   "V1C/childhood": 7,
+   "V1C/adolescence": 3,
+   "V1C/adulthood": 5,
+   "VFC/early_fetal": 4,
+   "VFC/early_mid_fetal": 7,
+   "VFC/late_mid_fetal": 3,
+   "VFC/late_fetal": 2,
+   "VFC/infancy": 2,
+   "VFC/childhood": 8,
+   "VFC/adolescence": 3,
+   "VFC/adulthood": 6
+  },
+  "filled": [
+   "ARHGAP11B/URL/adolescence <- early_fetal",
+   "ARHGAP11B/URL/adulthood <- early_fetal",
+   "ARHGAP11B/URL/childhood <- early_fetal",
+   "ARHGAP11B/URL/early_mid_fetal <- early_fetal",
+   "ARHGAP11B/URL/infancy <- early_fetal",
+   "ARHGAP11B/URL/late_fetal <- early_fetal",
+   "ARHGAP11B/URL/late_mid_fetal <- early_fetal",
+   "BCL11B/URL/adolescence <- early_fetal",
+   "BCL11B/URL/adulthood <- early_fetal",
+   "BCL11B/URL/childhood <- early_fetal",
+   "BCL11B/URL/early_mid_fetal <- early_fetal",
+   "BCL11B/URL/infancy <- early_fetal",
+   "BCL11B/URL/late_fetal <- early_fetal",
+   "BCL11B/URL/late_mid_fetal <- early_fetal",
+   "BDNF/URL/adolescence <- early_fetal",
+   "BDNF/URL/adulthood <- early_fetal",
+   "BDNF/URL/childhood <- early_fetal",
+   "BDNF/URL/early_mid_fetal <- early_fetal",
+   "BDNF/URL/infancy <- early_fetal",
+   "BDNF/URL/late_fetal <- early_fetal",
+   "BDNF/URL/late_mid_fetal <- early_fetal",
+   "C1QA/URL/adolescence <- early_fetal",
+   "C1QA/URL/adulthood <- early_fetal",
+   "C1QA/URL/childhood <- early_fetal",
+   "C1QA/URL/early_mid_fetal <- early_fetal",
+   "C1QA/URL/infancy <- early_fetal",
+   "C1QA/URL/late_fetal <- early_fetal",
+   "C1QA/URL/late_mid_fetal <- early_fetal",
+   "C3/URL/adolescence <- early_fetal",
+   "C3/URL/adulthood <- early_fetal",
+   "C3/URL/childhood <- early_fetal",
+   "C3/URL/early_mid_fetal <- early_fetal",
+   "C3/URL/infancy <- early_fetal",
+   "C3/URL/late_fetal <- early_fetal",
+   "C3/URL/late_mid_fetal <- early_fetal",
+   "CDH8/URL/adolescence <- early_fetal",
+   "CDH8/URL/adulthood <- early_fetal",
+   "CDH8/URL/childhood <- early_fetal",
+   "CDH8/URL/early_mid_fetal <- early_fetal",
+   "CDH8/URL/infancy <- early_fetal",
+   "CDH8/URL/late_fetal <- early_fetal",
+   "CDH8/URL/late_mid_fetal <- early_fetal",
+   "CUX2/URL/adolescence <- early_fetal",
+   "CUX2/URL/adulthood <- early_fetal",
+   "CUX2/URL/childhood <- early_fetal",
+   "CUX2/URL/early_mid_fetal <- early_fetal",
+   "CUX2/URL/infancy <- early_fetal",
+   "CUX2/URL/late_fetal <- early_fetal",
+   "CUX2/URL/late_mid_fetal <- early_fetal",
+   "CX3CR1/URL/adolescence <- early_fetal",
+   "CX3CR1/URL/adulthood <- early_fetal",
+   "CX3CR1/URL/childhood <- early_fetal",
+   "CX3CR1/URL/early_mid_fetal <- early_fetal",
+   "CX3CR1/URL/infancy <- early_fetal",
+   "CX3CR1/URL/late_fetal <- early_fetal",
+   "CX3CR1/URL/late_mid_fetal <- early_fetal",
+   "DAB1/URL/adolescence <- early_fetal",
+   "DAB1/URL/adulthood <- early_fetal",
+   "DAB1/URL/childhood <- early_fetal",
+   "DAB1/URL/early_mid_fetal <- early_fetal",
+   "DAB1/URL/infancy <- early_fetal",
+   "DAB1/URL/late_fetal <- early_fetal",
+   "DAB1/URL/late_mid_fetal <- early_fetal",
+   "DCC/URL/adolescence <- early_fetal",
+   "DCC/URL/adulthood <- early_fetal",
+   "DCC/URL/childhood <- early_fetal",
+   "DCC/URL/early_mid_fetal <- early_fetal",
+   "DCC/URL/infancy <- early_fetal",
+   "DCC/URL/late_fetal <- early_fetal",
+   "DCC/URL/late_mid_fetal <- early_fetal",
+   "EFNA2/URL/adolescence <- early_fetal",
+   "EFNA2/URL/adulthood <- early_fetal",
+   "EFNA2/URL/childhood <- early_fetal",
+   "EFNA2/URL/early_mid_fetal <- early_fetal",
+   "EFNA2/URL/infancy <- early_fetal",
+   "EFNA2/URL/late_fetal <- early_fetal",
+   "EFNA2/URL/late_mid_fetal <- early_fetal",
+   "EFNA5/URL/adolescence <- early_fetal",
+   "EFNA5/URL/adulthood <- early_fetal",
+   "EFNA5/URL/childhood <- early_fetal",
+   "EFNA5/URL/early_mid_fetal <- early_fetal",
+   "EFNA5/URL/infancy <- early_fetal",
+   "EFNA5/URL/late_fetal <- early_fetal",
+   "EFNA5/URL/late_mid_fetal <- early_fetal",
+   "EMX2/URL/adolescence <- early_fetal",
+   "EMX2/URL/adulthood <- early_fetal",
+   "EMX2/URL/childhood <- early_fetal",
+   "EMX2/URL/early_mid_fetal <- early_fetal",
+   "EMX2/URL/infancy <- early_fetal",
+   "EMX2/URL/late_fetal <- early_fetal",
+   "EMX2/URL/late_mid_fetal <- early_fetal",
+   "EPHA4/URL/adolescence <- early_fetal",
+   "EPHA4/URL/adulthood <- early_fetal",
+   "EPHA4/URL/childhood <- early_fetal",
+   "EPHA4/URL/early_mid_fetal <- early_fetal",
+   "EPHA4/URL/infancy <- early_fetal",
+   "EPHA4/URL/late_fetal <- early_fetal",
+   "EPHA4/URL/late_mid_fetal <- early_fetal",
+   "EPHA7/URL/adolescence <- early_fetal",
+   "EPHA7/URL/adulthood <- early_fetal",
+   "EPHA7/URL/childhood <- early_fetal",
+   "EPHA7/URL/early_mid_fetal <- early_fetal",
+   "EPHA7/URL/infancy <- early_fetal",
+   "EPHA7/URL/late_fetal <- early_fetal",
+   "EPHA7/URL/late_mid_fetal <- early_fetal",
+   "FEZF2/URL/adolescence <- early_fetal",
+   "FEZF2/URL/adulthood <- early_fetal",
+   "FEZF2/URL/childhood <- early_fetal",
+   "FEZF2/URL/early_mid_fetal <- early_fetal",
+   "FEZF2/URL/infancy <- early_fetal",
+   "FEZF2/URL/late_fetal <- early_fetal",
+   "FEZF2/URL/late_mid_fetal <- early_fetal",
+   "FGF8/URL/adolescence <- early_fetal",
+   "FGF8/URL/adulthood <- early_fetal",
+   "FGF8/URL/childhood <- early_fetal",
+   "FGF8/URL/early_mid_fetal <- early_fetal",
+   "FGF8/URL/infancy <- early_fetal",
+   "FGF8/URL/late_fetal <- early_fetal",
+   "FGF8/URL/late_mid_fetal <- early_fetal",
+   "FOXP2/URL/adolescence <- early_fetal",
+   "FOXP2/URL/adulthood <- early_fetal",
+   "FOXP2/URL/childhood <- early_fetal",
+   "FOXP2/URL/early_mid_fetal <- early_fetal",
+   "FOXP2/URL/infancy <- early_fetal",
+   "FOXP2/URL/late_fetal <- early_fetal",
+   "FOXP2/URL/late_mid_fetal <- early_fetal",
+   "GAP43/URL/adolescence <- early_fetal",
+   "GAP43/URL/adulthood <- early_fetal",
+   "GAP43/URL/childhood <- early_fetal",
+   "GAP43/URL/early_mid_fetal <- early_fetal",
+   "GAP43/URL/infancy <- early_fetal",
+   "GAP43/URL/late_fetal <- early_fetal",
+   "GAP43/URL/late_mid_fetal <- early_fetal",
+   "L1CAM/URL/adolescence <- early_fetal",
+   "L1CAM/URL/adulthood <- early_fetal",
+   "L1CAM/URL/childhood <- early_fetal",
+   "L1CAM/URL/early_mid_fetal <- early_fetal",
+   "L1CAM/URL/infancy <- early_fetal",
+   "L1CAM/URL/late_fetal <- early_fetal",
+   "L1CAM/URL/late_mid_fetal <- early_fetal",
+   "NR2F1/URL/adolescence <- early_fetal",
+   "NR2F1/URL/adulthood <- early_fetal",
+   "NR2F1/URL/childhood <- early_fetal",
+   "NR2F1/URL/early_mid_fetal <- early_fetal",
+   "NR2F1/URL/infancy <- early_fetal",
+   "NR2F1/URL/late_fetal <- early_fetal",
+   "NR2F1/URL/late_mid_fetal <- early_fetal",
+   "NTN1/URL/adolescence <- early_fetal",
+   "NTN1/URL/adulthood <- early_fetal",
+   "NTN1/URL/childhood <- early_fetal",
+   "NTN1/URL/early_mid_fetal <- early_fetal",
+   "NTN1/URL/infancy <- early_fetal",
+   "NTN1/URL/late_fetal <- early_fetal",
+   "NTN1/URL/late_mid_fetal <- early_fetal",
+   "PAX6/URL/adolescence <- early_fetal",
+   "PAX6/URL/adulthood <- early_fetal",
+   "PAX6/URL/childhood <- early_fetal",
+   "PAX6/URL/early_mid_fetal <- early_fetal",
+   "PAX6/URL/infancy <- early_fetal",
+   "PAX6/URL/late_fetal <- early_fetal",
+   "PAX6/URL/late_mid_fetal <- early_fetal",
+   "PCDHGC3/URL/adolescence <- early_fetal",
+   "PCDHGC3/URL/adulthood <- early_fetal",
+   "PCDHGC3/URL/childhood <- early_fetal",
+   "PCDHGC3/URL/early_mid_fetal <- early_fetal",
+   "PCDHGC3/URL/infancy <- early_fetal",
+   "PCDHGC3/URL/late_fetal <- early_fetal",
+   "PCDHGC3/URL/late_mid_fetal <- early_fetal",
+   "RELN/URL/adolescence <- early_fetal",
+   "RELN/URL/adulthood <- early_fetal",
+   "RELN/URL/childhood <- early_fetal",
+   "RELN/URL/early_mid_fetal <- early_fetal",
+   "RELN/URL/infancy <- early_fetal",
+   "RELN/URL/late_fetal <- early_fetal",
+   "RELN/URL/late_mid_fetal <- early_fetal",
+   "ROBO1/URL/adolescence <- early_fetal",
+   "ROBO1/URL/adulthood <- early_fetal",
+   "ROBO1/URL/childhood <- early_fetal",
+   "ROBO1/URL/early_mid_fetal <- early_fetal",
+   "ROBO1/URL/infancy <- early_fetal",
+   "ROBO1/URL/late_fetal <- early_fetal",
+   "ROBO1/URL/late_mid_fetal <- early_fetal",
+   "ROBO3/URL/adolescence <- early_fetal",
+   "ROBO3/URL/adulthood <- early_fetal",
+   "ROBO3/URL/childhood <- early_fetal",
+   "ROBO3/URL/early_mid_fetal <- early_fetal",
+   "ROBO3/URL/infancy <- early_fetal",
+   "ROBO3/URL/late_fetal <- early_fetal",
+   "ROBO3/URL/late_mid_fetal <- early_fetal",
+   "RORB/URL/adolescence <- early_fetal",
+   "RORB/URL/adulthood <- early_fetal",
+   "RORB/URL/childhood <- early_fetal",
+   "RORB/URL/early_mid_fetal <- early_fetal",
+   "RORB/URL/infancy <- early_fetal",
+   "RORB/URL/late_fetal <- early_fetal",
+   "RORB/URL/late_mid_fetal <- early_fetal",
+   "SATB2/URL/adolescence <- early_fetal",
+   "SATB2/URL/adulthood <- early_fetal",
+   "SATB2/URL/childhood <- early_fetal",
+   "SATB2/URL/early_mid_fetal <- early_fetal",
+   "SATB2/URL/infancy <- early_fetal",
+   "SATB2/URL/late_fetal <- early_fetal",
+   "SATB2/URL/late_mid_fetal <- early_fetal",
+   "SLIT2/URL/adolescence <- early_fetal",
+   "SLIT2/URL/adulthood <- early_fetal",
+   "SLIT2/URL/childhood <- early_fetal",
+   "SLIT2/URL/early_mid_fetal <- early_fetal",
+   "SLIT2/URL/infancy <- early_fetal",
+   "SLIT2/URL/late_fetal <- early_fetal",
+   "SLIT2/URL/late_mid_fetal <- early_fetal",
+   "SP8/URL/adolescence <- early_fetal",
+   "SP8/URL/adulthood <- early_fetal",
+   "SP8/URL/childhood <- early_fetal",
+   "SP8/URL/early_mid_fetal <- early_fetal",
+   "SP8/URL/infancy <- early_fetal",
+   "SP8/URL/late_fetal <- early_fetal",
+   "SP8/URL/late_mid_fetal <- early_fetal",
+   "SRGAP2/URL/adolescence <- early_fetal",
+   "SRGAP2/URL/adulthood <- early_fetal",
+   "SRGAP2/URL/childhood <- early_fetal",
+   "SRGAP2/URL/early_mid_fetal <- early_fetal",
+   "SRGAP2/URL/infancy <- early_fetal",
+   "SRGAP2/URL/late_fetal <- early_fetal",
+   "SRGAP2/URL/late_mid_fetal <- early_fetal",
+   "SRGAP2C/URL/adolescence <- early_fetal",
+   "SRGAP2C/URL/adulthood <- early_fetal",
+   "SRGAP2C/URL/childhood <- early_fetal",
+   "SRGAP2C/URL/early_mid_fetal <- early_fetal",
+   "SRGAP2C/URL/infancy <- early_fetal",
+   "SRGAP2C/URL/late_fetal <- early_fetal",
+   "SRGAP2C/URL/late_mid_fetal <- early_fetal",
+   "TBR1/URL/adolescence <- early_fetal",
+   "TBR1/URL/adulthood <- early_fetal",
+   "TBR1/URL/childhood <- early_fetal",
+   "TBR1/URL/early_mid_fetal <- early_fetal",
+   "TBR1/URL/infancy <- early_fetal",
+   "TBR1/URL/late_fetal <- early_fetal",
+   "TBR1/URL/late_mid_fetal <- early_fetal"
+  ]
+ }
+}

@@ -49,9 +49,13 @@ sealed interface QuantTarget {
     /**
      * Runs the quantisation. Blocking, and minutes for a real model.
      *
+     * [onLayer] is called as each tensor finishes, with the tensor's position and the progress
+     * inside it. The GGUF pass reports through the native sidecar the service polls; the Kotlin
+     * passes call this directly. Both end up in the same [QuantProgress] shape.
+     *
      * @return null on success, or a message describing the failure.
      */
-    fun quantize(source: File, destination: File, threads: Int): String?
+    fun quantize(source: File, destination: File, threads: Int, onLayer: (QuantProgress) -> Unit = {}): String?
 
     /** A GGUF level, run by llama.cpp's own quantiser through the JNI bridge. */
     data class Gguf(val level: PrismQuantizer.Level) : QuantTarget {
@@ -67,7 +71,7 @@ sealed interface QuantTarget {
         override fun estimateOutputBytes(source: File): Long =
             PrismQuantizer.estimateOutputBytes(source, level)
 
-        override fun quantize(source: File, destination: File, threads: Int): String? =
+        override fun quantize(source: File, destination: File, threads: Int, onLayer: (QuantProgress) -> Unit): String? =
             PrismQuantizer.quantize(source, destination, level, threads)
     }
 
@@ -84,8 +88,25 @@ sealed interface QuantTarget {
         override fun estimateOutputBytes(source: File): Long =
             SafetensorQuantizer.estimateOutputBytes(source, level)
 
-        override fun quantize(source: File, destination: File, threads: Int): String? =
-            SafetensorQuantizer.quantize(source, destination, level, threads)
+        override fun quantize(source: File, destination: File, threads: Int, onLayer: (QuantProgress) -> Unit): String? =
+            SafetensorQuantizer.quantize(source, destination, level, threads, onLayer)
+    }
+
+    /** An ONNX level, run by [OnnxQuantizer] in Kotlin -- weight-only int8 with a dequant node. */
+    data class Onnx(val level: OnnxQuantizer.Level) : QuantTarget {
+        override val label = level.label
+        override val fileSuffix = level.fileSuffix
+        override val bitsPerWeight = level.bitsPerWeight
+        override val note = level.note
+        override val extension = "onnx"
+        override val available = true
+        override val unavailableReason = ""
+
+        override fun estimateOutputBytes(source: File): Long =
+            OnnxQuantizer.estimateOutputBytes(source, level)
+
+        override fun quantize(source: File, destination: File, threads: Int, onLayer: (QuantProgress) -> Unit): String? =
+            OnnxQuantizer.quantize(source, destination, threads, level, onLayer)
     }
 
     companion object {
@@ -102,6 +123,10 @@ sealed interface QuantTarget {
             ggufMagic(source) -> PrismQuantizer.Level.entries.map { Gguf(it) }
             SafetensorQuantizer.isSafetensorFile(source) ->
                 SafetensorQuantizer.Level.entries.map { Safetensors(it) }
+            // ONNX LAST, because it is the weakest signature of the three: the others begin with a
+            // length or a magic of their own, while a protobuf could in principle be anything.
+            OnnxQuantizer.isOnnxFile(source) ->
+                OnnxQuantizer.Level.entries.map { Onnx(it) }
             else -> emptyList()
         }
 
@@ -109,7 +134,9 @@ sealed interface QuantTarget {
         fun isQuantisable(path: String): Boolean {
             val file = File(path)
             if (!file.isFile) return false
-            return ggufMagic(file) || SafetensorQuantizer.isSafetensorFile(file)
+            return ggufMagic(file) ||
+                SafetensorQuantizer.isSafetensorFile(file) ||
+                OnnxQuantizer.isOnnxFile(file)
         }
 
         /** `GGUF` in the first four bytes -- the check `GgufInferenceService.isGgufFile` makes. */
@@ -132,7 +159,7 @@ sealed interface QuantTarget {
             val targets = forSource(source)
             PrismPlatform.log.info(
                 "Prism/quant",
-                if (targets.isEmpty()) "${source.name} is neither a GGUF nor a safetensors file"
+                if (targets.isEmpty()) "${source.name} is not a GGUF, safetensors or ONNX file"
                 else "${source.name}: ${targets.size} level(s) available",
             )
         }

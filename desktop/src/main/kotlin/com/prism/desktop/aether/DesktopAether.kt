@@ -6,6 +6,7 @@ import com.prism.launcher.aether.AetherConfig
 import com.prism.launcher.aether.AetherConnectome
 import com.prism.launcher.aether.AetherGenerator
 import com.prism.launcher.aether.AetherLog
+import com.prism.launcher.aether.AetherStore
 import com.prism.launcher.aether.AetherTrainer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -64,6 +65,7 @@ object DesktopAether {
 
     private fun build(): AetherConnectome {
         AetherLog.info(AetherLog.Area.BRAIN, "Building Aether's connectome (${AetherConfig.geometry.signature()})")
+        AetherStore.prepareForNewBrain(busy)
         val built = AetherConnectome(geometry = AetherConfig.geometry)
         val file = AetherConfig.weightsFile(AetherConfig.geometry)
         loadedFromDisk = built.load(file)
@@ -79,6 +81,11 @@ object DesktopAether {
             )
         } else {
             AetherLog.info(AetherLog.Area.BRAIN, "No connectome on disk -- starting from infancy")
+        }
+        if (!loadedFromDisk) {
+            // A new Aether wires itself from its genome (Phase 0) instead of starting hand-wired.
+            val wiring = built.beBorn(java.io.File(file.parentFile, "development_${AetherConfig.geometry.signature()}.seed"))
+            AetherLog.success(AetherLog.Area.BRAIN, "Grew a brain from the genome: ${wiring.synapseCount()} synapses (seed ${wiring.seed}, lineage ${wiring.lineage})")
         }
         return built
     }

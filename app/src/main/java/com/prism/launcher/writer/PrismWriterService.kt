@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.inputmethodservice.InputMethodService
 import android.os.Build
+import android.provider.Settings
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -11,6 +12,9 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.view.View
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import com.prism.launcher.PrismLogger
 import com.prism.launcher.PrismSettings
@@ -47,6 +51,24 @@ import java.util.Locale
  */
 class PrismWriterService : InputMethodService() {
 
+    /**
+     * Whether the system has this keyboard bound right now.
+     *
+     * Android 14 hides `DEFAULT_INPUT_METHOD` from apps targeting API 34+, so "is Prism Writer the
+     * active keyboard" can no longer be read out of the settings. The system only binds the IME it
+     * has selected, which makes a live service the one piece of evidence available to us, and it
+     * is what [WriterIme.current] falls back to.
+     */
+    object Presence {
+        @Volatile
+        var bound: Boolean = false
+            private set
+
+        internal fun set(value: Boolean) {
+            bound = value
+        }
+    }
+
     private companion object {
         /** Delay before a held backspace starts repeating at all. */
         const val FIRST_REPEAT_MS = 400L
@@ -58,8 +80,18 @@ class PrismWriterService : InputMethodService() {
         const val TAG = "PrismWriter"
     }
 
-    private lateinit var keyboardView: PrismKeyboardView
+    /**
+     * The key surface: the same multi-touch canvas Prism VR's Writer panel uses.
+     *
+     * It is not the phone keyboard, and that is the point. Whatever is in front of the user — a
+     * phone screen, a headset's floating panel, a touchscreen in a car — Prism Writer types with
+     * ten fingers, and the keyboard they see is the one they see in Aether's city.
+     */
+    private lateinit var keyboardView: WriterTouchKeyboard
     private var container: LinearLayout? = null
+    /** The IME window's root, so the keyboard picker can cover the keys without a Dialog token. */
+    private var hostView: FrameLayout? = null
+    private var keyboardPicker: WriterKeyboardPicker? = null
 
     private var shifted = true
     private var symbolsMode = false
@@ -102,6 +134,7 @@ class PrismWriterService : InputMethodService() {
 
     override fun onCreate() {
         super.onCreate()
+        Presence.set(true)
         WriterDictionary.restoreUserWords(PrismSettings.getWriterLearnedWords())
         themeWatcher = com.prism.launcher.theme.PrismThemes.observe {
             android.os.Handler(android.os.Looper.getMainLooper()).post {
@@ -116,16 +149,21 @@ class PrismWriterService : InputMethodService() {
     }
 
     override fun onCreateInputView(): View {
-        keyboardView = PrismKeyboardView(this).apply {
-            onKey = { key -> handleKey(key) }
-            onGesture = { path -> handleGesture(path) }
-            onAlternate = { text -> handleAlternate(text) }
-            onHoldStart = { key ->
-                // Only backspace repeats. A held letter opens its alternates instead, and a held
-                // shift is somebody resting a thumb.
-                if (key.action == Key.Action.BACKSPACE) startBackspaceRepeat()
+        keyboardView = WriterTouchKeyboard(this).apply {
+            listener = object : WriterTouchKeyboard.Listener {
+                override fun insert(text: String) = typeText(text)
+                override fun backspace() {
+                    val ic = currentInputConnection ?: return
+                    deleteBackward(ic)
+                    refreshSuggestions()
+                }
+                override fun enter() {
+                    val ic = currentInputConnection ?: return
+                    finishWord(ic, "")
+                    if (!sendDefaultEditorAction(true)) ic.commitText("\n", 1)
+                }
+                override fun dismiss() = requestHideSelf(0)
             }
-            onHoldEnd = { stopBackspaceRepeat() }
         }
         searchBar = WriterSearchBar(this).apply {
             visibility = View.GONE
@@ -150,7 +188,7 @@ class PrismWriterService : InputMethodService() {
             onBack = { showPanel(Panel.NONE) }
         }
 
-        val root = LinearLayout(this).apply {
+        val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(
                 searchBar,
@@ -181,6 +219,13 @@ class PrismWriterService : InputMethodService() {
                 ),
             )
             addView(
+                buildWriterActionRow(),
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+            addView(
                 keyboardView,
                 LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -191,13 +236,22 @@ class PrismWriterService : InputMethodService() {
                 ),
             )
         }
-        container = root
+        container = column
         // The non-canvas parts of the keyboard -- the search bar, the suggestion strip, the emoji
         // and GIF panels -- are ordinary views, so the same walk every screen gets reaches them.
         // The key surface paints its own pixels and reads the palette in applyTheme instead.
-        com.prism.launcher.theme.ThemeSkin.apply(root)
+        com.prism.launcher.theme.ThemeSkin.apply(column)
+        val host = FrameLayout(this)
+        host.addView(
+            column,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+        hostView = host
         refreshLayout()
-        return root
+        return host
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
@@ -210,6 +264,8 @@ class PrismWriterService : InputMethodService() {
     }
 
     override fun onDestroy() {
+        Presence.set(false)
+        dismissKeyboardPicker()
         themeWatcher?.invoke()
         themeWatcher = null
         PrismSettings.setWriterLearnedWords(WriterDictionary.userWordList())
@@ -235,16 +291,89 @@ class PrismWriterService : InputMethodService() {
         else -> false
     }
 
+    /**
+     * Repaints the key surface for a new input session.
+     *
+     * The touch keyboard owns its own shift and symbol layers, so there is no layout to push into
+     * it here; [correctLayout] is what the other readers of a layout use, and the strip still
+     * follows the resolved theme.
+     */
     private fun refreshLayout() {
-        val showTranslate = aiAvailable()
-        keyboardView.layout = if (symbolsMode) {
-            KeyboardLayout.symbols(showTranslate = showTranslate)
-        } else {
-            KeyboardLayout.qwerty(shifted = shifted, showTranslate = showTranslate)
-        }
-        keyboardView.applyTheme(resolveDark())
+        if (::keyboardView.isInitialized) keyboardView.invalidate()
         if (::suggestionStrip.isInitialized) suggestionStrip.applyTheme(resolveDark())
     }
+
+    /** The layout autocorrect and glide decoding work against, now that the keys are a canvas. */
+    private val correctLayout: KeyboardLayout by lazy {
+        KeyboardLayout.qwerty(shifted = false, showTranslate = false)
+    }
+
+    /**
+     * One character from the key surface.
+     *
+     * The rules are the old key handler's, kept because they are what makes autocorrect work: a
+     * letter joins the word in progress, and anything else ends it — so "helo " is corrected when
+     * the space is pressed, and "helo." when the full stop is.
+     */
+    private fun typeText(text: String) {
+        if (text.isEmpty()) return
+        if (searchActive) {
+            searchBar.append(text)
+            return
+        }
+        val ic = currentInputConnection ?: return
+        vibrate(null)
+        ic.commitText(text, 1)
+        if (text.length == 1 && text[0].isLetter()) {
+            composing.append(text)
+            refreshSuggestions()
+        } else if (composing.isNotEmpty()) {
+            // The character is already in the field; finishWord reads `composing` and corrects it.
+            finishWord(ic, "")
+        }
+    }
+
+    /**
+     * The few actions the canvas surface has no key for: search, emoji, GIFs, dictation.
+     *
+     * They live here rather than on the keys because the key grid is the one from Prism VR, and
+     * adding a column of buttons to it would make the thing the phone and the headset share stop
+     * being the same keyboard.
+     */
+    private fun buildWriterActionRow(): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(6f), dp(4f), dp(6f), dp(2f))
+        }
+
+        fun chip(label: String, onClick: () -> Unit): View = android.widget.TextView(this).apply {
+            text = label
+            textSize = 13f
+            gravity = android.view.Gravity.CENTER
+            setPadding(dp(10f), dp(7f), dp(10f), dp(7f))
+            isClickable = true
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(resolveMode().palette.raised.toInt())
+                cornerRadius = dp(9f).toFloat()
+            }
+            setTextColor(resolveMode().palette.text.toInt())
+            setOnClickListener { onClick() }
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                .apply { rightMargin = dp(4f) }
+        }
+
+        row.addView(chip("Search") { openSearch() })
+        row.addView(chip("Emoji") { showPanel(Panel.EMOJI) })
+        row.addView(chip("GIFs") { showPanel(Panel.GIFS) })
+        if (SpeechRecognizer.isRecognitionAvailable(this)) {
+            row.addView(chip("Speak") { startDictation(false) })
+        }
+        return row
+    }
+
+    private fun dp(value: Float): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun resolveMode() = com.prism.launcher.theme.PrismThemes.modeFor(resolveDark())
 
     /** SYSTEM follows the host app's configuration, since this keyboard appears inside other apps. */
     private fun resolveDark(): Boolean = when (PrismSettings.getWriterTheme()) {
@@ -289,8 +418,7 @@ class PrismWriterService : InputMethodService() {
             }
 
             Key.Action.BACKSPACE -> {
-                if (composing.isNotEmpty()) composing.setLength(composing.length - 1)
-                ic.deleteSurroundingText(1, 0)
+                deleteBackward(ic)
                 refreshSuggestions()
             }
 
@@ -354,7 +482,7 @@ class PrismWriterService : InputMethodService() {
             return
         }
 
-        val layout = keyboardView.layout
+        val layout = correctLayout
         val dark = resolveDark()
         suggestionThread?.interrupt()
         val worker = Thread({
@@ -431,7 +559,7 @@ class PrismWriterService : InputMethodService() {
         }
 
         if (word.isNotEmpty() && PrismSettings.getWriterAutocorrect()) {
-            val corrected = Autocorrect.correct(word, keyboardView.layout)
+            val corrected = Autocorrect.correct(word, correctLayout)
             if (corrected != null && corrected != word) {
                 ic.deleteSurroundingText(word.length, 0)
                 ic.commitText(corrected, 1)
@@ -459,7 +587,7 @@ class PrismWriterService : InputMethodService() {
 
     private fun handleGesture(path: List<SwipeDecoder.Point>) {
         val ic = currentInputConnection ?: return
-        val candidates = SwipeDecoder.decode(path, keyboardView.layout)
+        val candidates = SwipeDecoder.decode(path, correctLayout)
         if (candidates.isEmpty()) return
 
         vibrate(null)
@@ -476,6 +604,77 @@ class PrismWriterService : InputMethodService() {
             shifted = false
             refreshLayout()
         }
+    }
+
+    // ── Keyboard switching ─────────────────────────────────────────────────
+
+    /**
+     * A held search key opens the installed-keyboard list.
+     *
+     * The list is drawn inside the IME window rather than as a Dialog: an InputMethodService is
+     * not an Activity, so a Dialog has no activity window token and may fail to appear or appear
+     * behind the keyboard on OEM builds.
+     */
+    private fun showKeyboardPicker() {
+        val host = hostView ?: return
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
+        dismissKeyboardPicker()
+
+        val installed = runCatching { imm.inputMethodList }.getOrDefault(emptyList())
+            .sortedBy { runCatching { it.loadLabel(packageManager).toString() }.getOrDefault("") }
+        val enabled = runCatching { imm.enabledInputMethodList.map { it.id }.toSet() }
+            .getOrDefault(emptySet())
+        // Safe on Android 14+, where reading the setting directly throws; see WriterIme.
+        val current = WriterIme.current(this)
+
+        val picker = WriterKeyboardPicker(this).apply {
+            bind(
+                mode = com.prism.launcher.theme.PrismThemes.modeFor(resolveDark()),
+                dark = resolveDark(),
+                installed = installed,
+                enabledIds = enabled,
+                currentId = current,
+            )
+            onSelect = { info: InputMethodInfo -> switchKeyboard(imm, info) }
+            onManage = { openKeyboardSettings() }
+            onDismiss = { dismissKeyboardPicker() }
+        }
+        host.addView(
+            picker,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        keyboardPicker = picker
+        picker.alpha = 0f
+        picker.animate().alpha(1f).setDuration(130L).start()
+    }
+
+    private fun switchKeyboard(imm: InputMethodManager, info: InputMethodInfo) {
+        val token = keyboardView.windowToken
+        val switched = token != null && runCatching {
+            imm.setInputMethod(token, info.id)
+            true
+        }.getOrDefault(false)
+        // Some OEMs refuse an IME-to-IME switch without the system picker. Falling back to it is
+        // better than dismissing and silently leaving the user on the old keyboard.
+        if (!switched) runCatching { imm.showInputMethodPicker() }
+        dismissKeyboardPicker()
+    }
+
+    private fun openKeyboardSettings() {
+        dismissKeyboardPicker()
+        runCatching {
+            startActivity(
+                Intent(Settings.ACTION_INPUT_METHOD_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
+    }
+
+    private fun dismissKeyboardPicker() {
+        keyboardPicker?.let { picker -> hostView?.removeView(picker) }
+        keyboardPicker = null
     }
 
     // ── Panels ─────────────────────────────────────────────────────────────
@@ -584,6 +783,35 @@ class PrismWriterService : InputMethodService() {
     // ── Held backspace ─────────────────────────────────────────────────────
 
     /**
+     * Deletes what the caret is on: the selection first, otherwise the character before it.
+     *
+     * deleteSurroundingText DOES NOT TOUCH A SELECTION. A tap on a prefilled field selects a word,
+     * so the backspace key did nothing there -- the dead key in Add Cloud Model. The selection is
+     * cleared with commitText, and an editor that refuses deleteSurroundingText (some password and
+     * custom fields) gets a real KEYCODE_DEL instead.
+     */
+    private fun deleteBackward(ic: android.view.inputmethod.InputConnection) {
+        val selection = runCatching { ic.getSelectedText(0) }.getOrNull()
+        if (!selection.isNullOrEmpty()) {
+            ic.commitText("", 1)
+            composing.setLength(0)
+            return
+        }
+        if (composing.isNotEmpty()) composing.setLength(composing.length - 1)
+        if (ic.deleteSurroundingText(1, 0)) return
+        ic.sendKeyEvent(
+            android.view.KeyEvent(
+                android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DEL,
+            )
+        )
+        ic.sendKeyEvent(
+            android.view.KeyEvent(
+                android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_DEL,
+            )
+        )
+    }
+
+    /**
      * Repeats backspace while it is held, escalating from characters to whole words.
      *
      * ESCALATES BECAUSE A FIXED RATE IS ALWAYS WRONG. Character-by-character is right for a typo
@@ -600,8 +828,7 @@ class PrismWriterService : InputMethodService() {
                 val held = System.currentTimeMillis() - started
 
                 if (held < WORD_DELETE_AFTER_MS) {
-                    if (composing.isNotEmpty()) composing.setLength(composing.length - 1)
-                    ic.deleteSurroundingText(1, 0)
+                    deleteBackward(ic)
                 } else {
                     // A word plus the whitespace before it, so repeated deletes keep moving instead
                     // of stalling on the space between two words.

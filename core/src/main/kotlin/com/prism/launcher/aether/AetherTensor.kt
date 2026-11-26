@@ -15,9 +15,10 @@ import java.util.Random
  * Flat backing array, channel-major then row-major -- same layout convention as NoraTensor, for
  * the same reason: predictable cache-friendly iteration and no boxing.
  */
-class SpatialFrame(val c: Int, val h: Int, val w: Int) {
+class SpatialFrame private constructor(val c: Int, val h: Int, val w: Int, val data: FloatArray) {
+    constructor(c: Int, h: Int, w: Int) : this(c, h, w, FloatArray(c * h * w))
+
     val plane = h * w
-    val data = FloatArray(c * plane)
 
     fun indexOf(ci: Int, y: Int, x: Int): Int = ci * plane + y * w + x
 
@@ -37,6 +38,12 @@ class SpatialFrame(val c: Int, val h: Int, val w: Int) {
     }
 
     fun clone(): SpatialFrame = SpatialFrame(c, h, w).also { it.copyFrom(this) }
+
+    /** The same values read as another shape of the same size (shares [data]; no copy). */
+    fun reshaped(c: Int, h: Int, w: Int): SpatialFrame {
+        require(c * h * w == data.size) { "cannot read ${data.size} values as $c x $h x $w" }
+        return SpatialFrame(c, h, w, data)
+    }
 
     /** this += other * scale */
     fun addScaled(other: SpatialFrame, scale: Float) {
@@ -99,8 +106,8 @@ class SpatialFrame(val c: Int, val h: Int, val w: Int) {
  * worth it for a first port of an architecture this size; nothing here rules out flattening later
  * once it is correct and something has actually profiled slow.
  */
-class SpikeSequence(val steps: Int, val c: Int, val h: Int, val w: Int) {
-    val frames: Array<SpatialFrame> = Array(steps) { SpatialFrame(c, h, w) }
+class SpikeSequence private constructor(val steps: Int, val c: Int, val h: Int, val w: Int, val frames: Array<SpatialFrame>) {
+    constructor(steps: Int, c: Int, h: Int, w: Int) : this(steps, c, h, w, Array(steps) { SpatialFrame(c, h, w) })
 
     operator fun get(t: Int): SpatialFrame = frames[t]
 
@@ -108,6 +115,16 @@ class SpikeSequence(val steps: Int, val c: Int, val h: Int, val w: Int) {
 
     /** A single frame held constant across every timestep -- how AetherCortex encodes a still image or a fixed audio vector (rate-coded DC input, not a genuine spike train). */
     companion object {
+        /**
+         * A sequence over existing frames, NOT copied: several steps may share one frame, so the
+         * result is for reading only. What keeps a pass's full-resolution sequences (600 membrane
+         * steps of a 128 x 128 x 3 picture is 118 MB) from being allocated more than once.
+         */
+        fun ofFrames(c: Int, h: Int, w: Int, frames: Array<SpatialFrame>): SpikeSequence {
+            for (f in frames) require(f.data.size == c * h * w) { "frame size ${f.data.size} is not $c x $h x $w" }
+            return SpikeSequence(frames.size, c, h, w, frames)
+        }
+
         fun constant(steps: Int, frame: SpatialFrame): SpikeSequence {
             val seq = SpikeSequence(steps, frame.c, frame.h, frame.w)
             for (t in 0 until steps) seq.frames[t].copyFrom(frame)

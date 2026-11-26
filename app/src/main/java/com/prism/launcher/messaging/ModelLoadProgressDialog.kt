@@ -121,7 +121,14 @@ class ModelLoadProgressDialog(
     }
 
     fun show() {
-        mainHandler.post { if (!dialog.isShowing) dialog.show() }
+        mainHandler.post {
+            if (!dialog.isShowing) {
+                dialog.show()
+                // This is a bare Dialog, not an AlertDialog built by PrismDialogs, so it owns a
+                // window that the screen's tree walk cannot reach. Mirror it once it is attached.
+                com.prism.launcher.PrismDirection.apply(dialog)
+            }
+        }
     }
 
     /** [percent] null means indeterminate (no numeric progress for this stage -- e.g. the native

@@ -1,6 +1,7 @@
 package com.prism.launcher.onboarding
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
@@ -30,12 +31,12 @@ import kotlin.math.abs
  * gesture has been chosen, the whole thing is replayable from Settings, and the section list lets
  * someone jump to the one part they care about. A tour that traps people is a tour they resent.
  *
- * Three screens are the deliberate exception. The tour opens on the page picker and on the
- * three-swipe capture, and will not let the user past those until a trigger exists -- the gesture
- * it replaces is invisible, so somebody who skipped here would conclude that pages cannot be
- * switched at all. The third screen creates or restores a wallet, because every encrypted mesh
- * feature takes its key from the recovery phrase and a user without one would find sharing
- * silently does nothing. Once both exist, Skip and the section list appear and stay available.
+ * Four screens are the deliberate exception. The tour opens on the lock setup, then the page picker
+ * and the three-swipe capture, and will not let the user past those until their prerequisites exist
+ * -- the lock is already enabled by default, and the page-picker gesture it replaces is invisible.
+ * The fourth forced screen creates or restores a wallet, because every encrypted mesh feature takes
+ * its key from the recovery phrase. Once all four exist, Skip and the section list appear and stay
+ * available.
  */
 class OnboardingOverlay(context: Context) : LinearLayout(context) {
 
@@ -228,6 +229,8 @@ class OnboardingOverlay(context: Context) : LinearLayout(context) {
                     if (!com.prism.launcher.wallet.WalletVault.isInitialized()) return
                 OnboardingContent.Step.Special.LYKE_ACCOUNT ->
                     if (!hasLykeAccount()) return
+                OnboardingContent.Step.Special.LOCK_SETUP ->
+                    if (!com.prism.launcher.lock.LockStore.isConfigured()) return
                 else -> Unit
             }
         }
@@ -253,8 +256,9 @@ class OnboardingOverlay(context: Context) : LinearLayout(context) {
         val interactive = step.special == OnboardingContent.Step.Special.SWIPE_TRIGGER
         val walletStep = step.special == OnboardingContent.Step.Special.WALLET_SETUP
         val accountStep = step.special == OnboardingContent.Step.Special.LYKE_ACCOUNT
+        val lockStep = step.special == OnboardingContent.Step.Special.LOCK_SETUP
         val bridgesStep = step.special == OnboardingContent.Step.Special.MESSAGING_BRIDGES
-        glyph.visibility = if (interactive || walletStep || accountStep || bridgesStep) View.GONE else View.VISIBLE
+        glyph.visibility = if (interactive || walletStep || accountStep || bridgesStep || lockStep) View.GONE else View.VISIBLE
         // The explanatory paragraph stays: the pad needs the context that explains why the
         // three swipes must agree and why horizontal ones are edge-only, and the wallet needs
         // to say why it is being asked for before it asks.
@@ -273,6 +277,35 @@ class OnboardingOverlay(context: Context) : LinearLayout(context) {
         if (accountStep) {
             val setup = LykeAccountSetupView(context)
             setup.onAccountReady = { applyGateState() }
+            specialHost.addView(setup)
+        }
+
+        if (lockStep) {
+            val setup = LinearLayout(context).apply {
+                orientation = VERTICAL
+                setPadding(0, IosUi.dp(context, 10f), 0, 0)
+            }
+            val configured = com.prism.launcher.lock.LockStore.isConfigured()
+            setup.addView(TextView(context).apply {
+                text = if (configured) {
+                    "This lock is configured. You can change the credential or add an emergency " +
+                        "code at any time."
+                } else {
+                    "No Prism lock credential is set yet. The tour stays on this screen until one " +
+                        "is configured, because the lock is already enabled by default."
+                }
+                textSize = 13f
+                setTextColor(IosUi.secondaryLabel(context))
+                setPadding(0, 0, 0, IosUi.dp(context, 10f))
+            })
+            setup.addView(IosUi.filledButton(
+                context,
+                if (configured) "Change Prism lock" else "Set up Prism lock",
+            ).apply {
+                setOnClickListener {
+                    context.startActivity(Intent(context, com.prism.launcher.lock.LockSetupActivity::class.java))
+                }
+            })
             specialHost.addView(setup)
         }
 
@@ -326,10 +359,13 @@ class OnboardingOverlay(context: Context) : LinearLayout(context) {
             !com.prism.launcher.wallet.WalletVault.isInitialized()
         val requiresAccount = step.special == OnboardingContent.Step.Special.LYKE_ACCOUNT &&
             !hasLykeAccount()
-        val locked = requiresTrigger || requiresWallet || requiresAccount
+        val requiresLock = step.special == OnboardingContent.Step.Special.LOCK_SETUP &&
+            !com.prism.launcher.lock.LockStore.isConfigured()
+        val locked = requiresTrigger || requiresWallet || requiresAccount || requiresLock
 
         val ready = PrismSettings.hasCustomPagePickerSwipe() &&
-            com.prism.launcher.wallet.WalletVault.isInitialized() && hasLykeAccount()
+            com.prism.launcher.wallet.WalletVault.isInitialized() && hasLykeAccount() &&
+            com.prism.launcher.lock.LockStore.isConfigured()
         skip.visibility = if (ready) View.VISIBLE else View.GONE
         jumpLink.visibility = if (ready) View.VISIBLE else View.GONE
         next.isEnabled = !locked
@@ -385,6 +421,19 @@ class OnboardingOverlay(context: Context) : LinearLayout(context) {
             overlay.bringToFront()
         }
 
+        /** Refresh the current forced step after returning from the lock setup screen. */
+        fun refresh(host: ViewGroup) {
+            host.findViewWithTag<OnboardingOverlay>(TAG)?.refreshState()
+        }
+
         private const val TAG = "prism-onboarding"
+    }
+
+    private fun refreshState() {
+        if (steps[index].second.special == OnboardingContent.Step.Special.LOCK_SETUP) {
+            render()
+        } else {
+            applyGateState()
+        }
     }
 }

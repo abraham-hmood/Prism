@@ -1,14 +1,35 @@
 package com.prism.launcher.aether
 
 import java.util.Random
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 
 /**
- * Occipital lobe: foveal compression -> V1 -> V2 -> V3 dense bottleneck (`cortices/visual_cortex.py`).
+ * The cortices and subcortical structures, ported from AetherCortex's `cortices` package.
  *
- * [v1Filters]/[v2Filters]/[v3Filters]/[v3Dim] are [AetherGeometry]'s four free visual knobs; the
- * per-stage spatial sizes (32/16/8) are architectural (kernel/stride), not settings -- see
- * `AetherGeometry`'s doc comment.
+ * LAYOUT. These Kotlin layers hold a spatial map channel-first ([SpatialFrame] is c, h, w), where
+ * TensorFlow holds it channel-last (h, w, c). Inside a spatial layer that is only storage, but
+ * wherever the source FLATTENS a map into a vector (V3 into its dense bottleneck) or reshapes a
+ * vector into a map (the motor strip's 4096 -> 8x8x64, and its 128x128x3 output), the order of the
+ * features is part of what the weights mean. Those boundaries convert to and from the source's
+ * channel-last order explicitly, so a weight trained in either language means the same thing in
+ * the other -- which is what lets AKEF knowledge sync and the whole-brain parity test work.
  */
+
+/** Channel-first frame -> channel-last flat vector (TensorFlow's reshape order). */
+internal fun chwToHwc(frame: SpatialFrame, out: FloatArray) {
+    var k = 0
+    for (y in 0 until frame.h) for (x in 0 until frame.w) for (c in 0 until frame.c) out[k++] = frame[c, y, x]
+}
+
+/** Channel-last flat vector -> channel-first frame. */
+internal fun hwcToChw(src: FloatArray, frame: SpatialFrame) {
+    var k = 0
+    for (y in 0 until frame.h) for (x in 0 until frame.w) for (c in 0 until frame.c) frame[c, y, x] = src[k++]
+}
+
+/** Occipital lobe: foveal compression -> V1 -> V2 -> V3 dense bottleneck (`cortices/visual_cortex.py`). */
 class VisualCortex(
     inC: Int = 3, inH: Int = 128, inW: Int = 128,
     v1Filters: Int = 16, v2Filters: Int = 32, v3Filters: Int = 64, v3Dim: Int = 512,
@@ -20,6 +41,15 @@ class VisualCortex(
         addLayer(ConvLIFCortexLayer(v1Filters, 32, 32, v2Filters, 5, 2, threshold = threshold, noiseStd = noiseStd, initStddev = initStddev, facilitation = facilitation, rng = rng))
         addLayer(ConvLIFCortexLayer(v2Filters, 16, 16, v3Filters, 3, 2, threshold = threshold, noiseStd = noiseStd, initStddev = initStddev, facilitation = facilitation, rng = rng))
         addLayer(LIFCortexLayer(v3Filters * 8 * 8, v3Dim, threshold = threshold, noiseStd = noiseStd, initStddev = initStddev, facilitation = facilitation, rng = rng))
+    }
+
+    /** The conv stack, then V3's map flattened in the source's channel-last order into the dense layer. */
+    override fun forward(x: SpikeSequence, habituationGain: Float, inject: SpikeSequence?, injectIndex: Int): SpikeSequence {
+        var current = x
+        for (i in 0 until 3) current = layers[i].forward(current, habituationGain)
+        val flat = SpikeSequence(current.steps, current.c * current.h * current.w, 1, 1)
+        for (t in 0 until current.steps) chwToHwc(current[t], flat[t].data)
+        return layers[3].forward(flat, habituationGain)
     }
 }
 
@@ -60,17 +90,34 @@ class FrontalLanguageCortex(
     rng: Random = Random()
 ) {
     val brocasArea = SubCortexNetwork("Broca's Area").apply {
-        // This is the one layer whose output neurons have a fixed identity -- neuron j emits
-        // ASCII character j -- so it is the one place "only a couple of characters may be
-        // articulated at once" is well defined. Neurons outside the printable band are not
-        // characters and are left uncontested.
+        // The one layer whose output neurons have a fixed identity -- neuron j emits ASCII character
+        // j -- so it is where "only a couple of characters at once" is well defined; neurons outside
+        // the printable band are not characters and are left uncontested.
         addLayer(LIFCortexLayer(semanticInputDim, motorOutputDim, threshold = threshold, noiseStd = noiseStd, initStddev = initStddev, persistence = persistence, facilitation = facilitation, rng = rng,
-            wtaK = AetherTextCoding.WTA_K,
-            wtaBand = AetherTextCoding.ASCII_LOW to minOf(AetherTextCoding.ASCII_HIGH, motorOutputDim)))
+            wtaK = AetherTuning.brocaWtaK,
+            wtaBand = AetherTuning.decoderAsciiLow to minOf(AetherTuning.decoderAsciiHigh, motorOutputDim),
+            thresholdDecay = AetherTuning.brocaThresholdDecay))
     }
 
-    fun processGenerationPrep(gatedThought: SpikeSequence, habituationGain: Float = 0.85f): SpikeSequence =
-        brocasArea.forward(gatedThought, habituationGain)
+    init {
+        // The articulatory band learns by the cerebellar delta rule (calibrateArticulation), not by
+        // reward-modulated STDP, so STDP is gated off over it -- the two fight over the same synapses.
+        val layer = brocasArea.layers[0] as LIFCortexLayer
+        val low = minOf(AetherTuning.articBandLow, motorOutputDim)
+        val high = minOf(low + AetherTuning.speechNMels * AetherTuning.articMotorUnits, motorOutputDim)
+        for (j in low until high) layer.stdpGate[j] = 0f
+    }
+
+    /** [deletion]: competitive queuing's per-neuron inhibition of what was just said. */
+    fun processGenerationPrep(gatedThought: SpikeSequence, habituationGain: Float = 0.85f, deletion: FloatArray? = null): SpikeSequence {
+        val layer = brocasArea.layers[0] as LIFCortexLayer
+        layer.deletion = deletion
+        try {
+            return layer.forward(gatedThought, habituationGain)
+        } finally {
+            layer.deletion = null
+        }
+    }
 
     fun resetState() = brocasArea.resetState()
     val layers: List<AetherLayer> get() = brocasArea.layers
@@ -91,10 +138,8 @@ class ExecutiveFrontalCortex(
 
 /**
  * Motor/decoder sequence: dense thought -> 3 deconv expansions back out to a full retina grid
- * (`cortices/motor_cortex.py`). No explicit reshape needed between stages -- see AetherNeuron.kt:
- * every layer reads/writes its [SpatialFrame] by flat index, so a dense layer's (n,1,1) output
- * and the next deconv layer's (c,h,w) input agree automatically as long as the element counts
- * match, which they do by construction (4096 = 8*8*64 etc).
+ * (`cortices/motor_cortex.py`). The 4096-wide expansion is read as an 8x8x64 map, and the final
+ * 128x128x3 grid is flattened, both in the source's channel-last order.
  */
 class VisualMotorCortex(
     executiveDim: Int = 512, decodeC: Int = 3, decodeH: Int = 128, decodeW: Int = 128,
@@ -108,68 +153,107 @@ class VisualMotorCortex(
         addLayer(DeconvLIFCortexLayer(16, 32, 32, decodeC, 5, 4, threshold = threshold, noiseStd = noiseStd, initStddev = initStddev, rng = rng))
         require(decodeH == 128 && decodeW == 128) { "decode shape is fixed by the layer stack above, matching the source's fixed geometry" }
     }
+
+    /** Returns the imagined grid flat, [steps][128*128*3], channel-last as the source's is. */
+    override fun forward(x: SpikeSequence, habituationGain: Float, inject: SpikeSequence?, injectIndex: Int): SpikeSequence {
+        val dense = layers[0].forward(x, habituationGain)
+        val spatial = SpikeSequence(dense.steps, 64, 8, 8)
+        for (t in 0 until dense.steps) hwcToChw(dense[t].data, spatial[t])
+        var current = spatial
+        for (i in 1 until 4) current = layers[i].forward(current, habituationGain)
+        // Reordered in place, frame by frame, through one scratch frame: the decoder's output is 600
+        // full-resolution pictures a pass on the membrane clock, and a second copy of them is what
+        // ran a phone out of memory.
+        val size = current.c * current.h * current.w
+        val scratch = FloatArray(size)
+        val flat = Array(current.steps) { t ->
+            chwToHwc(current[t], scratch)
+            System.arraycopy(scratch, 0, current[t].data, 0, size)
+            current[t].reshaped(size, 1, 1)
+        }
+        return SpikeSequence.ofFrames(size, 1, 1, flat)
+    }
 }
 
 // ── Subcortical: cortices/subcortical.py ──────────────────────────────────────────────────────
 
 /**
- * Episodic memory hub with "fast weights" -- a rapid, one-shot synaptic trace latched during
- * inference itself (not just at STDP time), decaying 1% per step (`HippocampalIndexLayer`).
+ * Episodic memory hub with "fast weights" -- a one-shot synaptic trace latched during inference
+ * (`HippocampalIndexLayer`). The episodic projection uses the fast weights as they stood at the
+ * start of the chunk; they are rewritten as the chunk runs, gated by [encodingGate].
  */
 class HippocampalIndexLayer(
-    inputSize: Int, numNeurons: Int, beta: Float = 0.8f, threshold: Float = 0.25f, noiseStd: Float = 0.1f,
+    inputSize: Int, numNeurons: Int, beta: Float = AetherTuning.hippocampusBeta,
+    threshold: Float = AetherTuning.hippocampusThreshold, noiseStd: Float = AetherTuning.hippocampusNoiseStd,
     rng: Random = Random()
 ) : RecurrentLIFCortexLayer(inputSize, numNeurons, beta, threshold, noiseStd, rng = rng) {
 
     val fastWeights = Matrix(inputSize, numNeurons)
 
+    /** How wide the encoding gate is open, set by the connectome before each chunk (`encoding_gate`). */
+    var encodingGate = 1f
+
+    /** Phase 7: false when this layer is the entorhinal cortex of a hippocampal formation, whose CA3
+     * holds episodic memory -- its own fast-weight latch is then off (`episodic_latch`). Read when the
+     * layer's AdEx form is built. */
+    var episodicLatch = true
+
     override fun forward(inputs: SpikeSequence, habituationGain: Float): SpikeSequence {
+        adex?.let { return it.forward(inputs, habituationGain) }
         val steps = inputs.steps
         val out = SpikeSequence(steps, numNeurons, 1, 1)
         var prevSpikes = prevSpikesState.copyOf()
+        val t = AetherTuning
 
-        for (t in 0 until steps) {
-            val frame = inputs[t]
-            val current = FloatArray(numNeurons)
-            // Input-major; see LIFCortexLayer.forward in AetherNeuron.kt for why, and for the
-            // bit-identity argument. One accumulator per output here, as before: biases, then every
-            // feed-forward term in ascending input order, then every recurrent term in ascending
-            // source order -- the same sequence the neuron-outermost form produced.
-            System.arraycopy(biases, 0, current, 0, numNeurons)
-            run {
-                val w = weights.data
-                val fw = fastWeights.data
-                val wm = synapticMask.data
-                for (i in 0 until inputSize) {
-                    val f = frame[i]
-                    if (f == 0f) continue
-                    val base = i * numNeurons
-                    for (j in 0 until numNeurons) current[j] += f * (w[base + j] + fw[base + j]) * wm[base + j]
-                }
-                val rw = recurrentWeights.data
-                val rm = recurrentMask.data
-                for (k in 0 until numNeurons) {
-                    val p = prevSpikes[k]
-                    if (p == 0f) continue
-                    val base = k * numNeurons
-                    for (j in 0 until numNeurons) current[j] += p * rw[base + j] * rm[base + j]
+        // Feed-forward for the whole chunk: permanent (masked) + episodic (start-of-chunk fast
+        // weights, masked) + bias, as the source's all_ff_projections.
+        val w = weights.data; val fw = fastWeights.data; val wm = synapticMask.data
+        val ff = Array(steps) { s ->
+            val shared = FloatArray(numNeurons)
+            val episodic = FloatArray(numNeurons)
+            val frame = inputs[s]
+            for (i in 0 until inputSize) {
+                val f = frame[i]
+                if (f == 0f) continue
+                val base = i * numNeurons
+                for (j in 0 until numNeurons) {
+                    shared[j] += f * (w[base + j] * wm[base + j])
+                    episodic[j] += f * (fw[base + j] * wm[base + j])
                 }
             }
-            for (j in 0 until numNeurons) vMem[j] = beta * vMem[j] + current[j]
+            FloatArray(numNeurons) { shared[it] + episodic[it] + biases[it] }
+        }
 
-            val spikes = out[t]
+        val rw = recurrentWeights.data; val rm = recurrentMask.data
+        val rs = recurrentScale
+        for (s in 0 until steps) {
+            val rec = FloatArray(numNeurons)
+            for (k in 0 until numNeurons) {
+                val p = prevSpikes[k]
+                if (p == 0f) continue
+                val base = k * numNeurons
+                for (j in 0 until numNeurons) rec[j] += p * (rw[base + j] * rm[base + j])
+            }
+            // The source adds the bias a second time here (ff already carries it); kept, for parity.
+            for (j in 0 until numNeurons) vMem[j] = beta * vMem[j] + (ff[s][j] + rec[j] * rs + biases[j])
+
+            val spikes = out[s]
             for (j in 0 until numNeurons) {
-                val s = SurrogateSpike.forward(vMem[j], tState[j])
-                spikes[j] = s
-                vMem[j] -= tState[j] * s * 3.5f
-                tState[j] += s * 3.0f
-                tState[j] = threshold + (tState[j] - threshold) * 0.95f
+                val sp = SurrogateSpike.forward(vMem[j], tState[j])
+                spikes[j] = sp
+                vMem[j] -= tState[j] * sp * t.hippocampusResetMultiplier
+                tState[j] += sp * t.hippocampusFatigueIncrement
+                tState[j] = threshold + (tState[j] - threshold) * t.hippocampusThresholdDecay
             }
 
-            if (t > 0) {
-                val prevFrame = inputs[t - 1]
-                for (i in 0 until inputSize) for (j in 0 until numNeurons) {
-                    fastWeights[i, j] = fastWeights[i, j] * 0.99f + (prevFrame[i] * spikes[j]) * 0.01f
+            if (s > 0) {
+                val prevFrame = inputs[s - 1]
+                val blend = t.hippocampusFastweightBlend
+                val rate = t.hippocampusFastweightRate * encodingGate
+                for (i in 0 until inputSize) {
+                    val pre = prevFrame[i]
+                    val base = i * numNeurons
+                    for (j in 0 until numNeurons) fw[base + j] = fw[base + j] * blend + (pre * spikes[j]) * rate
                 }
             }
             prevSpikes = spikes.data
@@ -181,48 +265,44 @@ class HippocampalIndexLayer(
 
 /** Basal ganglia: winner-take-all action gating against a competition noise floor (`GatedStriatalLayer`). */
 class GatedStriatalLayer(
-    inputSize: Int, numNeurons: Int, threshold: Float = 1.0f, rng: Random = Random()
+    inputSize: Int, numNeurons: Int, threshold: Float = AetherTuning.basalGangliaThreshold, rng: Random = Random()
 ) : LIFCortexLayer(inputSize, numNeurons, threshold = threshold, rng = rng) {
 
-    val gateThreshold = 0.1f
+    var gateThreshold = AetherTuning.basalGangliaGateThresholdInit
 
     override fun forward(inputs: SpikeSequence, habituationGain: Float): SpikeSequence {
+        adex?.let { return it.forward(inputs, habituationGain) }
         val steps = inputs.steps
         val out = SpikeSequence(steps, numNeurons, 1, 1)
         val allProjections = Array(steps) { FloatArray(numNeurons) }
         var meanAll = 0.0
-        for (t in 0 until steps) {
-            val frame = inputs[t]
-            val projection = allProjections[t]
-            // Input-major; see LIFCortexLayer.forward in AetherNeuron.kt.
-            System.arraycopy(biases, 0, projection, 0, numNeurons)
-            val w = weights.data
-            val wm = synapticMask.data
+        val w = weights.data; val wm = synapticMask.data
+        for (s in 0 until steps) {
+            val frame = inputs[s]
+            val sum = FloatArray(numNeurons)
             for (i in 0 until inputSize) {
                 val f = frame[i]
                 if (f == 0f) continue
                 val base = i * numNeurons
-                for (j in 0 until numNeurons) projection[j] += f * w[base + j] * wm[base + j]
+                for (j in 0 until numNeurons) sum[j] += f * (w[base + j] * wm[base + j])
             }
-            // The mean is accumulated in a second pass so it still sums the projections in ascending
-            // (t, j) order. Adding each one as it was produced would now visit them in a different
-            // order, and a running float sum is order-dependent.
-            for (j in 0 until numNeurons) meanAll += projection[j]
+            for (j in 0 until numNeurons) { allProjections[s][j] = sum[j] + biases[j]; meanAll += allProjections[s][j] }
         }
+        // The "Substantia Nigra" noise floor: a fraction of the chunk's mean projection.
         val noiseFloor = (meanAll / (steps.toLong() * numNeurons)).toFloat() * gateThreshold
-
-        for (t in 0 until steps) {
+        val t = AetherTuning
+        for (s in 0 until steps) {
             for (j in 0 until numNeurons) {
-                val gated = if (allProjections[t][j] > noiseFloor) allProjections[t][j] else 0f
-                vMem[j] = beta * vMem[j] + gated
+                val p = allProjections[s][j]
+                vMem[j] = beta * vMem[j] + (if (p > noiseFloor) p else 0f)
             }
-            val spikes = out[t]
+            val spikes = out[s]
             for (j in 0 until numNeurons) {
-                val s = SurrogateSpike.forward(vMem[j], tState[j])
-                spikes[j] = s
-                vMem[j] -= tState[j] * s * 5.0f
-                tState[j] += s * 2.0f
-                tState[j] = threshold + (tState[j] - threshold) * 0.9f
+                val sp = SurrogateSpike.forward(vMem[j], tState[j])
+                spikes[j] = sp
+                vMem[j] -= tState[j] * sp * t.basalGangliaResetMultiplier
+                tState[j] += sp * t.basalGangliaThresholdJump
+                tState[j] = threshold + (tState[j] - threshold) * t.basalGangliaThresholdDecay
             }
         }
         return out
@@ -230,46 +310,57 @@ class GatedStriatalLayer(
 }
 
 /**
- * Monitors sensory tension and reports a leaky-integrated "fear" scalar; its output is never fed
- * forward into anything else (source: "does not allow signals back into the connective path,
- * just monitors"), and it is excluded from backprop entirely (`SaliencyAmygdalaLayer`).
+ * Monitors sensory tension and reports a leaky-integrated "fear" level; its output is never fed
+ * forward (source: "does not allow signals back into the connective path, just monitors"), and it
+ * is excluded from backprop entirely (`SaliencyAmygdalaLayer`).
  */
 class SaliencyAmygdalaLayer(
     inputSize: Int, numNeurons: Int = 64, rng: Random = Random()
-) : LIFCortexLayer(inputSize, numNeurons, threshold = 1.0f, beta = 0.5f, rng = rng) {
+) : LIFCortexLayer(inputSize, numNeurons, threshold = AetherTuning.amygdalaThreshold, beta = AetherTuning.amygdalaBeta, rng = rng) {
 
-    var saliencyState = 0.05f
-        private set
-    private val baselineFear = 0.05f
+    var saliencyState = AetherTuning.amygdalaSaliencyInit
 
     override fun forward(inputs: SpikeSequence, habituationGain: Float): SpikeSequence {
+        adex?.let { return it.forward(inputs, habituationGain) }
         val steps = inputs.steps
         val out = SpikeSequence(steps, numNeurons, 1, 1)
-        var absSum = 0.0
-        var spikeSum = 0.0
-        for (t in 0 until steps) {
-            val frame = inputs[t]
-            val proj = FloatArray(numNeurons)
-            for (j in 0 until numNeurons) {
-                var sum = biases[j]
-                for (i in 0 until inputSize) sum += frame[i] * weights[i, j]
-                proj[j] = sum
-                absSum += kotlin.math.abs(sum)
+        val t = AetherTuning
+        // Unmasked projection, as the source's (its weights are frozen and never pruned).
+        val proj = Array(steps) { s ->
+            val frame = inputs[s]
+            val sum = FloatArray(numNeurons)
+            for (i in 0 until inputSize) {
+                val f = frame[i]
+                if (f == 0f) continue
+                val base = i * numNeurons
+                for (j in 0 until numNeurons) sum[j] += f * weights.data[base + j]
             }
-            for (j in 0 until numNeurons) vMem[j] = beta * vMem[j] + proj[j]
-            val spikes = out[t]
+            FloatArray(numNeurons) { sum[it] + biases[it] }
+        }
+        var absSum = 0f
+        for (s in 0 until steps) for (j in 0 until numNeurons) absSum += abs(proj[s][j])
+        val currentSaliency = absSum / (steps * numNeurons).toFloat()
+        saliencyState = saliencyState * t.amygdalaSaliencyBlend + currentSaliency * (1f - t.amygdalaSaliencyBlend)
+
+        var spikeSum = 0f
+        for (s in 0 until steps) {
+            for (j in 0 until numNeurons) vMem[j] = beta * vMem[j] + proj[s][j]
+            val spikes = out[s]
             for (j in 0 until numNeurons) {
-                val s = SurrogateSpike.forward(vMem[j], tState[j])
-                spikes[j] = s
-                vMem[j] -= tState[j] * s * 2.0f
-                spikeSum += s
+                val sp = SurrogateSpike.forward(vMem[j], tState[j])
+                spikes[j] = sp
+                vMem[j] -= tState[j] * sp * t.amygdalaResetMultiplier
+                spikeSum += sp
             }
         }
-        val currentSaliency = (absSum / (steps.toLong() * numNeurons)).toFloat()
-        saliencyState = saliencyState * 0.9f + currentSaliency * 0.1f
-        val fear = (spikeSum / (steps.toLong() * numNeurons)).toFloat()
-        saliencyState = maxOf(baselineFear, saliencyState * 0.95f + fear * 0.05f)
+        val fear = spikeSum / (steps * numNeurons).toFloat()
+        saliencyState = max(t.amygdalaBaselineFear, saliencyState * t.amygdalaFearBlend + fear * (1f - t.amygdalaFearBlend))
         return out
+    }
+
+    override fun resetState() {
+        super.resetState()
+        saliencyState = AetherTuning.amygdalaSaliencyInit
     }
 
     /** An observer, not a participant -- excluded from backprop entirely (source's `get_variables()` returns `[]`). */
@@ -277,53 +368,51 @@ class SaliencyAmygdalaLayer(
     override fun applyGradients(lr: Float) {}
 }
 
-/** High-density temporal filter smoothing jittery Broca output via a long membrane time constant (`CerebellarSmoothCore`). */
+/**
+ * The last motor stage, over Broca's motor slice only ([`CEREBELLUM_BAND_LOW`, `CEREBELLUM_BAND_HIGH`)),
+ * with a long membrane time constant; its k-WTA band is the character window shifted down by the
+ * slice's offset (`CerebellarSmoothCore`). [marginTrace] is recorded before the competition.
+ */
 class CerebellarSmoothCore(
     inputSize: Int, numNeurons: Int = 512, rng: Random = Random()
-) : LIFCortexLayer(inputSize, numNeurons, threshold = 0.1f, beta = 0.99f, rng = rng,
-    // k-WTA here as well as in Broca: THIS is the last motor stage, and it is this layer's spikes
-    // the target is scored against and the decoder reads. Competing only upstream accomplishes
-    // nothing measurable -- Broca emits its winners and this unconstrained 300->300 layer
-    // immediately re-expands them into a dense cloud of simultaneous characters.
-    wtaK = AetherTextCoding.WTA_K,
-    wtaBand = AetherTextCoding.ASCII_LOW to minOf(AetherTextCoding.ASCII_HIGH, numNeurons)) {
+) : LIFCortexLayer(inputSize, numNeurons, threshold = AetherTuning.cerebellumThreshold, beta = AetherTuning.cerebellumBeta, rng = rng,
+    wtaK = AetherTuning.brocaWtaK,
+    wtaBand = max(0, AetherTuning.decoderAsciiLow - AetherTuning.cerebellumBandLow) to
+        min(AetherTuning.decoderAsciiHigh - AetherTuning.cerebellumBandLow, numNeurons)) {
 
-    private val cerebellarThreshold = FloatArray(numNeurons)
+    private val bandLo = max(0, AetherTuning.decoderAsciiLow - AetherTuning.cerebellumBandLow)
+    private val bandHi = min(AetherTuning.decoderAsciiHigh - AetherTuning.cerebellumBandLow, numNeurons)
+    private val competitionThreshold = FloatArray(numNeurons)
 
     override fun forward(inputs: SpikeSequence, habituationGain: Float): SpikeSequence {
+        adex?.let { return it.forward(inputs, habituationGain) }
         val steps = inputs.steps
         val out = SpikeSequence(steps, numNeurons, 1, 1)
-        val projection = FloatArray(numNeurons)
-        for (t in 0 until steps) {
-            val frame = inputs[t]
-            // Input-major; see LIFCortexLayer.forward in AetherNeuron.kt. The sums land in a scratch
-            // array first because the membrane update reads vMem[j] while writing it, so it cannot
-            // be folded into the accumulation pass.
-            System.arraycopy(biases, 0, projection, 0, numNeurons)
-            run {
-                val w = weights.data
-                val wm = synapticMask.data
-                for (i in 0 until inputSize) {
-                    val f = frame[i]
-                    if (f == 0f) continue
-                    val base = i * numNeurons
-                    for (j in 0 until numNeurons) projection[j] += f * w[base + j] * wm[base + j]
-                }
+        val margins = Array(steps) { FloatArray(numNeurons) }
+        val t = AetherTuning
+        val w = weights.data; val wm = synapticMask.data
+        for (s in 0 until steps) {
+            val frame = inputs[s]
+            val sum = FloatArray(numNeurons)
+            for (i in 0 until inputSize) {
+                val f = frame[i]
+                if (f == 0f) continue
+                val base = i * numNeurons
+                for (j in 0 until numNeurons) sum[j] += f * (w[base + j] * wm[base + j])
             }
-            for (j in 0 until numNeurons) vMem[j] = beta * vMem[j] + projection[j]
-            val thr = AetherTextCoding.kWinnerTakeAll(
-                vMem, tState, AetherTextCoding.WTA_K,
-                AetherTextCoding.ASCII_LOW, minOf(AetherTextCoding.ASCII_HIGH, numNeurons),
-                cerebellarThreshold)
-            val spikes = out[t]
+            for (j in 0 until numNeurons) vMem[j] = beta * vMem[j] + (sum[j] + biases[j])
+            for (j in 0 until numNeurons) margins[s][j] = vMem[j] - tState[j]
+            val thr = if (wtaK > 0) AetherTextCoding.kWinnerTakeAll(vMem, tState, wtaK, bandLo, bandHi, competitionThreshold) else tState
+            val spikes = out[s]
             for (j in 0 until numNeurons) {
-                val s = SurrogateSpike.forward(vMem[j], thr[j])
-                spikes[j] = s
-                vMem[j] -= tState[j] * s * 0.8f
-                tState[j] += s * 0.1f
-                tState[j] = threshold + (tState[j] - threshold) * 0.9f
+                val sp = SurrogateSpike.forward(vMem[j], thr[j])
+                spikes[j] = sp
+                vMem[j] -= tState[j] * sp * t.cerebellumResetMultiplier
+                tState[j] += sp * t.cerebellumThresholdJump
+                tState[j] = threshold + (tState[j] - threshold) * t.cerebellumThresholdDecay
             }
         }
+        marginTrace = margins
         return out
     }
 }

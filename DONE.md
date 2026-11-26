@@ -1,68 +1,39 @@
-# Prism — Completed Work Log
+# DONE — video generator models (Intelligence & Messaging)
 
-## OS Virtualization Page (Launcher Integration)
+Every read and edit made for this task, in order.
 
-### New Files Created
-| File | Purpose |
-|------|---------|
-| `app/src/main/java/com/prism/launcher/virtualization/PrismOsConfig.kt` | Constants: payload dirs, QEMU binary name, vsock CID/port, default RAM |
-| `app/src/main/java/com/prism/launcher/virtualization/VmController.kt` | VM lifecycle manager — AVF (API 34+) and QEMU backends, vsock/ADB app routing |
-| `app/src/main/java/com/prism/launcher/virtualization/VncSurfaceRenderer.kt` | RFB (VNC) client that streams QEMU framebuffer updates to an Android Surface |
-| `app/src/main/java/com/prism/launcher/virtualization/VirtualizationPageView.kt` | Launcher page View — inflates layout, owns VmController, exposes `launchApp(cn)` |
-| `app/src/main/res/layout/page_virtualization_root.xml` | Layout: SurfaceView for VM display + translucent control bar + boot overlay |
+## Reads
+1. Grep `core/.../videocraft` for the local video path — `VideoCraftModels.kt:157/213/227`, `VideoCraftVideoModel.kt:367`.
+2. Read `core/.../videocraft/VideoCraftVideoModel.kt` 340-420 — `VideoCraftVideoRouter.create()`: a local path always means `LocalVideoCraftVideoModel` (ModelCraft-trained only).
+3. Grep `VideoCraftVideoModel.kt` for `class LocalVideoCraftVideoModel` (+context) — it only loads `PixelTrainer` artifacts.
+4. Grep app/core for `generate_video|vid_gen|nativeVideo` — nothing in Kotlin: no video binding yet.
+5. Hugging Face search (12 queries) for runnable video generators: GGUF exports of Wan 2.1/2.2, LTX-Video, HunyuanVideo, CogVideoX; one ONNX (zeroscope).
+6. Found `app/src/main/cpp/stable-diffusion.cpp/include/stable-diffusion.h` — it has `sd_vid_gen_params_t` and `generate_video(...)`: the bundled stable-diffusion.cpp can run Wan / LTX video.
 
-### Modified Files
-| File | What Changed |
-|------|-------------|
-| `app/src/main/java/com/prism/launcher/SlotAssignment.kt` | Added `VirtualizationOs` data object; serialize = `"virtualization_os"` |
-| `app/src/main/java/com/prism/launcher/MainDesktopPagerAdapter.kt` | Added `VirtualizationOs` branch in `buildPage()` |
-| `app/src/main/java/com/prism/launcher/PagePickerAdapters.kt` | Added `VirtualizationOs` to `PagePickChoice`; added position 7 in options adapter |
-| `app/src/main/java/com/prism/launcher/LauncherActivity.kt` | `launchComponent()` now routes to VM if PrismOS enabled; `findVirtualizationOsPosition()` helper; `logLaunchStat()` extracted |
-| `app/src/main/java/com/prism/launcher/PrismSettings.kt` | Added `VIRT_MODE_PRISM_OS`, `VIRT_MODE_CUSTOM_ISO`; getters/setters for enabled, mode, ISO path |
-| `app/src/main/java/com/prism/launcher/SettingsActivity.kt` | Added "OS Virtualization" section (toggle, mode picker, ISO file nav); `isoPicker` launcher |
-| `app/src/main/res/values/strings.xml` | Added `slot_virtualization_os`, `virt_status_*` strings |
-| `app/src/main/AndroidManifest.xml` | Added `MANAGE_VIRTUAL_MACHINE` permission |
+7. Read `app/src/main/cpp/sd_bridge.cpp` 90-380 — JNI context cache (`contextLocked`), `nativeGenerate` (image only), progress/cancel.
+8. Read `stable-diffusion.h` structs `sd_ctx_params_t`, `sd_vid_gen_params_t`, `sd_video_generation_result_t`.
+9. Listed sd.cpp `README.md` video lines and `docs/` — Wan2.1/2.2, LTX-2.3/2.5, HunyuanVideo 1.5, LingBot-Video, AnimateDiff.
+10. Grepped `docs/wan.md`, `ltx2.md`, `hunyuan_video.md`, `animatediff.md`, `lingbot_video.md` for download links and CLI flags (component files each model needs).
 
-### How It Works
-1. User adds an "OS Virtualization" page via the page picker
-2. Settings → OS Virtualization: toggle enable, pick PrismOS or custom ISO, select ISO file
-3. When enabled (PrismOS mode) and a virtualization page exists, tapping any app icon navigates to the virtualization page and sends the ComponentName to the VM
-4. VmController uses AVF on API 34+ with hardware support; falls back to bundled QEMU binary
-5. VM display rendered into a SurfaceView via VNC (QEMU) or VirtualDisplay (AVF)
-6. App intents forwarded to PrismOS guest via vsock (AVF) or ADB-over-TCP (QEMU)
+11. Grepped Settings/desktop for `OPEN_MUSIC_MODEL` / `LocalModelActivity` — read `SettingsCatalog.kt` 770-810, `SettingsActions.kt` 300-345.
+12. Read `LocalModelActivity.kt` 1-82, `desktop/.../LocalModelPage.kt` 1-130, `MusicModels.kt` (signatures, 21-60, 186-200), `ModelDownloads.kt` signatures, `SettingsActivity.kt` 2815-2845.
+13. Listed files in 20 Hugging Face repos (`scratchpad/hfls.py`) to get exact GGUF/safetensors names and sizes; HEAD-checked the Wan VAEs, CLIP-H and the SD 1.5 base.
+14. Read `stable-diffusion.h` 203-230, 268-273, 314-332, 449-500 (ctx paths incl. `motion_module_path`, sample params, `sd_vid_gen_params_t`).
+15. Read `VideoCraftVideoModel.kt` 15-60 (request/interface), `PrismImage.kt` signatures, `core/.../diffusion/StableDiffusion.kt` 39-148 and 429-528, `sd_bridge.cpp` 96-165 and 259-383.
+16. Read `PrismSettings.kt` 2452-2483 (video path accessors).
 
----
+## Edits
+1. `app/src/main/cpp/sd_bridge.cpp` — new JNI `nativeGenerateVideo`: multi-file context (diffusion / high_noise / vae / t5xxl / llm / clip_vision / model / motion), `generate_video`, returns `[n, w, h, ARGB frames…]`.
+2. `core/.../diffusion/StableDiffusion.kt` — `nativeGenerateVideo` external + `renderVideo(...)` returning `List<PrismImage>`.
+3. `core/.../video/VideoModels.kt` (new) — 14 video generators (Wan 2.1 T2V 1.3B, Wan 2.2 TI2V 5B, LingBot-Video 1.3B, AnimateDiff v3, AnimateDiff v2, HunyuanVideo 1.5 480p + distilled, Wan 2.1 T2V 14B, I2V 480P, I2V 720P, FLF2V, VACE, Wan 2.2 T2V A14B, I2V A14B), download/install/activate (`video:<id>` in the local video setting), and `DiffusionVideoCraftVideoModel`.
+4. `core/.../videocraft/VideoCraftVideoModel.kt` — router sends `video:` keys to `DiffusionVideoCraftVideoModel`.
+5. `app/.../models/LocalModelActivity.kt` — new kind `VIDEO` (download / progress / cancel / remove / "Use as VideoCraft's video model").
+6. `app/.../SettingsActivity.kt` — "Video Models" header with one row per model, and "Video Models" claimed in the Intelligence & Messaging group list.
+7. `core/.../SettingsCatalog.kt` — `Target.OPEN_VIDEO_MODEL`, `videoModels()` section, listed in Intelligence & Messaging.
+8. `desktop/.../ui/SettingsActions.kt` — `OPEN_VIDEO_MODEL` opens the model page.
+9. `desktop/.../ui/LocalModelPage.kt` — `LocalModelNav.VIDEO` and the video branch (via `scratchpad/lmp.py`).
 
-## PrismOS Build System
-
-### Files Created under `prism-os/`
-| File | Purpose |
-|------|---------|
-| `manifest.xml` | Repo manifest — pins AOSP android-15.0.0_r1 + PrismOS overlay repos |
-| `device/prism/prism_vm/AndroidProducts.mk` | Registers `prism_vm-userdebug/user/eng` lunch targets |
-| `device/prism/prism_vm/prism_vm.mk` | Product definition — inherits Microdroid, strips bloat, adds PrismGuestReceiver |
-| `device/prism/prism_vm/BoardConfig.mk` | arm64 VM board: 2 GB system, 512 MB userdata, virtio GPU, no AVB |
-| `device/prism/prism_vm/init.prism_vm.rc` | Init script — enables ADB on port 5554, starts guest bridge |
-| `device/prism/prism_vm/sepolicy/prism_guest_receiver.te` | SELinux policy for the guest bridge service |
-| `packages/apps/PrismGuestReceiver/Android.bp` | Soong build rule (privileged system app, platform cert) |
-| `packages/apps/PrismGuestReceiver/AndroidManifest.xml` | Persistent system app with boot receiver |
-| `packages/apps/PrismGuestReceiver/src/.../BootReceiver.kt` | Starts GuestBridgeService on boot |
-| `packages/apps/PrismGuestReceiver/src/.../GuestBridgeService.kt` | TCP server on :5554; handles LAUNCH/PING commands from host |
-| `scripts/setup.sh` | One-shot Linux setup: installs deps, inits repo, syncs AOSP, symlinks PrismOS trees |
-| `scripts/package.sh` | Packages build output into `prism_os/` dir for deployment via `adb push` |
-
-### Build Instructions (Linux)
-```bash
-bash prism-os/scripts/setup.sh          # ~70 GB sync, takes 1–3 hours
-cd $HOME/prism_os_src
-source build/envsetup.sh
-lunch prism_vm-userdebug
-m -j$(nproc)                            # build, ~2–4 hours
-bash prism-os/scripts/package.sh $HOME/prism_os_src
-adb push prism-os/dist/prism_os /data/data/com.prism.launcher/files/prism_os
-```
-
-### How PrismOS Receives App Launches
-1. Host `VmController.sendViaAdb()` writes `LAUNCH <component>` over TCP to port 5554
-2. `GuestBridgeService` inside PrismOS receives the command and calls `startActivity()`
-3. The app opens inside the PrismOS VM, rendered back to the host via VNC/VirtualDisplay
+## Verification
+- `:core:compileKotlin :desktop:compileKotlin :app:compileDebugKotlin :app:buildCMakeDebug` — clean, no warnings.
+- Phone's installed app confirmed DEBUGGABLE; `:app:installDebug` succeeded (exit 0).
+- NOT done: no video model was downloaded or run (each is 5–21 GB, and this machine has ~6 GB free while the training job runs). The native video path is compiled, not exercised.

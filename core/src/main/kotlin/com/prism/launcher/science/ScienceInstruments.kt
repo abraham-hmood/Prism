@@ -78,6 +78,21 @@ object ScienceInstruments {
              */
             meshEnhanced = false,
         ),
+        Instrument(
+            id = "strings",
+            title = "String theory",
+            subtitle = "Guided 3D lessons, from guitar strings to M-theory",
+            // A vibrating string.
+            glyph = "〰",
+            meshEnhanced = false,
+        ),
+        Instrument(
+            id = "chemistry",
+            title = "Chemistry bench",
+            subtitle = "Two beakers, a burner, an ice bath and a shelf of reactions",
+            glyph = "⚗",
+            meshEnhanced = false,
+        ),
     )
 
     fun byId(id: String): Instrument? = ALL.firstOrNull { it.id == id }

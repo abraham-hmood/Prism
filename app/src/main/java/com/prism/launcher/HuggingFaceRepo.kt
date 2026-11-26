@@ -1,6 +1,7 @@
 package com.prism.launcher
 
 import com.prism.core.json.JSONObject
+import com.prism.launcher.models.DownloadVariants
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
@@ -32,10 +33,26 @@ object HuggingFaceRepo {
         val sizeBytes: Long,
         val downloadUrl: String,
     ) {
-        /** `Falcon3-1B-Instruct-q4_k_m.gguf` -> `Q4_K_M`. */
+        /**
+         * The quantisation this file publishes, e.g. `Falcon3-1B-Instruct-q4_k_m.gguf` ->
+         * `Q4_K_M`.
+         *
+         * THE TOKEN IS READ FROM THE FILE NAME WITH THE SHARED PARSER. Deriving it from the last
+         * hyphen broke two ordinary layouts: a level in its own folder (`Q4_K_M/model.gguf`) and a
+         * dot separator (`model.Q4_K_M.gguf`) both came back as a label the download dialog did not
+         * recognise as published, so choosing that level silently fell through to on-device
+         * quantisation even though the repository already had the file.
+         */
         val label: String
             get() {
-                val stem = fileName.removeSuffix(".gguf")
+                val name = fileName.substringAfterLast('/')
+                DownloadVariants.quantToken(name)?.let { return it }
+                // A level can be the file's folder instead: `Q4_K_M/model.gguf`. Look there before
+                // falling back to the stem, or the picker will not see the level as published and
+                // will quantise the download on the device although the repository already has it.
+                val folder = fileName.substringBeforeLast('/', "").substringAfterLast('/')
+                if (folder.isNotBlank()) DownloadVariants.quantToken(folder)?.let { return it }
+                val stem = name.removeSuffix(".gguf")
                 val tail = stem.substringAfterLast('-', "").substringAfterLast('.', "")
                 return (if (tail.isNotBlank()) tail else stem).uppercase()
             }
@@ -72,6 +89,8 @@ object HuggingFaceRepo {
                 val entry = siblings.optJSONObject(i) ?: continue
                 val name = entry.optString("rfilename")
                 if (!name.endsWith(".gguf", ignoreCase = true)) continue
+                // The label parser handles a level in a subfolder, so the file is kept; the
+                // download URL still uses the full repository path.
                 // A sharded model publishes several parts; picking one part alone yields a file
                 // llama.cpp cannot open, so they are left out rather than offered as a trap.
                 if (name.contains("-of-", ignoreCase = true)) continue

@@ -76,6 +76,16 @@ class OsmMapView(context: Context) : View(context) {
     var onMapTap: (() -> Unit)? = null
     var onViewportChanged: (() -> Unit)? = null
 
+    /**
+     * Extra drawing over the map and its markers, in screen space. A page that draws its own world
+     * on this map (Heroes does) gets the same projection the tiles use, so its pins stay on their
+     * coordinates while the map pans and zooms.
+     */
+    var overlay: ((Canvas, MapProjection) -> Unit)? = null
+
+    /** Asked first on a single tap; returning true consumes it before markers or bubbles see it. */
+    var onTapAt: ((x: Float, y: Float) -> Boolean)? = null
+
     /** Whether the map should draw its night surface. The page keeps this in step with Prism. */
     var dark: Boolean = IosUi.isDark(context)
         set(value) {
@@ -196,21 +206,36 @@ class OsmMapView(context: Context) : View(context) {
     })
 
     private var zoomAtScaleStart = 13
+    private var spanAtScaleStart = 1f
     private val scaleGesture = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
             zoomAtScaleStart = zoom
+            spanAtScaleStart = detector.currentSpan.coerceAtLeast(1f)
             collapseBubble()
             return true
         }
 
         override fun onScale(detector: ScaleGestureDetector): Boolean {
-            val target = zoomAtScaleStart + (ln(detector.scaleFactor) / ln(2.0)).roundToInt()
-            zoom = target.coerceIn(MIN_ZOOM, MAX_ZOOM)
-            invalidate()
-            onViewportChanged?.invoke()
+            // Fingers apart zooms in, together zooms out: one level per doubling (or halving) of the
+            // distance between them SINCE THE PINCH BEGAN. (detector.scaleFactor is only the change
+            // since the previous touch event -- a few percent -- which never rounds to a level.)
+            val ratio = detector.currentSpan.coerceAtLeast(1f) / spanAtScaleStart
+            val target = (zoomAtScaleStart + (ln(ratio.toDouble()) / ln(2.0)).roundToInt()).coerceIn(MIN_ZOOM, MAX_ZOOM)
+            if (target != zoom) zoomKeeping(target, detector.focusX, detector.focusY)
             return true
         }
     })
+
+    /** Changes the zoom so the point under ([fx], [fy]) on screen stays under it. */
+    private fun zoomKeeping(target: Int, fx: Float, fy: Float) {
+        val focus = screenToLatLon(fx, fy)
+        zoom = target
+        val wx = MapGeo.lonToWorldX(focus.lon, zoom) - (fx - width / 2.0)
+        val wy = MapGeo.latToWorldY(focus.lat, zoom) - (fy - height / 2.0)
+        centre = LatLon(MapGeo.worldYToLat(wy, zoom), MapGeo.worldXToLon(wx, zoom))
+        invalidate()
+        onViewportChanged?.invoke()
+    }
 
     init {
         isClickable = true
@@ -402,9 +427,37 @@ class OsmMapView(context: Context) : View(context) {
             drawDot(canvas, x, y, colour, 7f)
         }
 
+        overlay?.invoke(canvas, projection())
+
         active?.let { marker ->
             drawActiveBubble(canvas, marker, screenX(marker.place.lon), screenY(marker.place.lat))
         }
+    }
+
+    /** The current lat/lon-to-screen mapping, valid until the map next moves. */
+    fun projection(): MapProjection {
+        val w = width.toFloat().coerceAtLeast(1f)
+        val h = height.toFloat().coerceAtLeast(1f)
+        return MapProjection(
+            zoom = zoom,
+            left = MapGeo.lonToWorldX(centre.lon, zoom) - w / 2.0,
+            top = MapGeo.latToWorldY(centre.lat, zoom) - h / 2.0,
+        )
+    }
+
+    /** Centres on [bounds] at the largest zoom that shows all of it. */
+    fun fitBounds(bounds: MapBounds, paddingPx: Float = 0f) {
+        val w = (width.toFloat() - 2 * paddingPx).coerceAtLeast(64f)
+        val h = (height.toFloat() - 2 * paddingPx).coerceAtLeast(64f)
+        var z = MAX_ZOOM
+        while (z > MIN_ZOOM) {
+            val spanX = MapGeo.lonToWorldX(bounds.east, z) - MapGeo.lonToWorldX(bounds.west, z)
+            val spanY = MapGeo.latToWorldY(bounds.south, z) - MapGeo.latToWorldY(bounds.north, z)
+            if (spanX <= w && spanY <= h) break
+            z--
+        }
+        centerOn(bounds.centre.lat, bounds.centre.lon, z)
+        onViewportChanged?.invoke()
     }
 
     private fun drawPoiCircle(canvas: Canvas, x: Float, y: Float, alpha: Float) {
@@ -509,6 +562,7 @@ class OsmMapView(context: Context) : View(context) {
     }
 
     private fun handleTap(x: Float, y: Float) {
+        if (onTapAt?.invoke(x, y) == true) return
         val activeMarker = active
         if (activeMarker != null && insideBubble(x, y)) {
             // The card carries the name and address; leaving the bubble expanded underneath it

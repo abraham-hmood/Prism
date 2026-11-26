@@ -1,0 +1,317 @@
+{
+ "protocol": {
+  "recording": {
+   "steps": 2048
+  },
+  "fano": {
+   "trials": 16,
+   "pre": 100,
+   "post": 100
+  },
+  "posner": {
+   "trials": 16,
+   "lead": 20,
+   "cue": 10,
+   "isi": 10,
+   "max_rt": 60,
+   "localizer": 4
+  },
+  "blink": {
+   "trials": 8,
+   "lags": [
+    1,
+    2,
+    3,
+    5,
+    7
+   ],
+   "items": 12,
+   "soa": 10,
+   "t1": 3,
+   "localizer": 4
+  },
+  "wm": {
+   "set_sizes": [
+    1,
+    2,
+    4,
+    6,
+    8
+   ],
+   "trials": 6,
+   "item": 15,
+   "gap": 5,
+   "delay": 40,
+   "probe": 15
+  },
+  "serial": {
+   "trials": 4,
+   "length": 7,
+   "delay": 20
+  },
+  "stroop": {
+   "trials": 12,
+   "max_rt": 80,
+   "localizer": 3
+  },
+  "ddm": {
+   "coherences": [
+    0.1,
+    0.25,
+    0.5
+   ],
+   "trials": 16,
+   "max_rt": 150
+  },
+  "language": {
+   "sentences": 8,
+   "word": 10
+  },
+  "pharmacology": {
+   "trials": 6,
+   "chunks": 12
+  },
+  "lesions": {
+   "trials": 6,
+   "turn": 40
+  }
+ },
+ "cases": {
+  "poisson_rate": 5.061249999999999,
+  "poisson_cv": 0.9441035613713389,
+  "fano": 0.8683949339670316,
+  "lognormal": {
+   "mean_hz": 4.994692749649491,
+   "active_fraction": 1.0,
+   "skew": -0.03380738970943881,
+   "ks": 0.01688755347140125
+  },
+  "exponential": {
+   "mean_hz": 1.0262372088921088,
+   "active_fraction": 1.0,
+   "skew": -1.3104492532927614,
+   "ks": 0.08022652309891809
+  },
+  "powerlaw_1": {
+   "exponent": 1.0146666924756549,
+   "peaks": {
+    "theta": 0.03520299085916978,
+    "alpha": -0.016479969199724387,
+    "gamma": 0.08724689476000691
+   }
+  },
+  "powerlaw_2": {
+   "exponent": 2.032612512787959,
+   "peaks": {
+    "theta": 0.060203296104533344,
+    "alpha": -0.028449787848363606,
+    "gamma": 0.08256680232748614
+   }
+  },
+  "sine_peak": 39.0625,
+  "pac_on": {
+   "mi": 0.047569093663369734,
+   "z": 54.533524213771635,
+   "coupled": true
+  },
+  "pac_off": {
+   "mi": 0.0008658460053060622,
+   "z": 3.947573674261335,
+   "coupled": false
+  },
+  "correlation": {
+   "mean_r": -0.0001502409890963116,
+   "pairs": 190
+  },
+  "ei_balanced": {
+   "tracking": 1.0,
+   "cancellation": 0.0
+  },
+  "ei_free": {
+   "tracking": 0.04616821133526323,
+   "cancellation": 0.4111065034531836
+  },
+  "ddm": {
+   "v": 0.2497072534907631,
+   "a": 0.1101904439929988,
+   "ter": 0.3209296555270673,
+   "accuracy": 0.94,
+   "rt_mean": 0.5150921985815602,
+   "rt_var": 0.020156303556159147
+  },
+  "cohens_d": 1.2562885295843536,
+  "erf": 0.677801181856103
+ },
+ "paradigms": [
+  {
+   "id": "rate_distribution",
+   "title": "Firing rates are lognormal, mean a few Hz",
+   "source": "Buzsaki & Mizuseki 2014; Hromadka et al. 2008",
+   "expected": "mean 0.5-10 Hz; log-rate skew 0; KS from lognormal small",
+   "tolerance": "|skew| <= 0.5, KS <= 0.1"
+  },
+  {
+   "id": "isi_cv",
+   "title": "Spike trains are irregular (ISI CV ~1)",
+   "source": "Softky & Koch 1993",
+   "expected": "median CV 1",
+   "tolerance": "0.7-1.3"
+  },
+  {
+   "id": "fano_quench",
+   "title": "Variability ~Poisson, quenched at stimulus onset",
+   "source": "Churchland et al. 2010",
+   "expected": "Fano ~1-1.5 before onset, falling after it",
+   "tolerance": "pre 0.8-2.0; post < 0.9 x pre"
+  },
+  {
+   "id": "power_spectrum",
+   "title": "1/f background with theta, alpha and gamma peaks",
+   "source": "He et al. 2010; Buzsaki & Draguhn 2004; Donoghue et al. 2020",
+   "expected": "aperiodic exponent 1-3; peaks in theta, alpha, gamma",
+   "tolerance": "each peak > 0.1 log10 above the background"
+  },
+  {
+   "id": "theta_gamma_pac",
+   "title": "Gamma amplitude locked to theta phase",
+   "source": "Lisman & Jensen 2013; Tort et al. 2010",
+   "expected": "significant modulation index",
+   "tolerance": "z > 2 against 50 block-shuffled surrogates and MI > 0.002"
+  },
+  {
+   "id": "pairwise_correlation",
+   "title": "Weak pairwise spike-count correlations",
+   "source": "Cohen & Kohn 2011",
+   "expected": "mean r ~0.1",
+   "tolerance": "0.0-0.2"
+  },
+  {
+   "id": "ei_balance",
+   "title": "Excitation and inhibition balanced",
+   "source": "van Vreeswijk & Sompolinsky 1996; Okun & Lampl 2008",
+   "expected": "inhibition tracks excitation and cancels most of it",
+   "tolerance": "tracking r > 0.5; |E+I|/(E+|I|) < 0.5"
+  },
+  {
+   "id": "posner_cueing",
+   "title": "Valid spatial cues speed detection",
+   "source": "Posner 1980",
+   "expected": "invalid minus valid RT ~20-40 ms",
+   "tolerance": "5-80 ms"
+  },
+  {
+   "id": "attentional_blink",
+   "title": "Second target missed 200-300 ms after the first",
+   "source": "Raymond, Shapiro & Arnell 1992",
+   "expected": "T2|T1 accuracy dips at lags 2-3 versus lag 7",
+   "tolerance": "dip >= 0.1"
+  },
+  {
+   "id": "wm_capacity",
+   "title": "Working memory holds about four items",
+   "source": "Cowan 2001",
+   "expected": "Cowan's K plateaus near 4",
+   "tolerance": "3-5"
+  },
+  {
+   "id": "serial_position",
+   "title": "Primacy and recency in list memory",
+   "source": "Murdock 1962",
+   "expected": "first and last items remembered better than the middle",
+   "tolerance": "primacy > 0 and recency > 0"
+  },
+  {
+   "id": "stroop",
+   "title": "Incongruent colour words slow colour naming",
+   "source": "Stroop 1935; MacLeod 1991",
+   "expected": "incongruent minus congruent RT positive",
+   "tolerance": "10-200 ms"
+  },
+  {
+   "id": "drift_diffusion",
+   "title": "Choices and RTs fit a drift-diffusion process",
+   "source": "Ratcliff & McKoon 2008; Wagenmakers et al. 2007",
+   "expected": "drift rate and accuracy grow with evidence strength",
+   "tolerance": "strictly increasing drift, non-decreasing accuracy"
+  },
+  {
+   "id": "n400",
+   "title": "N400: larger response to an unexpected word",
+   "source": "Kutas & Hillyard 1980",
+   "expected": "incongruent > congruent temporal-lobe response",
+   "tolerance": "effect > 0 (d > 0.2)"
+  },
+  {
+   "id": "p600",
+   "title": "P600: a late repair signal after a syntactic violation",
+   "source": "Osterhout & Holcomb 1992",
+   "expected": "violated > normal Broca word-band activity after the violation",
+   "tolerance": "effect > 0 (d > 0.2)"
+  },
+  {
+   "id": "scopolamine",
+   "title": "Scopolamine (muscarinic block) impairs encoding",
+   "source": "Hasselmo 2006; Ghoneim & Mewaldt 1975",
+   "expected": "old/new recognition falls",
+   "tolerance": "drug < baseline"
+  },
+  {
+   "id": "clonidine",
+   "title": "Clonidine (alpha-2A agonist) stabilises working memory",
+   "source": "Arnsten 2009",
+   "expected": "delay-period activity persists more",
+   "tolerance": "drug > baseline"
+  },
+  {
+   "id": "d2_blockade",
+   "title": "D2 blockade reduces flexible updating",
+   "source": "Durstewitz & Seamans 2008; van Holstein et al. 2011",
+   "expected": "prefrontal routing updates less after outcomes",
+   "tolerance": "drug < baseline"
+  },
+  {
+   "id": "hippocampal_lesion",
+   "title": "Hippocampal lesion: fluent but incoherent across turns",
+   "source": "Duff & Brown-Schmidt 2012",
+   "expected": "cross-turn binding lost, output preserved",
+   "tolerance": "binding falls; fluency 0.7-1.3"
+  },
+  {
+   "id": "cerebellar_lesion",
+   "title": "Cerebellar lesion: ataxic, poorly timed articulation",
+   "source": "Holmes 1939; Ackermann et al. 2007",
+   "expected": "articulatory trajectories become jerky",
+   "tolerance": "jerk ratio > 1.1"
+  },
+  {
+   "id": "basal_ganglia_lesion",
+   "title": "Basal-ganglia lesion: action selection fails",
+   "source": "Mink 1996; Redgrave et al. 1999",
+   "expected": "fewer clean one-or-two-word selections",
+   "tolerance": "lesioned < intact"
+  }
+ ],
+ "python_quick_run": {
+  "rate_distribution": false,
+  "isi_cv": false,
+  "fano_quench": false,
+  "power_spectrum": false,
+  "theta_gamma_pac": false,
+  "pairwise_correlation": true,
+  "ei_balance": false,
+  "posner_cueing": false,
+  "attentional_blink": false,
+  "wm_capacity": false,
+  "serial_position": false,
+  "stroop": true,
+  "drift_diffusion": false,
+  "n400": false,
+  "p600": false,
+  "scopolamine": true,
+  "clonidine": true,
+  "d2_blockade": true,
+  "hippocampal_lesion": true,
+  "cerebellar_lesion": false,
+  "basal_ganglia_lesion": true
+ }
+}

@@ -90,6 +90,52 @@ class PrismThemesTest {
     }
 
     @Test
+    fun `every built in has its own navigation language and a custom one round trips`() {
+        val root = java.nio.file.Files.createTempDirectory("prism-theme-nav").toFile()
+        PrismThemes.install(root)
+        val builtIns = PrismThemes.all().filter { it.builtIn }
+        assertEquals(10, builtIns.size)
+        assertEquals(
+            builtIns.size,
+            builtIns.map { it.dark.systemUi.navStyle }.distinct().size,
+            "each built-in theme needs its own navigation glyph language",
+        )
+
+        val base = PrismThemes.create("Navigation round trip")
+        val original = base.copy(
+            light = base.light.copy(
+                systemUi = base.light.systemUi.copy(
+                    navStyle = "spark",
+                    navTint = "accentAlt",
+                    navOpacity = 61,
+                    navGlow = true,
+                ),
+            ),
+            dark = base.dark.copy(
+                systemUi = base.dark.systemUi.copy(
+                    navStyle = "clay",
+                    navTint = "accent",
+                    navOpacity = 74,
+                    navGlow = false,
+                ),
+            ),
+        )
+        val saved = PrismThemes.save(original).getOrThrow()
+        val exported = assertNotNull(PrismThemes.export(saved.id))
+        val imported = PrismThemes.importTheme(exported).getOrThrow()
+        assertEquals("spark", imported.light.systemUi.navStyle)
+        assertEquals("accentAlt", imported.light.systemUi.navTint)
+        assertEquals(61, imported.light.systemUi.navOpacity)
+        assertTrue(imported.light.systemUi.navGlow)
+        assertEquals("clay", imported.dark.systemUi.navStyle)
+        assertEquals("accent", imported.dark.systemUi.navTint)
+        assertEquals(74, imported.dark.systemUi.navOpacity)
+        assertFalse(imported.dark.systemUi.navGlow)
+        PrismThemes.delete(imported.id)
+        PrismThemes.delete(saved.id)
+    }
+
+    @Test
     fun `a live listener hears selection and edits`() {
         val root = java.nio.file.Files.createTempDirectory("prism-theme-live").toFile()
         PrismThemes.install(root)
@@ -206,5 +252,24 @@ class PrismThemesTest {
         val round = ThemeXml.toXml(root)
         val again = ThemeXml.parse(round).getOrThrow()
         assertEquals("Hello & welcome", ThemeXml.walk(again).first { it.tag == "text" }.attr("text"))
+    }
+
+    @Test
+    fun `xos has lockscreen depth by default and a custom theme keeps its choice`() {
+        val root = java.nio.file.Files.createTempDirectory("prism-theme-depth").toFile()
+        PrismThemes.install(root)
+
+        assertTrue(BuiltInThemes.all().first { it.id == "xos" }.lockScreenDepth)
+        assertFalse(BuiltInThemes.all().first { it.id == "metro" }.lockScreenDepth)
+
+        val saved = PrismThemes.save(
+            PrismThemes.create("Depth").copy(lockScreenDepth = true)
+        ).getOrThrow()
+        val imported = PrismThemes.importTheme(
+            assertNotNull(PrismThemes.export(saved.id))
+        ).getOrThrow()
+        assertTrue(imported.lockScreenDepth, "the lock-screen choice belongs to the theme")
+        PrismThemes.delete(imported.id)
+        PrismThemes.delete(saved.id)
     }
 }

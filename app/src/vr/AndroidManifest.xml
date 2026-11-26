@@ -1,0 +1,207 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    PRISM VR — the `vr` flavor's manifest, merged into app/src/main/AndroidManifest.xml.
+
+    The headset build is the phone app plus a spatial layer, so this file only ever ADDS what a headset
+    needs and REMOVES what a headset cannot do. It never restates the app: every activity, service and
+    permission that is not mentioned here comes from main untouched, which is what keeps the two forms
+    from drifting apart.
+
+    Nothing here is `android:required="true"` on a capability that varies between runtimes. One VR APK
+    installs on Quest, Pico, Vive and Android XR; a runtime that lacks hand tracking or a scene API
+    simply reports the feature as absent and Prism hides what needs it (VR_IMPLEMENTATION.md, Phase 8
+    and Appendix A).
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!--
+        ── THE OPENXR RUNTIME BROKER ──────────────────────────────────────────────────────────────
+
+        OpenXR apps do not link a runtime: they talk to whichever broker the headset installed, found by
+        name. From Android 11 a package query has to be declared or every lookup returns nothing, which
+        reads at runtime as "no OpenXR runtime installed" on a headset that has one. These two
+        permissions are the broker's own, and the provider authorities are the two brokers the loader
+        asks for (the runtime's, and the one baked into the system image).
+
+        This is the Khronos loader's standard set, not a Meta or Google extension: the same block is
+        what an OpenXR app declares on every Android headset.
+    -->
+    <uses-permission android:name="org.khronos.openxr.permission.OPENXR" />
+    <uses-permission android:name="org.khronos.openxr.permission.OPENXR_SYSTEM" />
+
+    <queries>
+        <!-- The runtime broker providers, `org.khronos.openxr.runtime_broker` and its system twin. -->
+        <provider
+            android:authorities="org.khronos.openxr.runtime_broker;org.khronos.openxr.system_runtime_broker" />
+        <intent>
+            <action android:name="org.khronos.openxr.OpenXRRuntimeService" />
+        </intent>
+        <intent>
+            <action android:name="org.khronos.openxr.OpenXRApiLayerService" />
+        </intent>
+    </queries>
+
+    <!--
+        ── WHAT THE HARDWARE HAS TO BE ────────────────────────────────────────────────────────────
+
+        `android.hardware.vr.headtracking` is the OpenXR baseline, and it is optional on purpose: the
+        plan's rule is one APK that still runs on a phone for a developer with the headset unplugged.
+        `android.hardware.touchscreen` is declared ABSENT because a headset has no touchscreen, and
+        saying so is what keeps a store from filtering the build out.
+
+        GLES 3.2 is required because Phase 2's fallback renderer is GLES 3.2 and every OpenXR-on-Android
+        runtime offers it. Vulkan is NOT required: it is the preferred path, and declaring it optional
+        keeps the APK installable on a runtime whose Vulkan driver is too old.
+    -->
+    <uses-feature
+        android:name="android.hardware.vr.headtracking"
+        android:required="false"
+        android:version="1" />
+    <uses-feature
+        android:name="android.software.xr.api.openxr"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.xr.input.hand_tracking"
+        android:required="false" />
+    <uses-feature
+        android:name="oculus.software.handtracking"
+        android:required="false" />
+    <!--
+        ── PASSTHROUGH, WHICH IS GRANTED PER APP ─────────────────────────────────────────────────
+
+        On Horizon OS the cameras are lent to an app only if the APK declares this capability. Without
+        it the loader refuses XR_FB_passthrough at instance creation ("no support found for requested
+        extension: XR_FB_passthrough"), the retry chain drops it, and the session starts in the theme's
+        virtual room, which is exactly what Phase 8 looked like on a headset before this line. The
+        extension being advertised by the runtime is not enough; the entitlement comes from here.
+        Optional, so a runtime that has no passthrough still installs and simply keeps its room.
+    -->
+    <uses-feature
+        android:name="com.oculus.feature.PASSTHROUGH"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.vulkan.version"
+        android:required="false"
+        android:version="0x00401000" />
+    <uses-feature
+        android:name="android.hardware.touchscreen"
+        android:required="false" />
+    <uses-feature
+        android:glEsVersion="0x00030002"
+        android:required="true" />
+
+    <!--
+        ── SENSORS, PER RUNTIME ───────────────────────────────────────────────────────────────────
+
+        Hands are the primary input of the whole design (pinch, poke, pinch-and-hold), and on both
+        runtimes they are a privacy-sensitive capability that has to be declared here and requested at
+        runtime. `android.permission.HAND_TRACKING` is Android XR's; `com.oculus.permission.HAND_TRACKING`
+        is Meta's. Declaring both costs nothing on either: an unknown permission is ignored.
+
+        Passthrough and scene understanding are the same story. Android XR splits it into coarse (planes,
+        light estimation, raycasts) and fine (depth, meshes); Meta uses USE_SCENE for the scene model and
+        USE_ANCHOR_API for persistent spatial anchors. Phase 8 is what needs them; a runtime that does
+        not grant them gets the theme's virtual room instead.
+    -->
+    <uses-permission android:name="android.permission.HAND_TRACKING" />
+    <uses-permission android:name="com.oculus.permission.HAND_TRACKING" />
+    <uses-permission android:name="android.permission.SCENE_UNDERSTANDING_COARSE" />
+    <uses-permission android:name="android.permission.SCENE_UNDERSTANDING_FINE" />
+    <uses-permission android:name="com.oculus.permission.USE_SCENE" />
+    <uses-permission android:name="com.oculus.permission.USE_ANCHOR_API" />
+
+    <application>
+        <!-- Which Quest models this build is for. Meta's release documentation requires it, and it is
+             ignored by every other runtime. -->
+        <meta-data
+            android:name="com.oculus.supportedDevices"
+            android:value="quest2|questpro|quest3|quest3s" />
+
+        <!--
+            ── WHAT A HEADSET CANNOT DO, REMOVED ──────────────────────────────────────────────────
+
+            There is no telephony radio and no SIM on any of these headsets, so carriers calls have
+            nowhere to arrive: Telecom's in-call binding, the call-recording accessibility service that
+            exists to un-mute the microphone during a carrier call, and the SMS relay receiver that
+            forwards a phone's texts are dead weight that would also ask the user for permissions the
+            device cannot use (VR_IMPLEMENTATION.md, Appendix A).
+
+            They are removed rather than left disabled because an exported component with a system
+            permission is something another app can probe for. Relayed texts still reach the headset
+            through the mesh, which is a Prism path, not an SMS one.
+        -->
+        <service
+            android:name=".calls.PrismInCallService"
+            tools:node="remove" />
+        <service
+            android:name=".calls.CallRecordingAccessService"
+            tools:node="remove" />
+        <receiver
+            android:name=".messaging.SmsRelayReceiver"
+            tools:node="remove" />
+
+        <!--
+            ── THE HOME-SCREEN ROLE, REMOVED ──────────────────────────────────────────────────────
+
+            Prism is a launcher on a phone: its activity carries HOME, which is what makes Android offer
+            it as the home app. No headset runtime lets an app replace its launcher: Horizon OS and
+            Android XR both own the home space and put 2D apps in it as panels, so the category is
+            rewritten here as a plain launcher entry.
+
+            The filter is named in full because the merger matches intent filters by their content: an
+            empty <intent-filter tools:node="remove"/> matches nothing.
+        -->
+        <activity
+            android:name=".LauncherActivity"
+            tools:node="merge">
+            <intent-filter tools:node="remove">
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!--
+            ── THE IMMERSIVE ENTRY POINT, DECLARED BUT OFF ────────────────────────────────────────
+
+            The two immersive categories are what tell a runtime that this is a VR application rather
+            than a 2D one: Horizon OS launches an activity that declares `com.oculus.intent.category.VR`
+            as immersive, and Android XR does the same for IMMERSIVE_HMD. Phase 1 has no session loop
+            yet, so declaring them on the launcher today would replace the panel this phase is meant to
+            prove with a black screen.
+
+            Phase 1 had neither a session nor a renderer, so they sat on an ALIAS that was disabled by
+            default. Phase 2 replaces that placeholder with the real entry point: `VrActivity` owns an
+            OpenXR session and renders it from app/src/vr/cpp/prism_xr.cpp. The launcher above keeps its
+            plain LAUNCHER filter, so Prism still opens as an ordinary 2D panel when the panel is what
+            the user picked, and the Aether conversation's 3D button is what starts this instead.
+        -->
+        <activity
+            android:name=".vr.VrActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density|uiMode"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:resizeableActivity="false"
+            android:screenOrientation="landscape"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+            <!--
+                MAIN plus the two immersive categories is what marks a VR application, and it is
+                the only filter here: no LAUNCHER category, so this does not add a second tile beside
+                the panel entry above. It is reached from inside the app (Aether's 3D button) and,
+                once Horizon OS sees the category, that launch is immersive rather than a panel.
+            -->
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="org.khronos.openxr.intent.category.IMMERSIVE_HMD" />
+                <category android:name="com.oculus.intent.category.VR" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

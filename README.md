@@ -3,12 +3,14 @@
 **The Swiss-army-knife Android launcher — and its desktop sibling.**
 
 Prism is a modular, AI-integrated launcher/workspace. On Android it replaces the home screen with a
-swipeable set of pages (browser, desktop grid, app drawer, and any of ~19 other page types); on
-Windows/Linux/macOS the same product runs as a Compose Desktop application. Almost all of the
-non-UI logic lives in a shared `:core` Kotlin/JVM module, so the phone and the desktop run the same
+swipeable set of pages (browser, desktop grid, app drawer, and a growing catalogue of other page
+types — messaging, models, editor, science, circuits, security, wallpaper, MeshCraft and more); on
+Windows/Linux/macOS the same product runs as a Compose Desktop application; and on standalone
+headsets the `vr` build puts the same pages on panels in an OpenXR stage. Almost all of the
+non-UI logic lives in a shared `:core` Kotlin/JVM module, so phone, desktop and headset run the same
 mesh, AI, speech, wallet and social code.
 
-> **Status snapshot:** 2026-10-23.
+> **Status snapshot:** 2026-11-26.
 > This README is an **honest, code-derived inventory**. Every feature below was located in the
 > source, read, and judged against what its code actually does. Where a feature is broken, the bug
 > is named with a file reference. Where behaviour could not be proven without running the app on a
@@ -18,6 +20,12 @@ mesh, AI, speech, wallet and social code.
 > compiled, and the new mesh-speech unit tests were run. No phone or second desktop was available,
 > so no runtime test of the mesh/VPN/crypto paths was performed. Line references are to the audited
 > tree; a later refactor may shift them.
+>
+> **Refreshed 2026-11-26 for Prism VR and MeshCraft** — the two areas added after the audit. Both
+> were read and compiled on Android, desktop and the VR feature; the MeshCraft engine was
+> smoke-tested on the JVM and the VR stage was built into an APK. Everything else below still
+> reflects the 2026-10-23 audit, so a "known bug" in an area not named in §19 is a claim from that
+> date, not from this refresh.
 
 ## Status legend
 
@@ -36,8 +44,15 @@ mesh, AI, speech, wallet and social code.
 | Three-pane launcher / slots | ✅ | Pager, page picker, drag and page add/remove all work; grids follow their page. |
 | App drawer / desktop grid / folders | ✅ | Drag occupancy, folder drag-out, drawer labels, alphabet rail and icon packs fixed. |
 | Plugins (custom pages) | 🟡 / 🧪 | APK pages load and say why when they cannot; the JAR plugin SPI is scaffold-only on Android. |
-| Theming / icon packs / fonts | 🟡 | Listed bugs fixed; folder previews and WebView font injection remain narrow. |
-| Lock screen / duress | 🟡 ⚠️ | Credential math is real; the lock can silently stop working and cannot be disabled. |
+| Theming / icon packs / fonts | 🟡 | Light/dark, accent, icon packs, fonts, a wallpaper studio and a VR material editor; folder previews and WebView font injection remain narrow. |
+| Lock screen / duress | 🟡 ⚠️ | PIN/pattern/duress plus an xOS clock page, lock widgets and depth cutout; credential path unchanged, so the old caveats stand. |
+| **MalScan (new)** | 🟡 | On-device app/APK scanner: permission and behaviour rules with combination scoring, smali disassembly, sandbox, AI verdict, mesh intel. Built, not exercised on a device. |
+| **MeshChat (new)** | 🟡 | End-to-end encrypted mesh chat with post-quantum prekeys and safety numbers, inside Messages. Built. |
+| **Wallpaper studio (new)** | 🟡 | Gallery/Editor/Store with AI generation, lock widgets and text styles, and a meshnet-gated store. Built. |
+| **System UI shell (new)** | 🟡 | Opt-in accessibility status bar/quick controls/nav/recents, plus device-owner kiosk. Built. |
+| **Circuits / Heroes / StringLab (new)** | 🟡 | EDA lab with 3D board and RISC-V, a Heroes game (mobile) and a string-theory lab. Built. |
+| **Compression & conversion (new)** | 🟡 | ONNX/safetensors INT8, Kolmogorov and thermodynamic compression, MoE/attention conversion, LittleBit QAT, prompt-cost suite. Built; training not run. |
+| **Stereo mirroring (new)** | 🟡 | A stereo display mirror goes per-eye to the headset; controller-to-touch mapping with custom actions. Built. |
 | Browser / tabs / private mode | 🟡 ⚠️ | Tabs and bookmarks work; private mode is cosmetic and leaks. |
 | Content blocking / downloads / mirroring | 🟡 | Blocklist is real; download "open" always fails; mirror verification is real. |
 | P2P DNS | 🟡 ⚠️ | Works in-process; unauthenticated remote writes allow domain hijack. |
@@ -62,11 +77,133 @@ mesh, AI, speech, wallet and social code.
 | Virtualization (VM / Wine / apps) | 🔴 / 🟡 | PrismOS never boots; Wine and Android app virtualization partially work. |
 | Cloud storage / gaming | 🟡 / 🔴 | Storage partial; cloud gaming activity is missing from the manifest. |
 | Files / notifications / trusted devices | 🟡 / ✅ / ✅ | Files partial; notifications work; trusted-device pairing requires an outstanding offer and its code. |
-| Desktop app | 🟡 | Broad parity, but launcher mode and the lock screen are wrong. |
+| **Prism VR stage (new)** | 🟡 | OpenXR stage: passthrough, room planes and anchors, spatial windows, Writer keyboard, Workshop theme. See §19. |
+| **MeshCraft (new)** | ✅ | Tabbed mesh page: prompt → mesh from the active text and game-mesh models; procedural mesh, texture and shader upscaling with 13 presets. Tab two uses no AI. See §19. |
+| Desktop app | 🟡 | Broad parity plus MeshCraft, MalScan, circuits, chemistry/sketch science and LittleBit training; launcher mode now routes real pages, the desktop lock is still cosmetic. |
+
+---
+
+## What's new since the last commit
+
+`e246406` ("Added other TTS and music models", 2026-11-07) is the last commit. Everything below is in
+the working tree now and was uncommitted at the time of writing, so this is the feature inventory of
+the gap between that commit and the current code, grouped by the surface a user meets it on. Items
+marked **built** compile and are reachable, but were not driven on a phone, desktop window or
+headset for this pass.
+
+### Mobile (phone/tablet app)
+
+- **Prism VR is a new build** (`vr` flavour) — not a mobile feature, listed in its own section below.
+- **MeshCraft** — new page, registered in the pager: prompt-to-mesh with the active text and
+  game-mesh models, and a purely procedural mesh/texture/shader upscaler with 13 presets. See §19.
+- **MalScan** — new security page that scans installed apps and APKs: permission and behaviour rules
+  with combination scoring (an accessibility service plus an overlay plus SMS access is a banking
+  trojan, not three low findings), `Smali` disassembly of the APK, a sandbox, an AI verdict and mesh
+  threat-intel sharing, with Scan/History/Settings/Threat Database tabs. **Built.**
+- **MeshChat** — end-to-end encrypted chat over the meshnet, with per-message ephemeral X25519 and
+  Kyber-768 encapsulation against the recipient's signed prekey, safety numbers and a conversation
+  UI inside Messages. Packets are already hop-sealed; this is the layer that survives a hostile
+  relay. **Built.**
+- **Wallpaper studio** — new page with Gallery, Editor and Store: AI wallpaper generation, lock
+  widgets and lock text styles, wallpaper editing, and a meshnet-gated Store selling wallpaper
+  series. **Built.**
+- **System UI shell** — opt-in, reversible replacement for the status bar and navigation: an
+  accessibility overlay with Prism's own strip, quick controls, nav bar and recents carousel, volume
+  keys, plus a stricter device-owner kiosk mode that can hide the system shade. Setup, editor and
+  kiosk screens included. **Built.**
+- **xOS lock screen** — a clock page with Dynamic Island, glass clock, lock widgets, depth cutout,
+  flashlight/camera shortcuts and swipe-up to a passcode page over the same blurred wallpaper.
+  `PrismLockActivity` still owns verification, biometrics and duress. Also new: lock guard service,
+  per-page lock guard and a lock preview stage. **Built.**
+- **Circuit lab** — schematic/layout EDA with simulation, truth tables, RISC-V, a 3D board view, an
+  AR circuit activity, a programming screen, a component library and agent tools. **Built.**
+- **Widgets on the desktop grid** — placed widgets gain selection chrome, eight resize handles,
+  move/resize gestures, a per-widget menu (configure, replace, remove) and a replace picker over the
+  installed providers. **Built.**
+- **Theme editor grows a VR/material panel** — material per role, thickness, corner bevel in mm,
+  contact shadow, sounds, environment, lighting, control style, and "Preview in VR (saves first)".
+  The same material spec drives the Workshop theme (§19). **Built.**
+- **Models page, compression and conversion** — the page now has Models/Quant/Compression sections.
+  New engines: safetensors and ONNX INT8 weight quantisation (protobuf-level, no Python wheel), a
+  Kolmogorov compressor, a thermodynamic compressor that measures activation cosine and backs off
+  past the phase transition, forced-MoE and attention-window conversion, and LittleBit/LittleBit-2
+  quantisation-aware training with distillation from the parent (the desktop runs it; the phone
+  prepares the job and says where it must run). Also a nine-technique prompt-cost suite (state
+  cache, big batches, layer skip, sparse attention, token pruning, and text-side techniques that
+  never touch the final instruction paragraph). **Built; the LittleBit trainer has not been run on a
+  dataset in this pass.**
+- **Video models** — 14 downloadable video generators (Wan 2.1/2.2, LTX, HunyuanVideo, AnimateDiff,
+  LingBot) plumbed through the bundled stable-diffusion.cpp with a new `nativeGenerateVideo`;
+  VideoCraft routes `video:` keys to them, and the phone and desktop model pages list/install them.
+  **Compiled, no multi-GB model was downloaded or run.**
+- **Editor** — open-file tab strip with focus/close, folder history, a device folder picker, and a
+  Sam entry row. **Built.**
+- **Writer** — the IME can now be enabled and selected from inside Prism through PDB (`ime enable` /
+  `ime set`, with a system-settings fallback), plus a new touch keyboard, skins, a keyboard picker
+  and a theme preview. **Built.**
+- **Aether** — a large brain expansion in `:core` (thalamus, hippocampus, prefrontal, cerebellum,
+  basal ganglia, plasticity, neuromodulation, genome/body, language, vision, motor, sleep and more),
+  live camera/microphone senses feeding one resident brain behind a single lock, a streaming city
+  renderer with LOD and PBR, scan/perception renderers, wardrobe and body/hair styling, and a sleep
+  worker. **Built; the old training-reporting and auto-merge caveats in §6.4 still apply.**
+- **Minigames and science** — Heroes (roster, city/world, emergencies, places, voices, art) and
+  StringLab (string-theory lessons/sim) join chess, Pong and Paper War; science gains a chemistry
+  lab panel and sketch tools. **Built.**
+- **Stereoscopic mirroring and controllers** — a mirror marked stereo goes to the headset instead of
+  a flat receiver window, and controller input can be mapped to touch/actions on the controlled
+  device, including custom Python or a short Kotlin statement list, with the pairing trust checked
+  before anything runs. **Built.**
+- **Smaller mobile work** — Sam and drawer popup activities, a themed spinner and direction-aware
+  popup frame, conversation/call-mode shortcuts into Aether's senses and the VR stage, ComfyUI
+  export and project snapshots in VideoCraft, dataset import, onboarding and downloader updates.
+
+### Desktop
+
+- **MeshCraft page** — the same engine as mobile, in Compose.
+- **Quantize page** — QAT/distillation controls (train after quantising, distill from the active
+  model with no dataset, dataset folder, apply/resume checkpoint), real progress and cancellation.
+- **MalScan and Circuits** are new desktop catalog pages (Circuits includes the 3D board);
+  **StringLab** joins the desktop Minigames graph, and the science page gained the chemistry and
+  sketch work.
+- **Agentic tools** — search across name/description/endpoint, imported HTTP tools, syntax profiles
+  and the live loop in one page.
+- **VideoCraft** — ComfyUI workflow export, AVI playback and the 14 video-model catalog.
+- **Wireless displays** — stereo mode and the controller-map dialog; **Local models** gain the video
+  kind, an installed-model catalog and download variants; **Kokoro/speech/Aether/minigames** pages
+  were updated alongside.
+- Parity is still incomplete: Wallpaper has a slot but renders an unsupported notice, and the old
+  cosmetic-lock caveat in §12 stands.
+
+### VR (Android `vr` build)
+
+The entire VR feature is new since the last commit — 21 files and ~25,400 lines of Kotlin and
+OpenXR C++, with no VR code at `e246406` at all. Phases 1–10 are implemented: the `vr` flavour and
+manifest, Prism's own OpenXR renderer, real pages on panels through `Presentation`/`VirtualDisplay`,
+ray/poke/gesture input and keyboards, distance-based legibility, the six-panel window manager with
+carousel and saved workspaces, comfort rules, passthrough with room planes and anchors, themes that
+carry materials, and Workshop as the default stage theme. The Writer keyboard is a floating object,
+and a stereo mirror from another device can take over the view. **Verified:** the arm64 APK builds
+with both natives; the launcher installs and renders as a Quest 3S panel, and the plane query is
+accepted there. **Not verified:** the stage has not been worn since these changes — no ray, no
+pinch, no Workshop room, no live theme switch. §19 and `VR_IMPLEMENTATION.md` carry the detail.
 
 ---
 
 ## What's new in this revision
+
+**Prism VR stage (2026-11-26).** The Android app now has an immersive stage of its own: an OpenXR
+session rendered by Prism's own C++ (`app/src/vr/cpp`), the real pages on panels in space, and the
+room around them. Passthrough, room planes, persisted spatial anchors, the spatial window manager,
+comfort and legibility rules, the Writer keyboard as a floating object and a skeuomorphic theme
+system are all in the tree; **Workshop** is the default VR theme, with card-stock panels, a felt
+bench, brushed-aluminium keys and a window's daylight. §19 is the honest inventory of what has and
+has not been seen working on a worn headset.
+
+**MeshCraft (2026-11-26).** A new tabbed page in all three renderers. Tab one expands a prompt with
+the active text model and asks the active game-mesh model for a highly detailed mesh, then refines,
+textures and shades it. Tab two is a purely procedural upscaler for an imported mesh, its textures
+and its shaders — no model is called — with thirteen prebuilt targets from Lifelike (UE5
+Nanite-scale) to VR-optimised, and every field of all three targets in one place. See §19.
 
 **Prism Debug Bridge (2026-10-24).** A phone or desktop on the mesh can now open a shell on another
 Prism without USB, wireless debugging or a `shell` user. The target shows a random twelve-character
@@ -227,7 +364,8 @@ packs now apply to the desktop, hotseat and group rows as well as the drawer.
   dropped from the app drawer onto a desktop cell or tapped in the drawer's Widgets section (the
   drawer lists installed providers even with an empty search), and placement, resize and removal
   all release the host id. A drag onto or from a widget cell is refused rather than corrupting its
-  occupancy.
+  occupancy. The layer now also gives a selected widget eight resize handles, move/resize gestures,
+  a per-widget menu (configure, replace, remove) and a replace picker over the installed providers.
 - **App sync:** an `AppSyncWorker` seeds the installed-app database and a receiver updates it. A
   scan that returns nothing no longer clears the table -- it retries with backoff and keeps the
   stale listing -- and a daily periodic job corrects updates missed while the app was
@@ -257,7 +395,11 @@ page picker automatically.
 ### 1.6 Theming, icon packs, typography — 🟡 Partial
 
 **What it does.** Light/dark/system theme, an accent colour, neon-glow effects, per-app icon pack
-selection, and font selection (system/default/custom).
+selection, and font selection (system/default/custom). A separate **Wallpaper** page adds a
+Gallery, an editor, lock widgets and lock text styles, AI wallpaper generation and a mesh Store, and
+the theme editor's **VR** panel describes what panels are made of (material per role, thickness,
+bevel, contact shadow, sounds, environment, lighting, control style) with a save-and-preview
+handoff to the stage.
 
 **How to use.** Settings → Appearance / Theme; Settings → Icon pack; Settings → Typography.
 
@@ -303,7 +445,12 @@ capture screen.
 ### 1.8 Lock screen, pattern, duress — 🟡 ⚠️
 
 **What it does.** A PIN/pattern lock gate with an optional duress code and a decoy launcher, plus a
-contacts/medical card on the lock screen.
+contacts/medical card on the lock screen. The page itself can be the **xOS lock screen**: an iOS-like
+clock page with Dynamic Island, a glass clock, the user's lock widgets, a wallpaper depth cutout that
+lets the subject cover the clock but never a control, flashlight/camera shortcuts, and a swipe up to
+a passcode page over the same blurred wallpaper. The digits are still verified by `PrismLockActivity`;
+the new view owns presentation only. A lock guard service, per-page guards and a preview stage were
+added with it.
 
 **How to use.** Settings → Lock screen → set a PIN/pattern. The duress code is set during setup or
 from Settings → Medical → Emergency code.
@@ -682,8 +829,15 @@ listing; refunds are possible within a window.
 - **Dataset downloads:** ✅ JGit + LFS fallback with unmetered/battery constraints; reports success
   when nothing was downloaded.
 - **NPU:** 🟡 by design — detection and a preference exist, but only some engines honour it.
-- **Quantization:** ✅ runs real conversion steps; the output registry entry gets pruned, so the
-  result may disappear from the Models page.
+- **Quantization and conversion:** ✅ runs real conversion steps across three containers — GGUF
+  (llama.cpp), safetensors (Kotlin block quantiser) and ONNX (a protobuf-level INT8 weight rewrite,
+  because the shipped Python 3.8 has no onnx wheel). The Models page now separates Models, Quant and
+  Compression, and Compression adds forced-MoE and attention-window conversion, a Kolmogorov
+  compressor, a thermodynamic compressor that re-compresses a layer when its activation cosine
+  crosses the phase transition, and LittleBit/LittleBit-2 QAT with distillation from the parent
+  (trained on desktop; the phone prepares and explains the job). A separate prompt-cost suite offers
+  nine prefill techniques. **Known bug:** the output registry entry can still be pruned, so a result
+  may disappear from the Models page.
 
 ### 4.7 Agentic tools and CakeChat — 🟡
 
@@ -854,6 +1008,11 @@ reopened, so two characters on the same backend do not share a history.
   and a full-screen Stremio player (landscape, page lock released by a shake, auto-hiding transport).
 - **Social mesh sync** — 🟡 announces posts and delivers them; offline peers depend on the
   re-announce timer.
+- **MeshChat** — 🟡 end-to-end encrypted person-to-person chat over the meshnet, separate from the
+  hop-by-hop seal: every message gets a fresh ephemeral X25519 key and a Kyber-768 encapsulation to
+  the recipient's signed prekey, and the header shows whether the safety number was checked. It has
+  its own conversation list in Messages. Built and compiled; two devices have not exchanged a
+  message in this pass.
 - **Language learning** — ✅ a real syllabus, lesson flow, tutor voices, vocabulary and stats,
   shared by both platforms.
 - **Prism Writer** — ✅ on Android: a full IME with swipe, autocorrect, emoji/GIF panels, dictation
@@ -874,7 +1033,16 @@ reopened, so two characters on the same backend do not share a history.
   cosmic-ray/RF/clinical panels and a lab notebook are real.
 - **Protein folding** — 🟡 the structure pipeline and viewer are real, but **no folding weights are
   shipped**, so an untrained fold produces a meaningless backbone.
-- **Minigames** — ✅ chess (rules, review, mesh play), Pong, Paper War/provinces.
+- **Minigames** — ✅ chess (rules, review, mesh play), Pong, Paper War/provinces, plus **Heroes**
+  (roster, world, emergencies, places, voices and art) and **StringLab** (string-theory lessons and
+  simulation).
+- **Circuit lab** — 🟡 schematic/layout EDA with simulation, truth tables, RISC-V, a 3D board view,
+  an AR activity, a programming screen, a component library and agent tools; both platforms have the
+  page, the 3D board is desktop-only.
+- **MalScan** — 🟡 on-device malware scanner. Permission and behaviour tables score combinations,
+  not just single permissions; the APK path disassembles with a `Smali` reader, a sandbox and an AI
+  verdict sit beside it, and results can be shared as mesh threat intel. Built; no real malware
+  sample was run through it for this pass.
 - **Stremio** — ✅ addon protocol (browse/search/meta/episodes/streams), repository and addon
   management, searchable add-on lists on both platforms; playback is inside Lyke, using a debrid
   account or Prism's own torrent client (DHT/trackers, verified pieces, loopback HTTP streaming).
@@ -1042,18 +1210,24 @@ host returns null.
 **Status:** 🟡 broad parity, with three structural problems.
 
 **Working:** desktop grid and drawer, browser (JCEF), mesh page, trusted devices, wallet, Nora,
-Aether, Nebula, Lyke, language, editor, science, minigames, Stremio, speech (Kokoro + cloning),
-model market, notifications, diagnostics, plugins, VM (QEMU+VNC), Wine, cloud AI, search.
+Aether, Nebula, Lyke, language, editor, science (now including the chemistry lab, sketch tools and
+StringLab) and minigames (StringLab is in Minigames; Heroes is mobile-only), Stremio, speech
+(Kokoro + cloning), model market,
+notifications, diagnostics, plugins, VM (QEMU+VNC), Wine, cloud AI, search — plus the newer
+**MeshCraft**, **MalScan**, **Circuits** (with the 3D board), **LittleBit training/quantisation**,
+agentic-tools management and 14 video models. StringLab sits inside Minigames; Wallpaper has a slot
+but intentionally renders an unsupported-page notice on desktop.
 
 **Known bugs.**
 - **The desktop lock is cosmetic.** `LockOverlay` is emitted before the full-window `Surface` and
   consumes no input (`PrismWindow.kt:104` vs `:113`); only 2 of 5 declared `PrismLockScope` gates
   ever call `permit()`. A “locked” desktop is still usable.
-- **Launcher mode contradicts the app.** `LauncherShell.kt:246-289` prints “not ported” for
-  Language, Editor, Science, Minigames, Nebula and more, while `PrismWindow.kt:168-198` renders
-  those same pages. Its slot editor offers only 11 of Android’s 19 kinds.
-- `PageId.MESSAGES` is a duplicate, unported “Messages” row beside the working `MESSAGES_PAGE`;
-  `prism gui messages` opens the placeholder.
+- ~~**Launcher mode contradicts the app.**~~ **Fixed 2026-11-26:** `LauncherShell.SlotPage` now
+  routes every slot through the same `PageBody` the rail uses, so Language, Editor, Science,
+  Minigames, Nebula, MeshCraft, MalScan and Circuits open from a home slot too. The one slot with no
+  desktop page is Wallpaper, which shows a deliberate unsupported notice.
+- ~~`PageId.MESSAGES` is a duplicate, unported “Messages” row~~ **Fixed:** only the working
+  `MESSAGES_PAGE` remains, so `prism gui messages` opens the real page.
 - Keys 1–9 are stolen from every text field by the shell’s key handler (`LauncherShell.kt:114-122`).
 - `prism notifications` force-enables notification-history capture just by running
   (`Main.kt:1852`).
@@ -1080,8 +1254,9 @@ These are not tied to one screen; they affect many features.
 6. **No `:app` tests at all.** `:core` has ~850 tests (wallet crypto is the strongest area);
    `:desktop` has two parity tests. Opcodes, mesh error paths, the lock and manifest wiring are
    untested.
-7. **A stale `bin/` shadow source tree is committed** (`core/bin/main`, `desktop/bin/main`, 207
-   files). It is not compiled but poisons every text search and audit; delete it.
+7. ~~**A stale `bin/` shadow source tree is committed** (`core/bin/main`, `desktop/bin/main`, 207
+   files)~~ — **no longer present.** Re-checked 2026-11-26: neither the working tree nor HEAD
+   contains a `bin/` shadow source tree, so searches now only find real sources.
 
 ---
 
@@ -1312,10 +1487,81 @@ at the provider: deleting it in a later commit leaves it in history.
 | 99 | Diagnostics | ✅ Complete |
 | 100 | Settings | ✅ Complete |
 | 101 | Desktop app | 🟡 Partial |
+| 102 | MeshCraft | ✅ Complete |
+| 103 | Prism VR stage | 🟡 Partial |
+| 104 | MalScan | 🟡 Partial |
+| 105 | MeshChat (E2E mesh) | 🟡 Partial |
+| 106 | Wallpaper studio | 🟡 Partial |
+| 107 | System UI shell / kiosk | 🟡 Partial |
+| 108 | Circuit lab / EDA | 🟡 Partial |
+| 109 | Heroes minigame | ✅ Complete |
+| 110 | StringLab | ✅ Complete |
+| 111 | Compression & conversion | 🟡 Partial |
+| 112 | LittleBit QAT | 🟡 Partial |
+| 113 | Video models (14) | 🟡 Partial |
+| 114 | Stereo mirror / controller map | 🟡 Partial |
 
 ---
 
-## 19. Honest summary
+## 19. Prism VR and MeshCraft
+
+These two arrived after the 2026-10-23 audit and were still uncommitted at the time of writing, so
+they are the largest part of the difference between the tree and the last commit (`e246406`).
+
+### Prism VR (Android build `vr`)
+
+- **What it is.** An OpenXR stage (`app/src/vr`: about 25,000 lines of Kotlin and C++) with its own
+  renderer, not an Android scene wrapper. `VrActivity` owns the session; `prism_xr.cpp` owns the
+  swapchains, input and frame loop; `prism_world.cpp` draws the city, Aether, and the panels.
+- **Pages are the real pages.** A page is built by the same `DisplayPageFactory` the pager uses, put
+  on a `Presentation` over a `VirtualDisplay`, and sampled by the runtime's compositor where the
+  runtime offers surface swapchains and by Prism's own eye-buffer path where it does not.
+- **The room is real first.** Passthrough is the default environment, with the theme's virtual room
+  as the alternative; the runtime's own planes can be queried, a desk or wall chosen, and the choice
+  persisted as a spatial anchor so the arrangement comes back to the same place next session.
+- **Windows behave like windows.** Six-panel arc, drag and resize, carousel, minimise, per-room
+  saved layouts, resting on real surfaces, and a ray from the controller or hand that presses real
+  page widgets. A floating Writer keyboard follows the focused field, with a handle to summon it.
+- **Workshop, and themes with material.** A theme can now describe what its panels are made of —
+  finish, thickness, bevel, contact shadow, sounds per interaction, environment, lighting and
+  control style — and the renderer honours it as geometry, shading, grain and synthesised sound.
+  Workshop is the eleventh built-in theme and the stage's default; flat themes stay flat slates.
+- **Verified:** the APK builds for arm64 with the OpenXR native code, passthrough was observed on a
+  Quest 3S, and the plane query is accepted there.
+- **Not verified:** a scanned room (no Space Setup on the test headset), Workshop's room and
+  controls on a worn device, and the live Fusion switch. These are marked 🟡 in
+  [VR_IMPLEMENTATION.md](VR_IMPLEMENTATION.md), which is the phase-by-phase inventory.
+
+### MeshCraft (mobile, desktop and VR)
+
+- **Tab one needs both models.** It shows the active text and game-mesh model, says plainly which
+  one is missing (with the route to get it), and generates only when both are set. The text model
+  expands the prompt; the mesh model samples; `MeshDetail` refines; a procedural albedo, normal map
+  and shader are baked and the run is saved under `Documents/MeshCraft/runs/`.
+- **Tab two is arithmetic.** Mesh import (OBJ, PLY, GLB, glTF, DAE, FBX, STL, USD/USDA), texture
+  extraction from the mesh's own material data (MTL, Collada, FBX, USD, glTF, embedded GLB images),
+  shader detection and a multi-file shader picker. Then procedural upscaling: isotropic remesh,
+  crease-aware subdivision, noise displacement, a banded Catmull-Rom texture upscale with real
+  detail and a normal map, and generated GLSL for ten shader families. No AI, no network.
+- **Thirteen presets** set every field at once: Lifelike (UE5 Nanite scale), Anime, Cartoon,
+  Claymation, Low-poly, Stylized real, Hard surface, Fantasy, Horror/grit, Organic, Architectural,
+  VR-optimised and Sci-fi.
+- **One engine, three surfaces.** `com.prism.launcher.meshcraft` in `:core` holds the presets and
+  the three upscalers; the Android page and the Compose page are thin. The Android page is also the
+  VR page, because VR panels are built by `DisplayPageFactory`.
+- **Verified:** all three targets compile, the VR APK ships, and a temporary JVM harness ran the
+  whole bench on a cube — 12 → 5,502 triangles, texture upscale, bake, all ten shader families and
+  OBJ/MTL/PNG, USD, FBX, STL and DAE imports. That harness found and closed two USD reader bugs.
+  The three screens themselves were compiled, not driven: no phone, desktop window or headset was
+  available for this pass, so layout and the document pickers are unviewed.
+- **Known limits:** shader maps are clamped to 8192 px, textures to 4096 px and meshes to 1.2 M
+  triangles; a texture the mesh names is only extracted if the picker hands that file over, because
+  Android's document picker copies files rather than exposing the folder; the viewport draws a
+  decimated copy of a very large result while the saved mesh stays full resolution.
+
+---
+
+## 20. Honest summary
 
 Prism is an exceptionally ambitious codebase: a working on-device LLM pipeline, a genuine Kokoro
 TTS implementation, real meshnets on two transports, real cryptography, real VMs, and a large

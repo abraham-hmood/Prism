@@ -901,14 +901,118 @@ class FileExplorerPageView(context: Context) : FrameLayout(context) {
     }
 
     private fun moveToTrash(file: File) {
-        val trashDir = File(Environment.getExternalStorageDirectory(), ".prism_trash")
-        if (!trashDir.exists()) trashDir.mkdirs()
-        
-        val target = File(trashDir, file.name)
-        if (file.renameTo(target)) {
+        if (!file.exists()) {
+            Toast.makeText(context, "That item is already gone", Toast.LENGTH_SHORT).show()
             navigateTo(currentPath)
-            Toast.makeText(context, "Moved to Trash", Toast.LENGTH_SHORT).show()
+            return
         }
+        // A big folder can take long enough to enumerate that doing it on the UI thread would
+        // freeze the page, and the old rename-only path silently failed across volumes. Decide
+        // on an IO thread, then apply the result back on Main.
+        viewScope.launch {
+            val result = withContext(Dispatchers.IO) { trashOrDelete(file) }
+            Toast.makeText(context, result, Toast.LENGTH_SHORT).show()
+            navigateTo(currentPath)
+        }
+    }
+
+    /**
+     * Moves [file] into [.prism_trash] when it fits, and permanently deletes it when it does not.
+     *
+     * Scoped storage and removable volumes make a plain rename unreliable: the source and the
+     * trash can live on different filesystems, and a directory can be far larger than the free
+     * space left for a copy. A rename is tried first (instant and atomic), then a copy followed by
+     * deleting the source, and finally the requested delete-only path for oversized items or when
+     * the trash itself cannot be created.
+     */
+    private fun trashOrDelete(file: File): String {
+        val isDirectory = file.isDirectory
+        val noun = if (isDirectory) "Folder" else "File"
+        val external = Environment.getExternalStorageDirectory()
+        val trashDir = runCatching {
+            if (external.exists() && file.absolutePath.startsWith(external.absolutePath)) {
+                File(external, ".prism_trash")
+            } else {
+                File(context.getExternalFilesDir(null) ?: context.filesDir, ".prism_trash")
+            }
+        }.getOrElse {
+            File(context.filesDir, ".prism_trash")
+        }
+
+        if (runCatching { file.canonicalPath == trashDir.canonicalPath }.getOrDefault(false)) {
+            return "The Trash folder cannot be moved to Trash"
+        }
+
+        val trashReady = runCatching { trashDir.isDirectory || trashDir.mkdirs() }.getOrDefault(false)
+        if (!trashReady) {
+            return "Could not prepare Trash. The $noun was left in place."
+        }
+
+        val target = uniqueTrashTarget(trashDir, file.name, isDirectory)
+        // A rename is a metadata operation: it needs no free space for a copy, so try it before
+        // measuring a huge folder. This is the normal path on the same volume.
+        if (runCatching { file.renameTo(target) }.getOrDefault(false)) {
+            return "$noun moved to Trash"
+        }
+
+        // The rename failed, usually because the source and Trash are on different volumes. Now a
+        // copy is required, so an item bigger than the free space takes the requested delete-only
+        // path instead of failing halfway through.
+        val size = runCatching { sizeOf(file) }.getOrNull()
+            ?: return "Could not measure the $noun, so it was left in place."
+        // Leave a small margin so a copy does not fill the volume completely; the trash is still
+        // writable and the next operation does not fail for want of a few kilobytes.
+        val free = runCatching { trashDir.usableSpace }.getOrDefault(0L)
+        val margin = 8L * 1024L * 1024L
+        if (size > free - margin) {
+            return if (file.deleteRecursively()) {
+                "$noun deleted (too large for Trash)"
+            } else {
+                "Could not delete $noun. It may be read-only."
+            }
+        }
+
+        // Cross-volume move: copy first, only delete the source once the copy is complete. A
+        // failed copy is reported rather than escalated to permanent deletion -- the delete-only
+        // path belongs to items that genuinely do not fit in Trash.
+        val copied = runCatching {
+            if (isDirectory) {
+                file.copyRecursively(target, overwrite = false)
+            } else {
+                file.copyTo(target, overwrite = false)
+                true
+            }
+        }.getOrDefault(false)
+
+        if (copied) {
+            if (file.deleteRecursively()) return "$noun moved to Trash"
+            runCatching { target.deleteRecursively() }
+            return "Could not remove the original $noun"
+        }
+
+        runCatching { target.deleteRecursively() }
+        return "Could not move $noun to Trash. It was left in place."
+    }
+
+    private fun sizeOf(file: File): Long {
+        if (file.isFile) return file.length()
+        return file.walkTopDown()
+            .filter { it.isFile }
+            .sumOf { it.length() }
+    }
+
+    private fun uniqueTrashTarget(trashDir: File, name: String, isDirectory: Boolean): File {
+        var candidate = File(trashDir, name)
+        if (!candidate.exists()) return candidate
+        val extension = if (!isDirectory) name.substringAfterLast('.', "") else ""
+        val base = if (extension.isEmpty()) name else name.removeSuffix(".$extension")
+        var index = 2
+        while (candidate.exists()) {
+            val suffix = if (extension.isEmpty()) " ($index)" else " ($index).$extension"
+            candidate = File(trashDir, base + suffix)
+            index++
+        }
+        return candidate
     }
 
     private fun addToDesktop(entry: FileEntry) {

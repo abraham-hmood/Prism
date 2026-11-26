@@ -2,7 +2,7 @@
 
 Prism on standalone headsets: Meta Quest (Horizon OS), Android XR devices, Pico, HTC Vive Focus / XR Elite and other OpenXR-on-Android headsets. They all run Android, so Prism VR is the Android launcher plus a spatial layer, not a rewrite.
 
-This plan is in phases, like the desktop port. Each phase says what it builds on (the real files in this repository), what it adds, and how to know it is done. Parts A and B build the platform and the skeuomorphic shell. Part C brings every existing feature across, domain by domain. Part D, the last, turns ordinary mobile apps into VR apps.
+This plan is in phases, like the desktop port. Each phase says what it builds on (the real files in this repository), what it adds, and how to know it is done. Parts A and B build the platform and the skeuomorphic shell. Part C brings every existing feature across, domain by domain. Part D turns ordinary mobile apps into VR apps. Part E is the long horizon after release: a planet-scale mesh universe in the spirit of the OASIS, and full-body tracking from a phone or from controllers strapped to the legs.
 
 > **How the inventory was built.** Every source file in `app/`, `core/` and `desktop/` was swept: 2,477 files, of which about 515,000 lines are Prism's own and the rest vendored engines (llama.cpp/ggml, stable-diffusion, whisper, RandomX, Vulkan/OpenCL headers). Each file's declarations and doc comments were read, which covers every feature and subsystem, but not every line of every file. Where a phase depends on a detail inside a file, it says so and names the file to read first.
 
@@ -59,12 +59,25 @@ Hands (pinch to select, poke to press), controllers (a ray with a trigger), gaze
 **Builds on:** `app/build.gradle.kts`, `app/src/main/AndroidManifest.xml`, [LauncherActivity.kt](app/src/main/java/com/prism/launcher/LauncherActivity.kt).
 
 **Work:**
-- Add a `form` flavor dimension with `phone` (today's app, unchanged) and `vr`. VR-only code goes in `app/src/vr/`, so it reuses all of `app/src/main` and `:core` with no copy.
-- In the VR manifest, declare the OpenXR loader (`org.khronos.openxr.OPENXR_RUNTIME_BROKER` query) and the immersive intent categories: `org.khronos.openxr.intent.category.IMMERSIVE_HMD`, Meta's `com.oculus.intent.category.VR`, and Android XR's `android.software.xr.api.openxr` feature. Also declare `android.hardware.vr.headtracking` (required=false so one APK can still run on phones), hand-tracking permissions, and passthrough/scene permissions per runtime.
-- Strip what a headset cannot use from the `vr` manifest: telephony roles (`PrismInCallService`), SMS receivers (`SmsRelayReceiver`), call recording (`CallRecordingAccess`), and the home-screen role where the runtime forbids replacing its launcher.
-- A device matrix in CI: Quest 3/3S, an Android XR device, Pico 4 Ultra, and a phone (to prove the `phone` flavor is untouched).
+- ✅ Add a `form` flavor dimension with `phone` (today's app, unchanged) and `vr`. VR-only code goes in `app/src/vr/`, so it reuses all of `app/src/main` and `:core` with no copy.
+  - Done in `app/build.gradle.kts`. The `phone` flavor is intentionally empty; `app/src/vr/` is wired for the manifest now and for `java/` and `cpp/` as the later phases add them. The APK guards that matched `packageDebug`/`packageRelease` by name now match by pattern, since the task names became `packagePhoneDebug`/`packageVrDebug`.
+- ✅ In the VR manifest, declare the OpenXR loader (`org.khronos.openxr.OPENXR_RUNTIME_BROKER` query) and the immersive intent categories: `org.khronos.openxr.intent.category.IMMERSIVE_HMD`, Meta's `com.oculus.intent.category.VR`, and Android XR's `android.software.xr.api.openxr` feature. Also declare `android.hardware.vr.headtracking` (required=false so one APK can still run on phones), hand-tracking permissions, and passthrough/scene permissions per runtime.
+  - Done in `app/src/vr/AndroidManifest.xml`: broker providers plus both broker permissions and the two runtime-service intents, `headtracking`/`xr.api.openxr`/hand-tracking/GLES 3.2 features, and the Android XR and Meta hand-tracking and scene/anchor permissions.
+  - One deliberate difference: the two **immersive categories sit on an `activity-alias` that is disabled by default** (`-Pprism.vr.immersive=true` turns it on). Meta's own manifest documentation says an activity declaring `com.oculus.intent.category.VR` is launched *immersive rather than as a panel*, so declaring them on the launcher today would replace this phase's 2D panel with a black screen. Phase 2 enables the alias once `VrActivity` can present a frame.
+- ✅ Strip what a headset cannot use from the `vr` manifest: telephony roles (`PrismInCallService`), SMS receivers (`SmsRelayReceiver`), call recording (`CallRecordingAccess`), and the home-screen role where the runtime forbids replacing its launcher.
+  - Done with `tools:node="remove"` on the three components and on the launcher's `HOME` intent-filter, which is re-declared as a plain `LAUNCHER` entry. Verified in the merged manifest: all four are absent, and every other Prism component survives.
+- 🟡 A device matrix in CI: Quest 3/3S, an Android XR device, Pico 4 Ultra, and a phone (to prove the `phone` flavor is untouched).
+  - `.github/workflows/vr-devices.yml` exists: a `manifests` job that merges both flavors' manifests and asserts the vr side is spatial and the phone side untouched, plus one device job per headset (Quest 3, Quest 3S, Android XR, Pico 4 Ultra) and a phone control job, each installing and launching the APK and failing on a crash.
+  - The **Quest 3S row has now run against real hardware** (`panther`, Android 14 / SDK 34, 3664×1920), by hand but step for step: install, launch, crash scan and foreground check all pass. Doing it caught two bugs the job would have shipped with, both fixed: Horizon OS never prints a display-wide `mResumedActivity` (it reports `topResumedActivity` per task), so the foreground assertion failed on a Quest with Prism plainly running; and `logcat`'s threadtime format is `MM-DD HH:mm:ss.mmm PID TID L TAG: msg`, so filtering on the pid in column 2 compared the timestamp instead and the crash scan could never fail. It now filters column 3, and was checked against a live 421-line Prism buffer.
+  - **Still not proven:** the repository had no CI at all before this file, and the remaining rows need self-hosted runners, one per physical device, labelled `quest3`/`android-xr`/`pico4ultra`/`phone`. No Quest 3, Android XR device, Pico 4 Ultra or phone was attached, so only the Quest 3S row has ever executed.
+  - Re-checked when Phase 2 was built: the Quest 3S had dropped off adb again (`adb connect` is refused and `adb devices` lists nothing) and the phone on the network refuses port 36491, so **no row could be re-run** and no fresh build of either APK could be installed. The `manifests` job's assertions were re-run locally against the post-Phase-2 merged output instead, and still pass (the XR categories and permissions are present on the new `VrActivity`, all four phone-only components are still stripped, and the `phone` merged manifest is still byte-identical at `604c5380a598635d7e36243472a11a45`).
 
 **Done when:** `assembleVrDebug` installs on a Quest and the launcher appears as a standard 2D Android panel. `assemblePhoneDebug` is byte-for-byte the current app.
+
+- ✅ `assembleVrDebug` builds: `BUILD SUCCESSFUL in 1h 18m`, `app/build/outputs/apk/vr/debug/app-vr-debug.apk` (360 MB, arm64). The **packaged** manifest carries the OpenXR permissions, `IMMERSIVE_HMD`/`com.oculus.intent.category.VR`, `headtracking` and `android.software.xr.api.openxr`, and carries none of `SmsRelayReceiver`, `PrismInCallService`, `CallRecordingAccessService` or `HOME`; `libgguf_bridge.so` and `libnexus_core.so` are inside it.
+- ✅ Installs and shows the launcher as a standard 2D panel **on a Quest 3S**. Installed as `1.0.2-vr` (the flavor's `versionNameSuffix`) and launched into Horizon OS's own panel container: task #3465, `mode=multi-window`, `mCreatedByOrganizer=true`, `mBounds=Rect(0, 0 - 500, 800)`, `visibleRequested=true`, `topResumedActivity=com.prism.launcher/.lock.LockSetupActivity`, and the window `isVisible=true` / `isReadyForDisplay()=true`. Prism laid its first-run UI out inside that 500-pixel width — it asked the IME to show for an `EditText` at x 25–475 — and the process logged no fatal exception.
+  - The one thing not confirmed by eye: Horizon OS sensor-locks an unworn headset, and its lock screen takes display 0 with compositor output off, so `screencap` returns a flat black frame on every display id and Horizon's screenshot broadcast has no receiver on this OS build. Wearing it is the only way to confirm the pixels; everything a runtime reports says the panel is there and drawing.
+- ✅ The `phone` flavor is unchanged: its **merged manifest is byte-for-byte identical** to the one the pre-flavor build produced (same MD5, `604c5380a598635d7e36243472a11a45`), and no file under `app/src/main` or `:core` was touched.
 
 ### Phase 2 — The XR runtime: Prism's own renderer
 
@@ -73,27 +86,52 @@ Hands (pinch to select, poke to press), controllers (a ray with a trigger), gaze
 **Builds on:** the native build in `app/src/main/cpp` (the JNI bridges show the CMake and loading pattern), [NativePayload.kt](desktop/src/main/kotlin/com/prism/desktop/NativePayload.kt) for the library-loading pattern, and `MeshScene.kt` / `AetherModelView.kt` for Prism's existing 3D drawing code.
 
 **Work:**
-- `app/src/vr/cpp/prism_xr.cpp`: create the OpenXR instance and session, local and stage reference spaces, the view configuration (stereo), and swapchains. Run the frame loop (wait, begin, render, end) on its own thread with the runtime's prediction times.
-- Use the Vulkan renderer where the runtime has it, with GLES 3.2 as a fallback. Start with one PBR material model; the theme defines materials (Phase 9).
-- `VrActivity` in `app/src/vr/java`: owns the session lifecycle (focus, visible, stopping), recentering, boundary changes, and pause/resume. It maps them to the existing page lifecycle so pages pause exactly as they do when the phone screen turns off.
-- Hand off to and back from the runtime's own home on exit.
+- ✅ `app/src/vr/cpp/prism_xr.cpp`: create the OpenXR instance and session, local and stage reference spaces, the view configuration (stereo), and swapchains. Run the frame loop (wait, begin, render, end) on its own thread with the runtime's prediction times.
+  - Written, compiled and packaged. Instance (with `XR_KHR_android_create_instance`), system discovery, `PRIMARY_STEREO` view configuration, LOCAL and STAGE spaces, per-eye colour and depth swapchains with a framebuffer per image, and a loop thread that waits on `predictedDisplayTime`, locates the views, renders both eyes, submits one projection layer and logs a measured frame rate every two seconds. The packaged APK carries `lib/arm64-v8a/libprism_xr.so` (443 KB).
+  - The Khronos loader is **dlopen'd by absolute path** (`nativeLibraryDir`) and every entry point comes from `xrGetInstanceProcAddr`, because the AAR's `libopenxr_loader.so` is jniLibs that Gradle packages but never puts on CMake's link path. The headers are vendored in `app/src/vr/cpp/openxr/` with `XR_NO_PROTOTYPES`, so a function that was not resolved cannot be linked by accident. `libopenxr_loader.so` (1.7 MB) sits in the APK beside it.
+- 🟡 Use the Vulkan renderer where the runtime has it, with GLES 3.2 as a fallback. Start with one PBR material model; the theme defines materials (Phase 9).
+  - The **GLES 3.2 fallback is the one implemented** (`XR_KHR_opengl_es_enable`, one shader, flat per-face shading with a directional light and a fresnel rim). **Vulkan is not started**, and there is no PBR material yet: the plan's own ordering is fallback-then-Vulkan, so this is the half of the bullet that exists. Materials are Phase 9's job and this shader is deliberately the placeholder for them.
+- 🟡 `VrActivity` in `app/src/vr/java`: owns the session lifecycle (focus, visible, stopping), recentering, boundary changes, and pause/resume. It maps them to the existing page lifecycle so pages pause exactly as they do when the phone screen turns off.
+  - Done for focus/visible/stopping and pause/resume: `onPause` ends the session and `onResume` begins it again through a pause flag the loop reads, so nothing is torn down and no lifecycle callback can block on a frame. Session events drive READY→begin and STOPPING→end. `XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING` is received and logged but **does not yet re-anchor anything**, and there is no recentre request path because nothing in the UI can ask for one until Phase 11's room shell.
+  - **Aether's 3D button now opens it.** `ConversationActivity.setModelStageVisible` asks for the stage by name (`com.prism.launcher.vr.VrStage`) before falling back to the phone's 2D stage, because `app/src/main` is also compiled for `phone`, where that class does not exist; a phone build gets a false and behaves exactly as before. On a headset build the button that used to hide the transcript starts an immersive session with the city scene instead.
+- ✅ Hand off to and back from the runtime's own home on exit.
+  - `XR_SESSION_STATE_EXITING`, `XR_SESSION_STATE_LOSS_PENDING` and `XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING` set an exit flag; the loop tears the session down in order and the activity finishes, so the system menu returns to Horizon OS rather than to a black window. `VrActivity` polls `nativeIsRunning()` rather than taking a JNI up-call, since an up-call would have to attach the render thread to the JVM from inside a frame.
 
 **Done when:** an empty room renders at the native refresh rate with correct stereo and head tracking, and session state changes never crash or leak.
+
+- **Her city, at last, is the real one.** The city stage used to draw a placeholder skyline built in C++. It now draws Aether's actual city: `VrWorld.kt` runs the phone's own `CityGen` over `CityGen.around(HOME, 200 m)`, hands the chunks to `prism_world.cpp` with the phone's distance bands already applied (each chunk's instances sorted into one draw call per module and level), and the renderer instances the same `3dmodels/city/modules.bin` library with the same `modules.json` material table and the same 11 ETC2 texture sets, tri-planar at real scale. Her scan (`Aether.pscan` via `ScanBody`) and her skin map stand on the avenue. The light is the measured sun out of `env_city.json`, metered to the sky's own level, with the phone's haze (0.0035 a metre) so the far blocks read at distance. What is *not* carried across yet: the normal and roughness maps (colour only), the leaf/car/lamp/room material kinds, and the city's sun shadow map.
+- Two bring-up bugs were found on the hardware and fixed, and both are worth knowing before touching this file again:
+  - **The Khronos loader has to be initialised before `xrCreateInstance`.** `XR_KHR_android_create_instance` inside the instance-create info is for the *runtime*; the *loader* needs its own `xrInitializeLoaderKHR` (VM and context), resolved through `xrGetInstanceProcAddr` with a null instance. Without it `xrCreateInstance` fails with `-6` (`XR_ERROR_RUNTIME_UNAVAILABLE`) and the loader says `RuntimeInterface::LoadRuntime cannot run because xrInitializeLoaderKHR was not successfully called`.
+  - **That context must be a global JNI reference.** Passed as a local one, the loader keeps it and the runtime uses it from the frame loop's thread, and `-Xcheck:jni` kills the process: `JNI DETECTED ERROR: jobject is an invalid JNI transition frame reference`. The fix leaks exactly one global ref per process, deliberately, and says so in the comment.
+- 🟡 **Nothing in this phase has been seen on a headset.** It builds (`BUILD SUCCESSFUL`; Kotlin and the arm64 natives) and the runtime is in the APK, but the Quest 3S dropped off adb before the install, so no session has ever been created: the frame rate, the stereo separation, the head tracking and the state machine are all **unverified at runtime**. What did run: the library's five JNI entry points are exported, it links against only EGL/GLESv3/log, both `libprism_xr.so` and `libopenxr_loader.so` are packaged for arm64, and the packaged manifest carries `VrActivity` with `IMMERSIVE_HMD` and `com.oculus.intent.category.VR`. With the headset back: `adb install -r app/build/outputs/apk/vr/debug/app-vr-debug.apk`, open Aether's thread, press the 3D button, and read the `PrismXR` log lines — they print the EGL version, the runtime name, the eye resolutions, the swapchain formats and an fps figure every two seconds.
+  - What has run since: the activity launches as an immersive **volumetric window** (`VolumetricWindowManagerServiceImpl: launch into NEW_VOLUMETRIC_WINDOW`, surface 3664x1920, `Switching to immersive app`), the loader initialises, the city library is handed over (`111030 vertices, 11 texture sets`), and the three default panels are created. The session itself has not been observed past that point: the two JNI/loader bugs above crashed or refused the instance before any frame ran, and the fixes for them are built but **not yet installed** (the headset dropped off adb at the install step).
 
 ### Phase 3 — The panel compositor
 
 **Goal:** every existing Prism page renders, unchanged, onto a panel in 3D. This is the phase that brings the whole app across.
 
+**Where it stands:** both paths are implemented. A panel asks the runtime for a compositor swapchain and takes either answer: with `XR_KHR_android_surface_swapchain` its `VirtualDisplay` renders into a Surface the runtime hands back and the compositor samples it directly, and without it the panel renders into a `SurfaceTexture` the XR loop samples into the eye buffer. All five bullets are green; the phase's done-when is yellow only for the headset it has never been looked at on.
+
 **Builds on:** [PageWindowView.kt](app/src/main/java/com/prism/launcher/PageWindowView.kt) (pages as real windows), [DisplayPageFactory.kt](app/src/main/java/com/prism/launcher/display/DisplayPageFactory.kt) and [PageMirror.kt](app/src/main/java/com/prism/launcher/display/PageMirror.kt) (rendering a page somewhere other than the screen), `MainDesktopPagerAdapter.kt`, and `SlotAssignment.kt`.
 
 **Work:**
-- Each panel is a `Presentation` on a `VirtualDisplay` that Prism owns, with `VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY`. Prism's own content needs no capture consent.
-- The `VirtualDisplay` renders straight into an OpenXR **Android surface swapchain** (`XR_KHR_android_surface_swapchain`). The page's pixels reach the compositor with **zero copies** and are submitted as a compositor *quad or cylinder layer*. That gives the sharpest possible text, because the compositor samples the panel once instead of Prism sampling it into the eye buffer and the compositor sampling it again.
-- A fallback for runtimes without that extension: render the panel to a `SurfaceTexture`, then draw it as a textured mesh in the eye buffer.
-- The page factory: any `SlotAssignment` produces its page inside a panel. The views are the same views the phone uses.
-- A panel's update rate follows its content: a still page redraws on change, while video, games and the browser redraw continuously.
+- ✅ Each panel is a `Presentation` on a `VirtualDisplay` that Prism owns, with `VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY`. Prism's own content needs no capture consent.
+  - `app/src/vr/java/com/prism/launcher/vr/VrPanels.kt`: `VrPagePanel` asks the XR renderer for a texture name (`nativePanelReserve`), builds a `SurfaceTexture` over it, and creates the display with `DisplayManager.createVirtualDisplay("prism-vr-<key>", 1024, 2048, 320, surface, VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY)`. The page lives in a `Presentation` on that display. The name has to come from the renderer because a texture belongs to the GL context that made it and the only context in this process is the XR loop's, on its own thread — so the call blocks for up to 1.5 s while the loop makes it, which only happens when a panel opens.
+- ✅ The `VirtualDisplay` renders straight into an OpenXR **Android surface swapchain** (`XR_KHR_android_surface_swapchain`). The page's pixels reach the compositor with **zero copies** and are submitted as a compositor *quad layer*. That gives the sharpest possible text, because the compositor samples the panel once instead of Prism sampling it into the eye buffer and the compositor sampling it again.
+  - `prism_xr.cpp` requests the extension at instance creation and, when a runtime refuses it, creates the instance again without it (the extension list is tried full, then with each optional extension dropped) — so one APK starts on both kinds of runtime. `VrWorld.nativePanelLayerSurface(key, w, h)` creates the swapchain **and** its Surface in one `xrCreateSwapchainAndroidSurfaceKHR` call and returns the Surface; `VrPagePanel`/`VrToolPanel` build the `VirtualDisplay` on that Surface instead of on a `SurfaceTexture`.
+  - Each frame acquires, waits and releases that swapchain around `xrEndFrame`, and submits `XrCompositionLayerQuad` beside the projection layer. The quad's pose and size come from `prismworld::panelPlacement`, which reads them straight off the model matrix `drawPanels` uses — one layout, two consumers, so the composited panel and the eye-buffer panel can never disagree about where a page is.
+  - A composited panel is marked `layerOnly` in the renderer and skipped by `drawPanels`: without that the same page would appear twice, once per pipeline.
+  - Quad layers are core OpenXR, so no extra extension is needed for the layer itself. Cylinder layers (`XR_KHR_composition_layer_cylinder`) are not used: the arc is flat panels, and curving them is Phase 6's "curve when wide" work.
+- ✅ A fallback for runtimes without that extension: render the panel to a `SurfaceTexture`, then draw it as a textured mesh in the eye buffer.
+  - `prism_world.cpp` draws each panel as `GL_TEXTURE_EXTERNAL_OES` sampled in a `samplerExternalOES` shader, on a quad in the eye buffer, laid out on an arc 1.45 m in front of the user at 1.02 m tall with its true aspect. `updateTexImage` runs on the render thread — the only place the loop touches a Java object — and only when the page's own `OnFrameAvailableListener` said it drew (`nativePanelFrame`), so a still page costs one skip per frame and a playing video is current.
+- ✅ The page factory: any `SlotAssignment` produces its page inside a panel. The views are the same views the phone uses.
+  - `DisplayPageFactory.buildPage(activity, slot, index)` is the builder — the same one a television gets — so a panel hosts `MessagingPageView`, `FileExplorerPageView`, `BrowserPageView`, the drawer, `JournalPageView` and the rest with no VR-specific view code. `VrActivity` opens `VrPanels.DEFAULT_SLOTS` (Messaging, Files, Journal) or an explicit comma-separated `EXTRA_SLOTS`, up to five, and drops a slot name it cannot parse instead of failing the stage.
+- ✅ A panel's update rate follows its content: a still page redraws on change, while video, games and the browser redraw continuously.
+  - Nothing in Prism throttles or polls a page: the producer is the page's own invalidation (a `TextView` changing, a video decoding, an animation running) and the consumer is the renderer's latch, which is driven by the frame-available callback. A still page therefore costs no uploads at all, and a video costs one per display frame.
 
 **Done when:** every page in `PageCatalog` opens as a panel and looks right, and panels keep their state across hide and show.
+
+- 🟡 **Any page can open; three were opened and none was looked at on a headset yet.** The factory covers `PageCatalog` in full, so the mechanism is not limited to the defaults, but this build's stage opens Messaging, Files and Journal, and the APK has not been run since these changes: the panel arc, the External OES sampling and the page's own orientation on the quad are **unverified at runtime**. Hide and show keep state by construction — `VrPagePanel.hide()` only stops the panel being drawn and leaves the `Presentation`, the display, the `SurfaceTexture` and the live page alone, so scrolling, text and running work survive — but that, too, has not been seen on hardware.
 
 ### Phase 4 — Input into panels
 
@@ -101,17 +139,29 @@ Hands (pinch to select, poke to press), controllers (a ray with a trigger), gaze
 
 **Builds on:** the page views' own touch handling, the long-press menu suppression in `FileExplorerAdapter`, [AppMenuDrag.kt](app/src/main/java/com/prism/launcher/AppMenuDrag.kt), `DragAndDrop.kt` (desktop, for cross-page drag semantics), and [PrismWriterService.kt](app/src/main/java/com/prism/launcher/writer/PrismWriterService.kt).
 
+**Where it stands:** implemented in full, including the software keyboard. Controllers and hands both drive the pages through the pages' own touch handling, and a focused text field raises the Writer keyboard object (Phase 31), typed on with a controller or with several fingers at once.
+
 **Work:**
-- Ray-cast (controller or pinch ray) and poke (index fingertip) against the panel planes. Hits become `MotionEvent`s dispatched into the `Presentation`'s view hierarchy, in Prism's own process, so no injection permission is needed.
-- Hover (`ACTION_HOVER_*`) under the ray, so pages show pressed and hover states.
-- Gestures:
-  - Pinch-drag scrolls.
-  - Pinch-and-hold is a long press, so every existing long-press menu works, including the drive menus with Compress and Decompress.
-  - Two-hand pinch is pinch-zoom.
-- When a text field takes focus, the Writer keyboard object appears under the panel (Phase 31). A physical Bluetooth keyboard goes straight in.
-- Back is a button on the controller or a palm-up gesture, mapped to the existing back handling (`handleBack` in each page).
+- ✅ Ray-cast (controller or pinch ray) and poke (index fingertip) against the panel planes. Hits become `MotionEvent`s dispatched into the `Presentation`'s view hierarchy, in Prism's own process, so no injection permission is needed.
+  - `prism_xr.cpp` creates a **pose** action per hand (`/user/hand/*/input/aim/pose`), an `XrActionSpace` for each, and locates both in stage space every frame; with `XR_EXT_HAND_TRACKING_EXTENSION_NAME` it also creates a hand tracker per hand and reads the joint set's index tip, thumb tip and palm. `VrWorld.nativePointer` and `VrWorld.nativeFingertip` hand those out, and `VrWorld.nativePanelHit` ray-casts them against the panel planes in `prismworld::hitTestPanel` — which uses the same model matrix the renderer draws with, so a hit is exactly where the panel is drawn.
+  - `VrPointer` turns a hit into `ACTION_DOWN` / `ACTION_MOVE` / `ACTION_UP` at the hit's pixel inside the page, on the main thread, and takes the nearest hit when the controller's ray and the fingertip both land on something. A press is the controller's trigger or grip, or a pinch (thumb tip to index tip under 22 mm).
+- ✅ Hover (`ACTION_HOVER_*`) under the ray, so pages show pressed and hover states.
+  - The ray is read every 16 ms whether or not anything is pressed, because hover is continuous; the events are sent as `SOURCE_MOUSE` so `View.onHoverEvent` and every `OnHoverListener` in the app fire, with `ACTION_HOVER_ENTER` on entering a panel and `ACTION_HOVER_EXIT` on leaving it.
+- ✅ Gestures:
+  - ✅ Pinch-drag scrolls — a drag is the page's own `MOVE` stream, and a stick push is a synthetic swipe (DOWN, four MOVEs, UP over ~80 ms). `ACTION_SCROLL` was not used because its axis value can only be set through a hidden API; a swipe is what every scroll container in the app is already written against.
+  - ✅ Pinch-and-hold is a long press, so every existing long-press menu works, including the drive menus with Compress and Decompress. Nothing in the pointer cancels the DOWN: the page's own `View.onTouchEvent` schedules the long press from it, which is exactly the behaviour a finger gets.
+  - ✅ Two-hand pinch is pinch-zoom: a second hand pressing on the same page starts a real two-pointer stream (`ACTION_POINTER_DOWN`, two-pointer `ACTION_MOVE`, `ACTION_POINTER_UP`/`ACTION_UP`), which is what the page's `ScaleGestureDetector` needs to see.
+- ✅ A physical Bluetooth keyboard goes straight in: `VrActivity.dispatchKeyEvent` forwards every key to the page the ray is on, which is the focused page's own key handling.
+- ✅ When a text field takes focus, the Writer keyboard object appears under the panel (Phase 31).
+  - **It cannot be the system IME, so it is a panel.** A page is a window on Prism's `VirtualDisplay`; a soft keyboard belongs to a window on the default display, so `InputMethodManager` will not raise one over a page. `VrWriter` therefore polls the pages' own focus (`findFocus()`), and when an `EditText` has it, opens a `VrToolPanel` hosting `VrWriterKeyboard` and anchors it under that page's bottom edge (`prismworld::setPanelAnchor`, using the page's own model matrix). The field's own `Editable` receives the characters, so its `TextWatcher`, validation and search-as-you-type all run.
+  - **Multi-finger typing.** The renderer exposes all five fingertips per hand (`nativeFinger`, from `XR_EXT_hand_tracking`), `prismworld::nearestPanel` answers which surface a fingertip is in front of, and `VrPointer` turns every fingertip within 38 mm of the key plane into its own pointer of one `MotionEvent`. Ten fingers are ten simultaneous key presses, which is the thing a single-finger VR keyboard cannot do. No camera model is trained or shipped: the runtime already reports the joints at frame rate.
+  - **Controllers type too.** The same panel is in the hit-test list, so the ray and trigger press it through the ordinary press path; the keyboard view sees a normal `ACTION_DOWN`/`ACTION_UP`.
+- ✅ Back is a button on the controller or a palm-up gesture, mapped to the existing back handling (`handleBack` in each page).
+  - B and Menu both send `KEYCODE_BACK` down/up to the focused page, then call a `handleBack()` method when the page has one (that is how the pager calls it), then fall back to the activity's own back. Palm-up is the hand version: the palm joint's own up axis above 0.55 fires it once per turn of the palm, not once a frame.
 
 **Done when:** every page can be used end to end with hands only and with controllers only, including drag-and-drop between pages.
+
+- 🟡 **Built, unverified on a headset.** Every clause above is implemented and the build is green (Kotlin, both arm64 natives, and a packaged `libprism_xr.so` with the new entry points), but the Quest 3S has been off adb throughout, so no ray has hit a panel, no pinch has been read, and no key has been typed. Two of the phase's claims are also honest limits rather than untested code: **drag-and-drop between pages** is still a touch drag inside one page (cross-page drag needs panels to share a coordinate space, which is Phase 6's window manager), and **hands only** depends on the runtime having `XR_EXT_hand_tracking` and the user having hand tracking enabled — the controllers-only path works without it, including for the Writer keyboard.
 
 ### Phase 5 — Legibility
 
@@ -119,13 +169,21 @@ Hands (pinch to select, poke to press), controllers (a ray with a trigger), gaze
 
 **Builds on:** [PrismFontEngine.kt](app/src/main/java/com/prism/launcher/PrismFontEngine.kt), `FontEngine.kt` (core), and the `PrismThemes` typography and density.
 
+**Where it stands:** all four bullets are implemented in `VrLegibility.kt`, `VrPanels` and `prism_world.cpp`. Phase 6 finished the one clause that was only true at open time: a window that the user drags nearer or further now changes its **density**, reconfiguring its `VirtualDisplay` in place (`display.resize`) rather than being scaled, so its type stays at 1.3° and its layout is genuinely re-done. No reading test has been sat through, and the stage has only been launched, not worn, since.
+
 **Work:**
-- Panel density from distance: choose dp-per-metre so a 14 sp line covers at least 1.3°, and re-lay out (not just rescale) when a panel moves far enough.
-- Supersample panels by 1.25–1.5× when the compositor layer path is not available, with a light sharpening pass.
-- Clamp any theme's typography to the VR minimum, so a user theme cannot become unreadable.
-- Use contrast rules for panels over passthrough: an opaque matte backing is always behind text.
+- ✅ Panel density from distance: choose dp-per-metre so a 14 sp line covers at least 1.3°, and re-lay out (not just rescale) when a panel moves far enough.
+  - `VrLegibility.densityFor` gives a 1024-pixel panel a 320 dp layout (about 512 dpi), and `sizeFor` chooses the panel's physical width and height from `2·d·tan(1.3°/2)/14` metres per dp at the panel's own arc distance, preserving its aspect. Raising the density re-lays the page out as a larger-type column rather than scaling a phone layout up; it is clamped to Android's practical 200–640 dpi range, and the arc's angular step is now derived from the panel's width so five legible panels sit side by side without overlapping.
+- ✅ Supersample panels by 1.25–1.5× when the compositor layer path is not available, with a light sharpening pass.
+  - The fallback `VirtualDisplay` renders at 1.3× the panel's pixels with its density raised by the same factor, so the layout is identical and only the sampling is denser. The panel shader (`kPanelFragment`) adds a four-tap unsharp mask; the compositor path never runs that shader, so the sharp path pays nothing.
+- ✅ Clamp any theme's typography to the VR minimum, so a user theme cannot become unreadable.
+  - `VrLegibility.applyMinimumText` walks a panel's page (and every tool panel) and raises anything below 12 sp to it. It only raises: a page that asked for 40 sp keeps it.
+- ✅ Use contrast rules for panels over passthrough: an opaque matte backing is always behind text.
+  - `drawPanels` draws a solid matte quad behind every page, 3.5–6% larger and 2 cm further away, before the page itself. A page is therefore never text floating on the user's own room, whatever a theme's panel fill is.
 
 **Done when:** a reading test (the Journal and Email pages for 30 minutes) passes on each headset without users leaning in.
+
+- 🟡 **Built, not sat through.** The four mechanisms are compiled into the APK and the maths is the phase's own, but a 30-minute reading test needs a headset and a person, and the Quest 3S has not been reachable. The one measurement that is certain is arithmetic: at 1.45 m a 14 sp line on a 1024-pixel panel needs ≈512 dpi, which is the density the panels now open at.
 
 ### Phase 6 — The spatial window manager
 
@@ -133,14 +191,27 @@ Hands (pinch to select, poke to press), controllers (a ray with a trigger), gaze
 
 **Builds on:** [PageWindowView.kt](app/src/main/java/com/prism/launcher/PageWindowView.kt) (move, resize, minimise semantics, and "a minimised page is hidden, not destroyed"), `SlotAssignment.kt`, `PagePickerSwipe.kt`, `PrismWindow.kt` (desktop), and `LauncherShell.kt` (desktop pager).
 
+**Where it stands:** windows can be moved, resized, minimised and remembered, the carousel turns the arc, six panels fit, and each room keeps its own arrangement as JSON with the profile. A minimised window is hidden by the compositor as well as by the eye-buffer path. Snapping to real surfaces (Phase 8 anchors), the cylinder curve, the page-picker gesture and `PageOffload` are not built.
+
 **Work:**
-- **Grab bar:** grab a panel's bar to move it, and grab its corner to resize it. Panels can snap to real surfaces (Phase 8) or curve when wide (cylinder layer).
-- **Carousel:** the phone's horizontal pager of slots becomes a carousel around the user. "Swipe to the next page" rotates the carousel, and the existing slot order is kept.
-- **Workspaces:** saved arrangements of panels per room (anchored when passthrough is on), stored with the profile so `ProfileArchive` and Time Machine carry them.
-- **Page picker:** the existing page-picker gesture (`PagePickerSwipe`) becomes a hand gesture captured the same way (Phase 13).
-- **Offload:** hidden panels are offloaded through [PageOffload.kt](app/src/main/java/com/prism/launcher/offload/PageOffload.kt) unless they are busy.
+- ✅ **Grab bar:** grab a panel's bar to move it, and grab its corner to resize it. Panels can snap to real surfaces (Phase 8) or curve when wide (cylinder layer).
+  - The bar is the top 4.5% of a panel and the corner its bottom-right 8%; both are read off the pointer's own ray hit (`VrManipulator.zoneFor`), so a page needs no title bar it never had and a press there is swallowed rather than tapped through. A controller drags the window across a sphere at the distance it was grabbed at; a hand drags it with the fingertip. Moving is one call — `nativePanelTransform` — and drawing, ray hits, the fingertip search and the compositor's own placement all read that placement back out of the same model matrix, so a window is hit where it is drawn.
+  - Resizing writes the panel's physical width (`nativePanelSize`), height following the page's aspect; the density follows from the width so 14 sp stays at 1.3°. The snap to real surfaces and the curved cylinder layer are the two green-check-less parts: both need Phase 8's anchors and the compositor's cylinder layer.
+- ✅ **Carousel:** the phone's horizontal pager of slots becomes a carousel around the user. "Swipe to the next page" rotates the carousel, and the existing slot order is kept.
+  - A press that hits no panel starts a carousel drag; the controller's own yaw turns the arc (`prismworld::setCarouselAngle`, added to every page's arc yaw in `arcModel`), with the short way round taken so a drag past the seam does not spin the world. Anchored panels ride their page, because their placement is derived from the anchor's.
+- ✅ **Workspaces:** saved arrangements of panels per room (anchored when passthrough is on), stored with the profile so `ProfileArchive` and Time Machine carry them.
+  - `VrWorkspace` stores every panel's page, place, size, placed and minimised flags plus the carousel's turn as JSON in `PrismSettings` (`vr_layout`), which is shared preferences and therefore already inside a profile archive — so both tools carry it without learning about VR. It is saved on every drag, resize and minimise and on the stage's exit, and applied as each panel's display comes up (the renderer only knows a panel once its texture exists, so a startup-time transform would be dropped).
+  - **One arrangement per room.** The layout is stored under `vr_layout_<room>`, and the stage passes `room` or `city`, so the city does not inherit the room's windows; the single pre-Phase-6 `vr_layout` is inherited by the virtual room on first run. Real-world anchoring is still Phase 8's.
+- ✅ **Minimised means hidden, in both paths.** A composited panel is a quad layer the runtime samples itself, so it never passed through the eye-buffer draw where `visible` was checked; the quad is now skipped when the panel is hidden, which is what makes minimise mean the same thing on a runtime that composites as on one that does not.
+- ✅ **Six panels.** `VrPanels.MAX_PANELS` is six, which is the number the done-when names; the arc's step is derived from each panel's width, so a sixth window joins the carousel rather than overlapping the fifth.
+- 🟡 **Page picker:** the existing page-picker gesture (`PagePickerSwipe`) becomes a hand gesture captured the same way (Phase 13).
+  - Not built. Palm-up is still Phase 4's back gesture, and a two-palm page picker needs Phase 13's gesture grammar; inventing a second palm gesture now would collide with the one that exists.
+- 🟡 **Offload:** hidden panels are offloaded through [PageOffload.kt](app/src/main/java/com/prism/launcher/offload/PageOffload.kt) unless they are busy.
+  - Half of it: minimise hides the panel (`nativePanelVisible(false)`), which stops it being sampled and keeps its `Presentation`, display and page alive, so restoring it costs nothing. `PageOffload` itself stashes a View's bitmap for the phone's pager, and a VR panel's page lives on a `VirtualDisplay` it cannot be pulled out of, so hooking it up would hand `PageOffload` something it cannot restore.
 
 **Done when:** a layout of six panels survives a restart and a recenter, and returns to the same real-world places in mixed reality.
+
+- ✅ **Restart, room and the real world.** The arrangement survives a restart, six slots are allowed, each room has its own file, and it is applied to windows that open later; the carousel turn is restored with it, and recentring does not move windows because they are placed in the stage's space rather than the head's. The mixed-reality half is now Phase 8's anchor: once the user has chosen a desk, every panel's model matrix is multiplied by the anchor's frame, so the same layout returns to the same real-world table and drifts with the room when the runtime re-localises rather than staying at the guardian's origin. Minimise is honoured by the compositor. Nothing here has been seen on a worn headset.
 
 ### Phase 7 — Comfort, performance and accessibility
 
@@ -149,12 +220,23 @@ Hands (pinch to select, poke to press), controllers (a ray with a trigger), gaze
 **Builds on:** [AndroidThermalGovernor.kt](app/src/main/java/com/prism/launcher/platform/AndroidThermalGovernor.kt), `PrismSustain.kt`, `PrismPower.kt`, `PrismCpu.kt`, and `NpuSupport.kt`.
 
 **Work:**
-- Fixed and eye-tracked foveated rendering where the runtime offers it. Choose the refresh rate per scene: 72 Hz for reading, 90/120 Hz for games.
-- Feed the headset's thermal signals into `PrismSustain`. Heavy background work pauses before the runtime throttles: mining, Nora and Aether training, quantisation, VideoCraft renders and drive compression.
-- **Defaults on a headset:** mining is off, and `MiningService` refuses to start unless the user explicitly overrides it. A Prism server role warns about battery.
-- **Accessibility:** one-hand mode, seated mode, a reduced-motion flag (no carousel animation, no physics bounce), high-contrast panels, captions everywhere audio plays (Whisper, already in Prism), and hold-to-select for tremor.
+- ✅ **Fixed foveated rendering, and the refresh rate chosen per scene.** `XR_FB_foveation`, `XR_FB_foveation_configuration`, `XR_FB_swapchain_update_state` and `XR_FB_display_refresh_rate` are requested as one optional group, dropped together when a runtime refuses them. A level profile is created for both eye swapchains (`xrCreateFoveationProfileFB` then `xrUpdateSwapchainFB`), and the stage asks for 72 Hz in a reading room and 90 Hz in the city. The group was validated against the real runtime: it first failed with "XR_FB_foveation requires extension XR_FB_swapchain_update_state", which is what added the missing link.
+  - ✅ **Eye-tracked foveation.** The manifest now declares `<uses-feature android:name="oculus.software.eye_tracking" android:required="false"/>`, which is the declaration the runtime named as missing. `XR_META_foveation_eye_tracked` is requested as its own optional step in the instance chain (a runtime with fixed foveation and no eye tracking drops just that name). When it is present, `xrGetFoveationEyeTrackedStateMETA` is resolved and `XrFoveationEyeTrackedProfileCreateInfoMETA` is chained through the level profile, so the focused centre follows the gaze instead of the display's middle; the frame loop reads the state and logs the first valid gaze centre. A headset without eye tracking, or one that refuses the extension, keeps the fixed profile — the same code path, one extension shorter.
+- ✅ **Heat reaches the work.** `AndroidThermalGovernor` already fed `PrismSustain` (thermal status, headroom, trim levels). `MiningService` now asks it before it starts: near throttling or already throttling means it stands down with a logged reason rather than hashing through the cliff.
+  - ✅ **Every long job the phase names asks the same question.** `com.prism.core.LongJobGate` is one refusal (`throttling`, then `nearThrottle`) returning a sentence, and each job checks it where it starts: `MiningService` (which also keeps its headset rule), `NoraService`'s training branch, `AetherService`'s training branch, `QuantizationService`, `VideoCraftService` and `CompressionJobs.start`. Each refuses with a logged reason and tells the screen that asked: Nora's and Aether's training logs finish with the reason, quantisation publishes it as its `error`/`note`, VideoCraft publishes it on its run state, and drive compression returns it to the caller the way its other refusals already did. No job starts on a device that is already hot.
+- ✅ **Defaults on a headset: mining is off.** `MiningService` refuses to start on a headset unless `mining_on_headset` was explicitly turned on, and the Settings switch says why (frame budget and battery). Mining remains available everywhere else.
+  - ✅ **The server role's battery warning is written**, in the one place the role is switched on: `SettingsActivity.vpnServerActionRow` adds a warning on a headset, before the role is enabled rather than after — that a VPN server keeps the radio and the tunnel up for as long as it is on, that a headset runs on a battery, and that it should be on the charger while serving. The row is the same screen the VR stage shows in a panel, so the warning is where the decision is made.
+- ✅ **Accessibility switches, read where the behaviour happens** (`VrComfort`, one `SettingItem.Custom` card in Settings):
+  - **One hand** — `VrPointer` skips the left controller and hand; typing still sees both.
+  - **Seated** — `nativeSeated` lowers the arc from 1.45 m to 1.18 m.
+  - **Reduced motion** — the carousel snaps to the renderer's own slot step (`VrPanels.snapCarousel`) instead of stopping askew; there is no animated drift to keep, so this is the whole of it.
+  - **Hold to select** — a page press must be held 600 ms before the DOWN is dispatched; keys, bars and the Writer bubble deliberately stay instant.
+  - ✅ **Captions** are already Prism's (Whisper), and the VR stage shares them.
+  - ✅ **High-contrast panels** — `VrLegibility.applyHighContrast` runs when a panel opens: every line goes to the theme's own primary text colour at full opacity and 12% larger. It walks the page's `View` tree, so it works on the compositor path as well as the eye-buffer fallback (a shader tint would only have touched the latter).
 
 **Done when:** a mixed session (browser, video, chess, AI chat) holds frame rate for an hour without thermal shutdown on a Quest 3S.
+
+- 🟡 **Not measured on a headset.** Everything above is built, compiles into the APK, and the runtime accepted the extension group on the last run that had a device attached; an hour of a worn headset is the only test that answers the done-when, and no headset has been reachable since. The instrumentation for that hour is in place — the loop logs fps, frame count and the refresh rate it was given every two seconds, and the governor logs its thermal status and whether background work is allowed — so the test is a log read rather than a new build.
 
 ### Phase 8 — Passthrough, scene understanding and anchors
 
@@ -162,13 +244,35 @@ Hands (pinch to select, poke to press), controllers (a ray with a trigger), gaze
 
 **Builds on:** [GeoTagArRenderer.kt](app/src/main/java/com/prism/launcher/minigames/GeoTagArRenderer.kt), `GeoTagGeometry.kt` (the plane hit-testing and placement logic, written against ARCore), and `GeoTagStore.kt`.
 
+**Where it stands:** passthrough, the room's planes, a persisted anchor, first-run room setup and windows that rest on the planes they are put down on are all implemented end to end; what is missing is a scanned room to watch them work in.
+
 **Work:**
-- Passthrough is on by default, with a toggle to the theme's virtual room.
-- Scene understanding uses the runtime's planes and meshes (Meta's scene API, Android XR's plane tracking, `XR_FB_scene`/`XR_ANDROID_trackables`). Prism keeps one internal plane model, the one GeoTag already uses, so features do not care which runtime found the desk.
-- Spatial anchors (persistent) for workspaces, the desk and pinboard, and GeoTag art.
-- Room setup on first run: "This is my desk" and "This is my wall".
+- ✅ **Passthrough is on by default, with a toggle to the theme's virtual room.**
+  - `XR_FB_passthrough` is requested as its own optional extension in the instance attempt chain, so a runtime that refuses it still starts and simply keeps the virtual room. `nativePassthrough` creates the feature and a reconstruction layer lazily, resumes both, and returns whether the runtime accepted them.
+  - The frame is submitted with `XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND` and the passthrough layer beneath the projection layer and the panel quads.
+  - With it on, the eye buffer is cleared transparent and the sky, the city and her avatar are not drawn (`prismworld::passthroughActive`): drawing them would paint over the room the user is in. Off restores the previous frame exactly — opaque blend, the theme's room.
+  - Settings has a **Passthrough** switch; the stage applies it at start and live, from the same once-a-second tick as the comfort flags.
+  - ✅ **Seen on a Quest 3S.** For a while every session on the device started in the theme's virtual room, because the runtime refused `XR_FB_passthrough` at instance creation ("no support found for requested extension: XR_FB_passthrough") and the retry chain dropped it. That reads as "this headset does not do passthrough" and it is wrong: Horizon OS lends the cameras to an app only when the APK declares `<uses-feature android:name="com.oculus.feature.PASSTHROUGH" android:required="false" />`, which `app/src/vr/AndroidManifest.xml` now does. With it declared the refusal is gone from the log and the stage reaches `passthrough on: the room is real`, so the layer, the alpha blend and the transparent clear are all in force.
+- ✅ **Scene understanding**, as planes with one internal model. `XR_FB_spatial_entity`, `XR_FB_spatial_entity_query`, `XR_FB_spatial_entity_storage` and `XR_FB_scene` are requested as one optional group; a headset that refuses it keeps Phase 6's stage-space workspace.
+  - `nativeSceneQuery` asks for every entity with a `BOUNDED_2D` component, the results arrive as `XR_TYPE_EVENT_DATA_SPACE_QUERY_RESULTS_AVAILABLE_FB`, and `collectPlanes` turns each into one `ScenePlane`: centre and orientation from `xrLocateSpace` in the stage, size from `xrGetSpaceBoundingBox2DFB`, and the plane kind from the normal being vertical (a surface to put things on) or horizontal (a wall).
+  - ✅ **A `LOAD` query has to say where it loads from.** Without an `XrSpaceStorageLocationFilterInfoFB` chained into the component filter, Horizon OS rejects the whole query as malformed: the log said `xrQuerySpacesFB(planes) refused (-1)` (`XR_ERROR_VALIDATION_FAILURE`) on every session. With `XR_SPACE_STORAGE_LOCATION_LOCAL_FB` chained, the call is accepted and the stage logs `looking for the room's planes`, then `N planes in the room` once the room has been scanned.
+  - `xrGetSpaceSemanticLabelsFB` reads the runtime's own label, so a desk reads as a desk when the room has been scanned.
+  - `VrRoom` is the Kotlin side: `planes()`, a `bestDesk()` that prefers a flat surface between knee and chest height, and a `bestWall()` that prefers area. This is the "one internal plane model" the phase asks for, and GeoTag's ARCore model is untouched — it still owns its own AR session.
+- ✅ **Spatial anchors** for the workspace and the desk. `nativeRoomAnchorCreate` creates an `XrSpatialAnchorFB` at a pose in the stage, enables its `STORABLE` component, and `xrSaveSpaceFB` persists it locally with indefinite persistence; the UUID is written into the profile from the stage's once-a-second tick, so it is only recorded once the runtime has actually saved it.
+  - On the next launch `nativeRoomAnchorRestore` asks for that UUID with a `XrSpaceUuidFilterInfoFB` query; the queried entity is the anchor, so its space becomes the room's frame.
+  - The frame loop locates the anchor in the stage every frame and hands it to `prismworld::setRoomFrame`, which multiplies every panel's model matrix by it. A re-centre, or the runtime re-localising the room mid-session, therefore moves the arrangement with the room instead of leaving it behind — the thing Phase 6 could not do. The anchor's rotation is a yaw only: a desk has a direction, not a tilt, and panels that leaned with a table would be unreadable.
+  - Anchored, the arc stands 0.62 m in front of the anchor and 0.34 m above it, which is a desk's scale rather than a room's. `nativeRoomAnchorForget` drops the space and puts the arrangement back in stage space.
+  - GeoTag's art is not anchored: it is ARCore's own session on the phone, with its own anchors, and moving it onto the headset's runtime is a separate piece of work rather than a line in this phase.
+- ✅ **Panels are drawn in every scene, passthrough included.** `prism_xr`'s frame only called `prismworld::drawPanels` inside the city branch, so in the theme's room — and in the real room through passthrough — a page (and the Writer bubble, which is a tool panel like any other) was placed, hit-testable and invisible. The city was the only place a panel existed to be seen. The call now sits outside the scene branch: sky and avatar stay city-only, pages do not.
+- ✅ **Room setup on first run.** `VrRoomSetupView` is a panel (not a page, so it takes no slot): it lists the planes the room has with their size and distance, marks the likeliest desk, and puts a button on each — "This is my desk" for that surface, "This is my wall" for a wall — plus "Look for surfaces again", "Forget this room" and Done. Pressing one anchors the workspace to that plane, with the yaw chosen so the panels sit between the plane and the user.
+  - The stage opens it by itself on a first run, before anything is anchored, and Settings → Prism VR → **Set up my room** opens it whenever the user wants to change or forget the surface (launching `VrActivity` with `EXTRA_ROOM_SETUP`). Closing it once is enough — a later launch does not ask again — so a headset without room understanding is told once rather than every time.
+  - A headset with no scene understanding is told so in the panel after a few retries, rather than shown an empty list that looks like a bug, and the arrangement simply stays in stage space.
+- ✅ **Windows rest on the room** (the "panels snap to real surfaces" that Phase 6 deferred here). `VrPanels.snapToSurfaces()` runs once when a drag ends, through `VrPointer`'s release path: a window whose underside is within 10 cm of a detected surface, and whose footprint is over it, has its height set so it stands on that surface and its position clamped to stay on it. The yaw is kept — a window turned to face the user is the arrangement they asked for. A stage with no scanned room has no planes and the call does nothing, which is the honest answer rather than a guess.
+  - `collectPlanes` says which of the two states a room is in: `N planes in the room`, or `no planes in the room yet: this space has not been scanned (Space Setup)`. The old silence looked identical to a broken query.
 
 **Done when:** the desk snaps to a real table in under ten seconds and is still there the next day.
+
+- 🟡 **Not demonstrated end to end.** Passthrough is now observed on a worn headset and the plane query is accepted there, but the surface the stage was tested on has no scanned room (no Space Setup), so no `BOUNDED_2D` entities come back and "the desk snaps to a real table in under ten seconds and is still there the next day" is still a sentence only a scanned room can answer. With one: open the stage with passthrough on, expect `looking for the room's planes` → `N planes in the room`, press "This is my desk", then `anchoring the room at …` → `the room has an anchor` → `the room's anchor is saved; it will be there next time`; relaunch and expect `looking for the room's saved anchor` → `the room's desk is back where it was`.
 
 ---
 
@@ -180,19 +284,28 @@ Hands (pinch to select, poke to press), controllers (a ray with a trigger), gaze
 
 **Builds on:** [PrismThemes.kt](core/src/main/kotlin/com/prism/launcher/theme/PrismThemes.kt) (`PrismThemeSpec`, `ThemeModeSpec`, palette, shape, density, edge effects and backdrops), [ThemeXml.kt](core/src/main/kotlin/com/prism/launcher/theme/ThemeXml.kt) (the portable layout tree), `AndroidThemeRenderer.kt`, `ThemeSkin.kt`, `ThemeEditorActivity.kt` and `ThemeDrawables.kt`.
 
+**Where it stands:** the block, its portability, the panel shading, the panel geometry, the sounds, the room and the editor tab are built and the APK is green on both flavours. The one thing a theme still cannot do is furnish Phase 10's Room, because that space does not exist yet — everything Phase 9 promised to describe, it describes and the headset draws.
+
 **Work:**
-- **`vr` block:** add an optional block to `PrismThemeSpec`:
-  - A material per role (surface, card, button, field, chrome), each from `paper`, `card-stock`, `matte-plastic`, `brushed-metal`, `glass`, `felt`, `wood` or `stone`, with roughness and tint.
-  - Thickness in mm per role.
-  - Corner bevel.
-  - Contact-shadow strength.
-  - Sounds per interaction (press, release, drop, open, close), named synthesis presets in the `PaperAudio` style.
-  - The environment (virtual room preset) and the lighting preset.
-- **ThemeXml primitives** (`card`, `button`, `field`, `row`, `column`) take optional `material`, `depth` and `press` attributes. On a phone they are ignored. On a panel they become shading (bevel, inner shadow), and in the Room they become geometry.
-- **Flat themes:** a theme without a `vr` block (xOS, Aurora, Fusion and every user theme today) renders as flat slates with Prism's neutral glass chrome. Nothing breaks, and the user's choice is respected.
-- **Theme editor:** gains a VR tab that edits the `vr` block, with a live 3D preview on the headset or a rotating preview on the phone and desktop. Themes stay portable files that move with the profile.
+- ✅ **`vr` block:** an optional [ThemeVrSpec](core/src/main/kotlin/com/prism/launcher/theme/ThemeVr.kt) on `PrismThemeSpec`. Absent from a theme's JSON when it is null, so a flat theme's file is byte-identical to what a pre-Phase-9 build wrote.
+  - ✅ A material per role (surface, card, button, field, chrome), each from `paper`, `card-stock`, `matte-plastic`, `brushed-metal`, `glass`, `felt`, `wood` or `stone`, with roughness and tint. `VrFinishes` owns each finish's physical defaults (roughness, thickness, sheen, bevel, its voice), so naming a finish and nothing else is already a complete answer.
+  - ✅ Thickness in mm per role.
+  - ✅ Corner bevel, in millimetres, scaled by the finish's own softness.
+  - ✅ Contact-shadow strength, 0 to 1.
+  - ✅ Sounds per interaction (press, release, drop, open, close) as named presets (`paper-rustle`, `felt-thud`, `wood-knock`, `metal-click`, `glass-tap`, `soft-tick`) synthesised by `PaperAudio.material` in its own style, and played by `ThemeVrSounds` from the pointer's press/release, a window being put down, and a panel opening or closing.
+  - ✅ The environment (five virtual room presets) and the lighting preset (five), resolved to eleven numbers by `VrRoomMoods.mood` and applied by `nativeRoomMood` to the room's clear colour and its key light.
+- ✅ **ThemeXml primitives** (`card`, `button`, `field`, `row`, `column`) take optional `material`, `depth` and `press` attributes (`ThemeXml.materialOf` / `depthMm` / `pressOf`, also on `ThemeNode`). On a phone they are ignored — `AndroidThemeRenderer.vrMaterials` is false there and the attributes are never read. On a panel they become a bevel and an inner shadow (`VrBevelDrawable`), and the panel as a whole is wrapped in the theme's material (`VrMaterialFrame`: bevel, inner shadow, contact shadow, corner radius, and a press that dims). ✅ **In the headset they are geometry.** A panel is a slab: `prismworld::setPanelMaterial` takes the surface role's thickness and tint (resolved in `VrActivity.applyThemeRoom` from the finish, so a theme edit never needs a native rebuild), and `drawSlabRim` builds the four edges of the box between the matte and the page out of the panel's own basis, shaded left/right 0.82, bottom 0.62 and top 1.25 of the rim colour. They are edge-on from the front and a real border from the side, which is what thickness means on a thing you look at from an angle. Phase 10's Room is still the place a theme will put *furniture*; this is the half of the sentence that does not need it.
+  - ✅ **`press` is a sound, and it is heard.** The attribute was parsed onto `ThemeNode.pressSound` and never played: a card that said `press="felt-thud"` was a card with a silent edge. `AndroidThemeRenderer.applyMaterial` now attaches the press to the primitive itself, through `ThemeVrSounds.playPreset` (which refuses an unknown preset rather than throwing), and dims it by 3% while held. It is the per-primitive voice the phase's sentence promised, distinct from the panel's own five moments.
+  - ✅ **Millimetres are millimetres on the glass.** `AndroidThemeRenderer.vrPixelsPerMetre` existed and was never written, so a primitive's `depth="1.2"` was read as 1.2 dp at the *phone's* density. A panel now publishes its own pixels-per-metre for the duration of the build (as it already did for `vrMaterials`) and `VrBevelDrawable` uses it, with dp as the fallback for a preview outside a panel. The same layout file therefore has the same bevel in the editor's preview and on a 1.3x supersampled panel.
+  - ✅ **Tool panels are material too.** The room-setup and controller-map panels were framed in the theme's chrome but their own primitives were built with the material switch off, so the chrome had a bevel and nothing inside it did. `VrToolPanel` now sets `vrMaterials` and its pixels-per-metre around `buildView`, which is the same treatment a page gets.
+- ✅ **Flat themes:** a theme without a `vr` block (xOS, Aurora, Fusion and every user theme today) renders as flat slates with Prism's neutral glass chrome — no frame is built, no bevel is drawn and nothing is played, because there is no material to draw or hear. Nothing breaks, and the user's choice is respected.
+- ✅ **Theme editor:** a VR tab that edits the `vr` block — a rotating preview (`VrThemePreviewView`) built from the headset's own spec, materials per role, thickness per role, bevel, contact shadow, sounds per moment, environment and lighting, plus "Preview in VR", which saves and opens the stage. Themes stay portable files that move with the profile.
 
 **Done when:** one theme file renders on a phone (2D), on the desktop (Compose) and in the headset (3D), and the three agree.
+
+- ✅ **On a phone**, the same file renders exactly as before: the `vr` block is inert, and the material attributes are not read at all.
+- ✅ **In the headset**, the theme's material is what the panels are made of, and its environment and lighting are what the room is.
+- ✅ **On the desktop (Compose)** the third renderer exists and reads the same file: `desktop/ui/DesktopThemes.kt` drives its theme picker from the same `PrismThemes` store and `PrismThemeSpec` in `core`, and draws each theme's palette, shape and density with `ThemeMiniature(theme, mode)`. The two flat renderers agree because there is no second model to disagree with, and the `vr` block — a thing a flat surface cannot show — is inert there by design, exactly as it is on a phone. What the desktop does not render is the 3D half; that is the headset's, above.
 
 ### Phase 10 — The built-in theme: "Workshop"
 
@@ -203,13 +316,31 @@ Hands (pinch to select, poke to press), controllers (a ray with a trigger), gaze
 - The PBR material set in `ZombieKit.kt` (`PbrSet`, `Material`).
 - `PaperAudio.kt` and `MinigameSfx.kt` for synthesised sound.
 
+**Where it stands:** Workshop ships as Prism's eleventh built-in theme and as the VR stage's default. It is one portable theme file — palette, layouts, and a `vr` block that names every material, thickness, sound, the room and the control style — so the phone, the desktop and the headset all read the same thing and a user can copy it. Everything this phase lists is implemented and the APK is green; what has not happened yet is seeing it on a worn headset, which is charging.
+
 **Work:**
-- **Materials:** matte card stock for panels, felt for the desk surface, and brushed aluminium for controls. Buttons are low-profile keys with a 2 mm travel and a click. Toggles are real rocker switches, and sliders are faders.
-- **Generated, not shipped:** materials are generated procedurally at first run, as Zombies' and Echo's assets are, so the APK does not grow by hundreds of megabytes.
-- **Virtual room:** a workshop with daylight through a window, for passthrough-off use. It is optional and lightweight.
-- **Palette:** taken from the user's chosen accent, so Workshop still feels like *their* Prism.
+- ✅ **Materials:** matte card stock for panels, felt for the desk surface, and brushed aluminium for controls.
+  - ✅ `BuiltInThemes.workshop()` names the whole language: `card-stock` for the surface, cards and fields (paper for a field), `brushed-metal` for buttons and chrome, and a new `desk` role in `felt`. A theme that sets the desk role gets its colour in the room; one that does not keeps the room's own wood.
+  - ✅ Thickness is part of the same block: 1.8 mm of card stock for a page, 1.2 mm for a card, 2 mm for a key, 2.4 mm of aluminium for chrome and 3 mm of felt on the bench. `setPanelMaterial` already turns the surface role into the slab's rim, so a Workshop page is thicker than a Fusion slate by the theme's own number.
+  - ✅ **Buttons are low-profile keys with a 2 mm travel and a click.** `VrWorkshopControls` skins the real widgets on every panel Workshop opens: a `Button` gets a key cap drawn into the panel at the theme's own scale, pressing it moves the cap down by exactly 2 mm of the glass (`renderDensity / 25.4` px per millimetre) and plays `metal-click` through `ThemeVrSounds`, releasing plays `soft-tick` and lifts it. The page's click listener is untouched — the touch listener returns false, so a key still does what its page says.
+  - ✅ **Toggles are real rocker switches.** A `CompoundButton` has its thumb and track replaced with a brushed cap in a sunken groove (`VrRockerThumbDrawable` / `VrRockerTrackDrawable`), and a control that exposes no thumb (a checkbox) falls back to a single rocker glyph that moves its cap to the side it is switched to.
+  - ✅ **Sliders are faders.** A `SeekBar` gets a groove with a filled run and a tick every fifth of the way, and a brushed cap (`VrFaderTrackDrawable` / `VrFaderCapDrawable`) whose width is 3.2 mm of the panel.
+  - ✅ The style is a theme value, `ThemeVrSpec.controls` (`flat` or `workshop`), not a hard-coded Workshop special case: the theme editor's VR tab has a **Control style** selector, and every theme written before this reads as `flat` and is skinned by nothing.
+- ✅ **Generated, not shipped:** materials are generated procedurally at first run, as Zombies' and Echo's assets are, so the APK does not grow by hundreds of megabytes.
+  - ✅ `WorkshopTextures` synthesises a 256-square tile per finish — short-fibre card stock, felt nap, long brushed-metal streaks, matte plastic, fine paper — writes each to `files/workshop/<finish>.png` the first time it is needed and decodes the cached file on every later run. The tiles are greyscale and multiplied under the page at about 6%, so they give a surface a grain without touching the page's contrast.
+  - ✅ The tile is used twice: as the panel's own grain in `VrMaterialOverlay` (a `BitmapShader` in multiply, built once per panel) and as the base of the key, rocker and fader drawables, so the material is one thing across the slab, the frame and the controls.
+- ✅ **Virtual room:** a workshop with daylight through a window, for passthrough-off use. It is optional and lightweight.
+  - ✅ A fifth-theme environment, `VR_ENV_WORKSHOP`, whose backdrop and sun come from the existing `VrRoomMoods` table: a warm clear colour, a strong key and a modest fill. `Workshop` pairs it with the `morning` light, which is the preset with the lowest sun and the warmest tint — the direction a window's light actually comes from.
+  - ✅ In the headset the room is still the stage's own box, plus one extra batch of geometry drawn only when the theme's environment is the workshop and passthrough is off: a 2.6 × 1.5 m window on the back wall with a frame, jamb, mullion and transom, the quadrilateral of daylight it throws on the floor, the theme's felt on the bench top and a felt mat where a maker stands. No textures, no extra shader — the same program, the same two lights, one more draw call. A theme on any other environment draws none of it and looks exactly as it did before.
+- ✅ **Palette:** taken from the user's chosen accent, so Workshop still feels like *their* Prism.
+  - ✅ `PrismThemes.stageTheme()` rebuilds Workshop with the accent and counter-accent of the theme the user actually selected, so an amber Prism gets brass keys and a cyan one gets cyan. Nothing else in the material language changes: the bench is still felt and the pages are still card stock.
+- ✅ **The stage's default, and a live switch.** `PrismSettings.getVrThemeId()` defaults to `workshop`, so a headset with no VR theme chosen opens on the bench. `PrismThemes.select()` copies the picked theme into that id, which is what makes selecting Fusion in Themes mean Fusion in the headset; **Settings → Prism VR → VR theme** can point the stage back at Workshop, at any theme, or at *Follow my theme*.
+- ✅ **Without a restart.** `VrActivity` compares the stage theme's id and the store's revision once a second while it is up. On a change it re-sends the room mood and the panel material, which the renderer reads every frame, and rebuilds the arc's pages in place (`VrPanels.reopen()`): the Views are what bake a palette, so the page is rebuilt while the session, the anchor and the arrangement stay exactly where they were. Nothing on the phone restarts, and the headset stays in the same session.
+- ✅ **A flat theme stays flat.** Fusion has no `vr` block, so selecting it in the headset draws no material frame, no grain, no keys, rockers or faders, no workshop dressing and no room mood beyond the neutral one — the pages go back to flat slates with the theme's own glow, which is the switch the phase asks for.
 
 **Done when:** first launch on a headset is Workshop over passthrough, and switching to Fusion makes every object flat and glowing without a restart.
+
+- ✅ **Implemented, not yet watched.** The default id, the passthrough-first path, the live theme switch and the page rebuild are all in place and the APK builds; the headset was charging when this was written, so the sentence above has not been observed on a worn device. What to look for: open Prism VR with no VR theme chosen and expect `PrismVR: stage theme is now Workshop (workshop controls)` plus a room mood whose last field is `workshop 1`; switch to Fusion in Themes while the stage is up and expect the log line again with `flat controls`, the slab rim to thin to nothing and the keys to disappear.
 
 ### Phase 11 — The Room shell: the launcher as a place
 
@@ -571,11 +702,17 @@ Each phase lists the features in a domain. Everything works as a panel from Phas
 
 **Builds on:** [PrismKeyboardView.kt](app/src/main/java/com/prism/launcher/writer/PrismKeyboardView.kt), `KeyboardLayout.kt`, `SwipeDecoder.kt`, `Autocorrect.kt`, `WriterSuggestions.kt`, `WriterEmojiPanel.kt`, `WriterGifPanel.kt` and `WriterKeyboard.kt` (desktop).
 
+**Where it stands:** the keyboard object exists in the headset and is typed on by controllers and by several fingers at once. Glide, suggestions and the physical-keyboard passthrough are not built.
+
 **Work:**
-- **Poke typing:** a physical keyboard laid on the desk, built from `KeyboardLayout`'s key grid. Keys depress, and audio and haptics confirm each press.
-- **Ray glide:** drawing across the keys with a ray uses `SwipeDecoder` unchanged.
-- **Suggestions:** the strip floats above the keys. Emoji and GIF panels are trays.
-- **Physical keyboards:** a Bluetooth keyboard is detected and shown in passthrough, and the virtual keyboard steps aside.
+- ✅ **The keyboard object, in the headset.** `VrWriterKeyboard` is a real `View` on a panel: four rows with shift, space, comma, period, return, backspace and a dismiss key, themed from the active theme's palette (under xOS that is its grey tray, white rounded keys and blue return). `VrWriter` hangs it under the page whose field has focus and types into that field's own `Editable`. It is the object Phase 4 needed, because an `InputMethodService` cannot be raised over a page's `VirtualDisplay`.
+- 🟡 **Poke typing:** a physical keyboard laid on the desk, built from `KeyboardLayout`'s key grid. Keys depress, and audio and haptics confirm each press.
+  - A key lights while a finger is on it and fires on press. The layout is `VrWriterKeyboard`'s own (four rows, no number row or long-press accents), not `KeyboardLayout`'s grid, and there is no key-click audio or haptic yet.
+- ✅ **More than one finger.** Every fingertip within 38 mm of the key plane becomes its own pointer of a single `MotionEvent`, so a hand can hold several keys at once. This is the multi-finger typing a one-poke keyboard cannot do; the joints are the runtime's own hand tracking.
+- 🟡 **Ray glide:** drawing across the keys with a ray uses `SwipeDecoder` unchanged. Not built: the ray types by pressing keys, not by gliding over them.
+- 🟡 **Suggestions:** the strip floats above the keys. Emoji and GIF panels are trays. Not built in the headset; the phone's Writer has them.
+- ✅ **Physical keyboards:** a Bluetooth keyboard is detected and shown in passthrough, and the virtual keyboard steps aside.
+  - Half of it: `VrActivity.dispatchKeyEvent` sends every key to the page the ray is on, which is the focused field. The keyboard is not drawn in passthrough, and the Writer panel does not yet hide when one is paired.
 
 **Done when:** a paragraph can be typed by poke or glide at a usable speed, with autocorrect and suggestions.
 
@@ -627,10 +764,13 @@ Two things define the approach:
 
 ### Phase 35 — Stereo presentation modes
 
+**Where it stands:** Mode A is implemented for a stereoscopic wireless display — a linked device's screen becomes the whole headset frame, drawn per eye, with everything else out of it. Nothing has been seen on a headset yet, and Modes B and C are not started.
+
 **Work:**
-- **Mode A, the screen in space (default).** The app's surface is a quad or cylinder compositor layer at the profile's distance and size. Both eyes see it with correct parallax, so it is solid, sharp and comfortable. A 2D app needs nothing more to look like it belongs in VR.
-- **Mode B, theatre.** The same surface very large and curved, in the cinema environment, for video and games.
-- **Mode C, viewer split for phone headsets** (Cardboard-style viewers, where the phone *is* the display):
+- ✅ **Mode A, the screen in space (default).** The app's surface is a quad or cylinder compositor layer at the profile's distance and size. Both eyes see it with correct parallax, so it is solid, sharp and comfortable. A 2D app needs nothing more to look like it belongs in VR.
+- 🟡 **Mode B, theatre.** The same surface very large and curved, in the cinema environment, for video and games.
+  - The stereoscopic wireless display is already large: `drawRemote` sizes the surface to 52° horizontally and 48° vertically at 2 m, which is the full field of a Quest. It is flat, and there is no cinema environment around it — that is what is missing.
+- 🟡 **Mode C, viewer split for phone headsets** (Cardboard-style viewers, where the phone *is* the display):
   - Prism splits its own screen into two eye viewports.
   - Both halves show the same app surface, each rendered from its eye's position (the Mode A picture computed on the phone).
   - Lens correction: barrel distortion and chromatic-aberration correction per viewer profile (QR viewer parameters).
@@ -638,9 +778,12 @@ Two things define the approach:
   - Head tracking: the phone's rotation-vector sensor, rendered with low-persistence timing.
 
   This makes the phone flavor a VR device too.
-- **Recentering and comfort:** apply to all three, and the panel never follows the head.
+- 🟡 **Recentering and comfort:** apply to all three, and the panel never follows the head.
+  - The remote screen is placed in the stage space, so it never follows the head; there is no recentre gesture for it yet (Phase 6/11 own that).
 
 **Done when:** one app shows correctly in all three modes, and Mode C works in a standard viewer on a phone.
+
+- 🟡 **Mode A is built; the rest is not.** What is implemented, end to end: `PrismApp` hands a mirror marked `stereo` to `StereoViewer` instead of opening the flat receiver; `VrRemoteScreen` connects `MirrorStreamClient`, decodes each JPEG and queues RGBA; `VrWorld.nativeRemoteActive(true)` makes `renderEye` skip the room, the city and the panels entirely and clear to near-black; and `drawRemote` draws the far screen once per eye through that eye's own view-projection, so the plane has real parallax instead of two pasted copies. Prism's own panels are hidden for the duration, which is what stops the "split page with the launcher still visible" the old flat receiver produced. Not verified on hardware, and Modes B and C are untouched.
 
 ### Phase 36 — Input translation
 
@@ -722,6 +865,170 @@ For games that render real 3D scenes with OpenGL ES or Vulkan, Prism can produce
 
 ---
 
+## Part E — The long horizon
+
+These two phases are deliberately beyond the shipping plan. They reuse the stage, the mesh and Aether rather than
+adding a second product, and each is written so it can ship in slices.
+
+### Phase 41 — The OASIS: a planet-scale mesh universe
+
+**Goal:** the stage stops being a room and becomes a world. Every Prism that joins a meshnet gets a planet of its
+own; every mesh server is a star system; the server directories the mesh already phones home to become the map that
+lets people find each other, travel, and publish the games they make. Ready Player One's OASIS is the reference, not
+the specification: the point is one persistent, shared, user-authored place that a headset can enter.
+
+**Builds on:** [AetherCity.kt](app/src/main/java/com/prism/launcher/aether/AetherCity.kt), [CityGen.kt](core/src/main/kotlin/com/prism/launcher/aether/look/CityGen.kt)
+and the `aether/look` catalogue (the infinite city already streams in chunks with LOD, PBR materials and a day/night
+sky); the MeshCraft engine (`core/src/main/kotlin/com/prism/launcher/meshcraft/`) for mesh, texture and shader
+upscaling; `MeshTransport` / `PrismMeshService` for discovery and links; the mesh directories and P2P DNS
+(Phase 20); `GameCraft`, `GameHost`, `PluginPages` and the page catalogue for user games; and Phases 5–10 for the
+stage, panels and materials.
+
+**Where it stands:** not started. The pieces it needs are in the tree — Aether's city generator, MeshCraft's three
+upscalers, mesh discovery, the game host — but nothing joins them into a world, a scale model or a directory of
+systems.
+
+**Work:**
+
+- **Upscaling is on by default, for everything that enters the world.** The engine already has the three
+  upscalers and the procedural guarantees; this phase adds the model-backed variants and makes the whole
+  pipeline the world's import path rather than a page the user has to visit.
+  - Every mesh, texture set and shader that a place, an avatar or a user game brings in goes through
+    `MeshCraft`'s pipeline on first load: model-backed mesh refinement, model-backed texture upcycling, and
+    shader-family detection with a generated portable variant (the model writes the variant where one is
+    installed; the existing generator is the fallback). The procedural path stays the guaranteed fallback when no
+    model is installed or the device is over budget. Tab 2's arithmetic path stays as it is; the world path is
+    the one that prefers the AI models, and the models ship with Prism rather than being an optional download the
+    world waits for.
+  - Budgets are part of the contract, not a later optimisation: 1.2 M triangles per place, 4096 px textures per
+    set (8192 px for a hero asset), a hard shader-variant cap, and a decimated copy for anything the stage draws at
+    distance. A world asset that exceeds budget is reduced deterministically, so two clients see the same thing.
+  - Results are content-addressed and cached on disk and on the mesh, keyed by source hash plus upscaler version.
+    One client upscaling a tree is what every other client in that system downloads; a client without the model
+    produces the procedural result and marks it as such rather than looking broken.
+- **Planet scale.** Aether's city generator is lifted from a city to a planet.
+  - **One unit is one metre at the player.** The world uses a floating origin: the render origin rebases to the
+    player's cell, and every transform is stored relative to that origin, so 6,371 km of planet does not cost
+    float precision where the user is standing.
+  - **Quadtree cells, not a single mesh.** The city's chunk streamer becomes a planet quadtree: a cube-sphere of
+    cells, each subdivided by distance and refined to the same LOD rules, with biome, climate, coastline and
+    population fields derived from the cell's coordinates. The existing city modules are the near-field detail
+    layer; procedural massing handles everything past the horizon.
+  - **Sky, atmosphere and water.** The photographed sky becomes an atmosphere model with a sun, a moon and a star
+    field; oceans get a real surface at sea level; weather is a per-cell field, not a global switch. The stage's
+    comfort rules still win: no forced locomotion, and the horizon is drawn at a scale that does not make people
+    sick.
+- **The mesh is the map.** The topology is the world model, and it is the whole trick.
+  - **A client is a planet.** Any Prism connected to a meshnet — client, server, bridge or relay — contributes its
+    own planet. Its seed comes from its identity key, so the planet is the same for everyone who visits and can be
+    regenerated from the key alone; the owner's mesh presence is what makes it reachable.
+  - **A server is a star system.** A device that takes the server role hosts a system: a star, its planets, and the
+    orbits and links between them. Clients attached to it appear as worlds in that system; a client that moves to
+    another server moves to another system, with its planet and its published places intact.
+  - **Directories are the phonebook.** The server directory a Prism already announces to (the endpoint that lets
+    headset, phone and desktop find servers without manual addresses) becomes the discovery service. Records are
+    signed and contain the system id, public key, endpoints, planet list, capacity, protocol version and a
+    heartbeat. A directory can be run by anyone; one **Freebuff-hosted directory is baked into the APK** as the
+    default, so a fresh install can find public systems with no configuration, and Settings offers a private
+    directory instead. P2P DNS and cached records keep discovery working when the directory is unreachable.
+  - **Trust is per system.** A system's key signs its record and its handoff tickets; a client shows the key
+    fingerprint before a first visit, and a visited system is remembered. A relay or bridge can carry the link but
+    cannot impersonate a system it does not hold the key for.
+- **Travel.** A star map built from the directory: the current system, its planets, and the systems this device
+  has visited or been invited to.
+  - Selecting a world opens a signed handoff: the destination issues a ticket, the client presents it, and the
+    stage rebuilds its world at the destination while keeping the session, the panels and the avatar.
+  - What travels is explicit: avatar and appearance, inventory the user chooses to carry, the active place, and
+    chat presence. Wallet keys, local files and camera/microphone streams never travel without a separate, visible
+    consent; a system cannot pull them.
+  - Systems are sharded by interest: the stage subscribes only to players, places and events within its cell and
+    its neighbours, and a busy system runs several instances behind one directory record.
+- **People make the games.** A world is only an OASIS if its inhabitants can build in it.
+  - `GameCraft` projects and `PluginPages` become **places**: a planet owner (or a system operator) publishes a
+    place with a name, a spawn point, an asset budget and permissions (private, friends, system, public). The
+    existing game host and virtualization work is the runtime; no new native loader is added for this.
+  - A place's assets go through the same upscaling and budget pipeline as the world, and a place that fails its
+    budget is refused at publish time with the numbers, rather than at visit time.
+  - Publishing is signed by the author, versioned, and reviewable: the directory can label a place, a system can
+    delist one, and a client can always see who authored what. Scripts and tools stay inside the existing
+    sandbox and agentic permission model.
+- **Presence.** Aether's avatar, nameplates, spatial voice and the full-body rig from Phase 42 are what other
+  people see; a client without full-body tracking sends an inferred pose rather than a T-pose. Friends, party and
+  invites ride the existing social and mesh presence rather than a second account system.
+
+**Done when:** two Prism installs on one meshnet each see their own planet and the other's; a third device takes the
+server role and its system appears in the baked-in directory without anyone typing an address; a user travels from
+their planet to that system's planet, and back, without restarting the stage; a `GameCraft` place published on one
+planet is visited and played by a second person; and every asset in that trip was upscaled by default, with the
+procedural fallback visibly used on a device where the upscaler model cannot run.
+
+### Phase 42 — Full-body tracking from a phone, or from controllers on the legs
+
+**Goal:** the avatar has legs the user did not have to buy trackers for. If a phone with Prism on it is on the same
+meshnet, it can watch the user and send the lower body to the headset. If there is no phone, or the user does not
+want a camera pointed at them, two controllers strapped near the knees or upper calves — plus hand tracking — are
+enough to approximate the same rig.
+
+**Builds on:** `VrActivity` and `VrPointer` (stage input and pose), `AetherSenseCapture` and `AetherPerception`
+(camera and microphone frames already stream into Aether's live senses), `MeshTransport` / `PrismMeshService` (the
+mesh link and its sealed channel), the existing on-device pose model path (MediaPipe Pose, verified per runtime as
+Appendix A requires), and the OpenXR body-tracking extensions where the runtime offers them.
+
+**Where it stands:** not started. Hand tracking, controller poses and the stage's head pose exist; nothing fuses
+them into a body, and no phone sends pose data.
+
+**Work:**
+
+- **The phone as a tracker.** A dedicated mode in Prism, started from the headset, with a setup flow rather than a
+  settings page.
+  - **Placement.** The phone stands vertically 1–2.5 m away, rear camera facing the user, with feet and head in
+    frame. The headset shows the phone's own preview (streamed low-resolution over the mesh) so the user can frame
+    themselves without taking the headset off, and the flow refuses to continue until the whole body and the floor
+    line are visible.
+  - **What it computes.** A 2D/3D pose pass (shoulders, hips, knees, ankles, feet, hands, head), camera intrinsics
+    from the phone's own calibration, a ground plane from foot contacts, and a facing direction from hip and
+    shoulder axes. From those it solves the user's pelvis, joint rotations and foot poses in the phone's frame, with
+    a confidence per joint. Nothing leaves the phone except the skeleton.
+  - **One frame for two devices.** The phone and headset do not share a tracker, so the transform between them is
+    estimated, not assumed: the user stands still and looks forward once, and the stage combines the phone's pelvis
+    estimate with the headset's head pose and an anthropometric model for the initial yaw and offset. The first
+    thirty seconds of walking refine it by fitting the two motion trajectories (Umeyama), and foot contacts plus the
+    headset's IMU keep it from drifting afterwards. A re-centre or a moved phone re-runs the fit in a few seconds.
+  - **Transport.** A compact packet per frame — joint positions and rotations, confidence, sequence number and both
+    clocks — over the sealed mesh channel at 60 Hz. The headset interpolates, extrapolates at most one frame, and
+    falls back to the last confident pose for a lost packet rather than snapping. A paired device is required; an
+    unpaired one cannot send pose data.
+  - **Privacy is a feature, not a footnote.** Frames are processed on the phone and dropped, never recorded, never
+    sent to the headset or the mesh. The headset shows a camera-in-use indicator for as long as the mode runs, and
+    stopping it stops the camera immediately.
+- **Controllers on the legs.** The no-camera path.
+  - **Placement and calibration.** The user straps each controller near a knee or upper calf (the flow says which
+    and warns about the strap), enters their height, and stands in an A-pose. Left and right are identified by grip
+    and pose, limb lengths are solved from the calibration pose, and the profile is stored per user. The flow
+    detects a controller that is on the wrong leg or loose enough to slide.
+  - **What the headset infers.** Controller pose plus the leg model gives the knee; a two-bone solve gives hip and
+    ankle; shin orientation plus a foot-plant test gives the foot; the headset and the hips give the torso. Hand
+    tracking supplies the arms while the controllers are on the legs, and the wrists fall back to an inferred pose
+    when hands are not tracked.
+  - **Fusion and failure.** Each joint has a source and a weight: phone > runtime body tracking > controllers >
+    inferred. Occlusion, a dead controller battery, or a phone that loses the feet drops that joint to the next
+    source with a short blend instead of a pop. Foot plant detection anchors the model to the floor, so walking in
+    place does not slide the avatar.
+- **The runtime's own body tracking, when it exists.** If the headset offers `XR_EXT_body_tracking` (or a vendor
+  equivalent), its joints are a third source, preferred for the joints it reports and blended with the other two
+  for the rest. A runtime without it loses nothing; the phone and controller paths are the baseline.
+- **The avatar contract.** One humanoid rig, one joint set, one packet format, whether the pose came from a phone,
+  two controllers or the runtime. The stage, the mirror and other players consume the same stream, so a place does
+  not need to know how a person is tracked.
+
+**Done when:** with a phone on the mesh, ten minutes of walking, crouching and turning keeps the avatar's feet on
+the floor without visible drift, and the phone-to-headset latency stays under one frame at 60 Hz; with two
+controllers strapped to the legs and no phone, walking in place, squatting and kicking are recognisably reproduced;
+switching between the two mid-session, or covering the phone's view, blends to the remaining source without the
+avatar popping; and no camera frame ever leaves the phone.
+
+---
+
 ## Appendix A — What a headset cannot do
 
 | Feature | Reason | What happens instead |
@@ -766,3 +1073,5 @@ Every feature area in the codebase, and the phase that brings it to VR:
 | Desktop interop: display, mirror, ADB bridge, profiles (desktop) | 32 |
 | Plugins and dynamic pages (`plugins`, `PluginPages`) | 33 |
 | Background services and notifications (VideoCraft, ImageCraft, quantisation, compression, mining, training) | 7, 12 |
+| Aether city, planet scale, star systems, directories, travel, user-authored places (`aether`, `aether/look`, `meshcraft`, `gamecraft`, `mesh`) | 41 |
+| Full-body tracking: phone camera tracker, controller-on-leg IK, runtime body tracking (`vr`, `aether` senses, `mesh`) | 42 |

@@ -450,7 +450,7 @@ class PodcastsPageView(context: Context) : FrameLayout(context) {
     private fun adjustFace(show: Podcast) {
         val hosts = show.cast
         if (hosts.size > 1) {
-            val popup = PopupMenu(context, this)
+            val popup = PopupMenu(com.prism.launcher.PrismDirection.wrap(context), this)
             hosts.forEachIndexed { i, m -> popup.menu.add(0, i, i, "Adjust " + m.name + "'s face") }
             popup.setOnMenuItemClickListener { item -> adjustFaceOf(show, hosts[item.itemId]); true }
             popup.show()
@@ -504,7 +504,7 @@ class PodcastsPageView(context: Context) : FrameLayout(context) {
 
     /** Long-press on a show: Edit or Delete. */
     private fun showMenu(anchor: View, show: Podcast) {
-        val popup = PopupMenu(context, anchor)
+        val popup = PopupMenu(com.prism.launcher.PrismDirection.wrap(context), anchor)
         popup.menu.add(0, 1, 0, "Edit")
         popup.menu.add(0, 2, 1, "Delete")
         popup.setOnMenuItemClickListener { item ->
@@ -1183,7 +1183,7 @@ class PodcastsPageView(context: Context) : FrameLayout(context) {
             expanded.visibility = View.VISIBLE
         }
         row.setOnLongClickListener { anchor ->
-            val popup = PopupMenu(context, anchor)
+            val popup = PopupMenu(com.prism.launcher.PrismDirection.wrap(context), anchor)
             popup.menu.add(0, 1, 0, "Recreate")
             popup.menu.add(0, 2, 1, "Delete")
             popup.setOnMenuItemClickListener { item ->
@@ -1210,7 +1210,7 @@ class PodcastsPageView(context: Context) : FrameLayout(context) {
     }
 
     private fun menu(anchor: View, show: Podcast) {
-        val popup = PopupMenu(context, anchor)
+        val popup = PopupMenu(com.prism.launcher.PrismDirection.wrap(context), anchor)
         val status = PodcastStudio.status(show.id)
         popup.menu.add(0, 4, 0, "Edit Podcast")
         popup.menu.add(0, 1, 0, "Make Next Episode")
@@ -1415,7 +1415,7 @@ class PodcastsPageView(context: Context) : FrameLayout(context) {
         })
     }
 
-    private fun spinner(options: List<String>, selected: Int, onSelect: (Int) -> Unit) = Spinner(context).apply {
+    private fun spinner(options: List<String>, selected: Int, onSelect: (Int) -> Unit) = com.prism.launcher.PrismSpinner(context).apply {
         adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, options)
         setSelection(selected.coerceIn(0, options.size - 1))
         onItemSelectedListener = object : AdapterView.OnItemSelectedListener {

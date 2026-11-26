@@ -25,8 +25,11 @@
 #include <cstdio>
 #endif
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -34,6 +37,11 @@
 #include <vector>
 
 #include "ggml-backend.h"
+// Internal headers: the Prism Swap pseudo-device needs the buffer-type/device/registry vtables
+// (no public-API equivalent) and the CPU backend's struct so it can report OUR device while still
+// executing all tensor math with ggml-cpu's own kernels.
+#include "ggml-backend-impl.h"
+#include "ggml-cpu.h"
 #include "stable-diffusion.h"
 
 #define SD_TAG "PrismDiffusion"
@@ -73,6 +81,242 @@ std::atomic<int> g_steps{0};
 /// checkpoint that fails to load got to.
 std::atomic<bool> g_verbose{false};
 
+// ── Prism Swap for video inference ─────────────────────────────────────────────────────────────
+//
+// A CPU-compute backend whose buffers come from Kotlin's Prism Swap mapping instead of anonymous
+// RAM. The same pattern gguf_bridge.cpp uses for text models: every byte of tensor math is still
+// ggml-cpu's own code; only the storage is different. This is separate from gguf_bridge's device
+// (a different name and registry) because its arena is empty during a video render -- and because
+// sd.cpp must resolve a device whose buffer type is the video arena, not Sam's.
+
+struct PrismVideoSwapArena {
+    uint8_t* base = nullptr;
+    size_t capacity = 0;
+    size_t used = 0;
+};
+
+PrismVideoSwapArena g_video_swap_arena;
+
+// The context cache remembers where its buffers live. A different arena means a different context.
+void* g_ctx_swap_base = nullptr;
+size_t g_ctx_swap_capacity = 0;
+
+// The arena the next context should be built on, set by nativeSetSwapBuffer before a render.
+// Separate from g_ctx_swap_* because the latter describes the context that EXISTS; this describes
+// the one the caller is asking for. Null means ordinary RAM.
+void* g_pending_swap_base = nullptr;
+size_t g_pending_swap_capacity = 0;
+
+ggml_backend_dev_t prism_real_cpu_device();
+
+/// Logged once per process: a phone that fell back has already lost the memory saving, and
+/// repeating the line for every buffer would bury the reason.
+bool g_video_swap_fallback_logged = false;
+
+/**
+ * A buffer for [size] bytes, in the arena when it fits and in ordinary RAM when it does not.
+ *
+ * NEVER RETURNS NULL, AND THAT IS THE CRASH FIX. ggml's graph allocator treats a null buffer as a
+ * programming error rather than a failed request: it aborts the process. This allocator was allowed
+ * to answer null when the bump pointer ran out, so a Wan 1.3B whose compute buffers came to more
+ * than the 1.9 GB mapping could stop the app dead the moment the first clip built its context --
+ * with no exception, no log line the caller could act on, and nothing to retry. The render now
+ * falls back to a real CPU buffer, which is exactly the allocation it would have made with Prism
+ * Swap switched off. Less memory is saved; the process survives to say so.
+ */
+ggml_backend_buffer_t prism_video_swap_alloc_buffer(ggml_backend_buffer_type_t buft, size_t size) {
+    if (g_video_swap_arena.base != nullptr) {
+        // 64-byte alignment matches ggml's own GGML_MEM_ALIGN/SIMD load-width expectations.
+        const size_t start = (g_video_swap_arena.used + 63) & ~static_cast<size_t>(63);
+        if (size <= g_video_swap_arena.capacity && start + size <= g_video_swap_arena.capacity) {
+            g_video_swap_arena.used = start + size;
+            ggml_backend_buffer_t buf =
+                ggml_backend_cpu_buffer_from_ptr(g_video_swap_arena.base + start, size);
+            // Re-tag so ggml_backend_buft_name()/is_host() report Prism Swap; the buffer's
+            // get/set/clear implementation remains ggml-cpu's own.
+            if (buf) buf->buft = buft;
+            return buf;
+        }
+        if (!g_video_swap_fallback_logged) {
+            const size_t used = g_video_swap_arena.used;
+            SD_LOGE(
+                "Video swap arena full: wanted %zu MB, %zu MB of %zu MB already used. "
+                "Allocating this buffer from ordinary RAM instead.",
+                size / (1024 * 1024),
+                used / (1024 * 1024),
+                g_video_swap_arena.capacity / (1024 * 1024));
+            g_video_swap_fallback_logged = true;
+        }
+    }
+
+    ggml_backend_dev_t cpu = prism_real_cpu_device();
+    if (cpu == nullptr) {
+        SD_LOGE("No CPU device for a %zu MB fallback buffer", size / (1024 * 1024));
+        return nullptr;
+    }
+    ggml_backend_buffer_type_t cpuBuft = ggml_backend_dev_buffer_type(cpu);
+    if (cpuBuft == nullptr) return nullptr;
+    return ggml_backend_buft_alloc_buffer(cpuBuft, size);
+}
+
+const char* prism_video_swap_buft_name(ggml_backend_buffer_type_t) { return "Prism Video Swap"; }
+size_t prism_video_swap_alignment(ggml_backend_buffer_type_t) { return 64; }
+bool prism_video_swap_is_host(ggml_backend_buffer_type_t) { return true; }
+
+ggml_backend_buffer_type_i g_prism_video_swap_buft_iface = {
+    /* .get_name       = */ prism_video_swap_buft_name,
+    /* .alloc_buffer   = */ prism_video_swap_alloc_buffer,
+    /* .get_alignment  = */ prism_video_swap_alignment,
+    /* .get_max_size   = */ nullptr,
+    /* .get_alloc_size = */ nullptr,
+    /* .is_host        = */ prism_video_swap_is_host,
+};
+
+ggml_backend_buffer_type g_prism_video_swap_buft = { g_prism_video_swap_buft_iface, nullptr, nullptr };
+
+const char* prism_video_swap_dev_name(ggml_backend_dev_t) { return "PrismVideoSwap"; }
+const char* prism_video_swap_dev_description(ggml_backend_dev_t) {
+    return "CPU compute, Prism Swap-backed inference buffers";
+}
+
+void prism_video_swap_memory(ggml_backend_dev_t, size_t* free, size_t* total) {
+    *free = g_video_swap_arena.capacity > g_video_swap_arena.used
+        ? g_video_swap_arena.capacity - g_video_swap_arena.used : 0;
+    *total = g_video_swap_arena.capacity;
+}
+
+enum ggml_backend_dev_type prism_video_swap_dev_type(ggml_backend_dev_t) {
+    return GGML_BACKEND_DEVICE_TYPE_CPU;
+}
+
+void prism_video_swap_get_props(ggml_backend_dev_t dev, ggml_backend_dev_props* props) {
+    props->name = prism_video_swap_dev_name(dev);
+    props->description = prism_video_swap_dev_description(dev);
+    prism_video_swap_memory(dev, &props->memory_free, &props->memory_total);
+    props->type = GGML_BACKEND_DEVICE_TYPE_CPU;
+    props->device_id = nullptr;
+    props->caps = { /* async */ false, /* host_buffer */ false, /* buffer_from_host_ptr */ true, /* events */ false };
+}
+
+// Defined below; the backend initializer needs its address to re-tag the CPU backend.
+ggml_backend_device g_prism_video_swap_device_storage;
+
+/**
+ * ggml-cpu's own device, found through the registry instead of by calling ggml_backend_cpu_init.
+ *
+ * WHY THE INDIRECTION. With GGML_BACKEND_DL the CPU backends are separate shared libraries that
+ * ggml dlopens and scores at startup (one per ARM feature set), so ggml_backend_cpu_init is not a
+ * symbol this library links against -- calling it fails to link with "undefined symbol". The
+ * registry also returns the variant scored for this phone's actual instruction set.
+ *
+ * LOOKED UP BY NAME, NOT BY TYPE. This file registers a pseudo-device that also reports
+ * GGML_BACKEND_DEVICE_TYPE_CPU, so a by-type lookup could hand back the swap device itself and
+ * recurse. `gguf_bridge.cpp` resolves the CPU backend the same way for text models.
+ */
+ggml_backend_dev_t prism_real_cpu_device() {
+    ggml_backend_reg_t cpu = ggml_backend_reg_by_name("CPU");
+    if (cpu == nullptr || ggml_backend_reg_dev_count(cpu) == 0) return nullptr;
+    return ggml_backend_reg_dev_get(cpu, 0);
+}
+
+ggml_backend_t prism_video_swap_init_backend(ggml_backend_dev_t, const char*) {
+    ggml_backend_dev_t cpu = prism_real_cpu_device();
+    if (cpu == nullptr) {
+        SD_LOGE("No CPU device in the ggml registry; video inference cannot use Prism Swap");
+        return nullptr;
+    }
+    ggml_backend_t backend = ggml_backend_dev_init(cpu, nullptr);
+    if (backend != nullptr) {
+        // THE IMPORTANT LINE: compute is ggml-cpu, but the backend reports THIS device so
+        // ggml_backend_get_default_buffer_type() (and therefore the scheduler's allocator) uses
+        // the Prism Swap buffer type below instead of anonymous CPU memory.
+        backend->device = &g_prism_video_swap_device_storage;
+    }
+    return backend;
+}
+
+ggml_backend_buffer_type_t prism_video_swap_get_buffer_type(ggml_backend_dev_t) {
+    return &g_prism_video_swap_buft;
+}
+
+bool prism_video_swap_supports_op(ggml_backend_dev_t, const ggml_tensor*) { return true; }
+
+bool prism_video_swap_supports_buft(ggml_backend_dev_t, ggml_backend_buffer_type_t buft) {
+    if (buft == &g_prism_video_swap_buft) return true;
+    // Checkpoints are mmap'd and arrive as a HOST buffer carrying ggml-cpu's own buffer type (see
+    // prism_video_swap_buffer_from_host_ptr below). Compute is ggml-cpu, so those are usable as
+    // they are; refusing them would make the scheduler copy gigabytes of weights into the arena,
+    // which is the one thing it must not do.
+    return ggml_backend_buft_is_host(buft);
+}
+
+/**
+ * Wraps a file mapping as a buffer without copying it into the swap arena.
+ *
+ * SD loads the transformer with `enable_mmap`, which asks the device to describe a buffer over
+ * the mapped file. Returning null here would make it fall back to allocating the weights from
+ * the arena -- several gigabytes into a 1.5 GB reservation -- and a 14B model would fail to load
+ * for exactly the reason the arena exists. Delegate to the real CPU device's host-pointer buffer:
+ * the bytes stay file-backed and evictable, while the arena is left for the transient tensors it
+ * was sized for.
+ */
+ggml_backend_buffer_t prism_video_swap_buffer_from_host_ptr(
+    ggml_backend_dev_t, void* ptr, size_t size, size_t max_tensor_size) {
+    ggml_backend_dev_t cpu = prism_real_cpu_device();
+    if (cpu == nullptr) return nullptr;
+    return ggml_backend_dev_buffer_from_host_ptr(cpu, ptr, size, max_tensor_size);
+}
+
+ggml_backend_device_i g_prism_video_swap_dev_iface = {
+    /* .get_name             = */ prism_video_swap_dev_name,
+    /* .get_description      = */ prism_video_swap_dev_description,
+    /* .get_memory           = */ prism_video_swap_memory,
+    /* .get_type             = */ prism_video_swap_dev_type,
+    /* .get_props            = */ prism_video_swap_get_props,
+    /* .init_backend         = */ prism_video_swap_init_backend,
+    /* .get_buffer_type      = */ prism_video_swap_get_buffer_type,
+    /* .get_host_buffer_type = */ nullptr,
+    /* .buffer_from_host_ptr = */ prism_video_swap_buffer_from_host_ptr,
+    /* .supports_op          = */ prism_video_swap_supports_op,
+    /* .supports_buft        = */ prism_video_swap_supports_buft,
+    /* .offload_op           = */ nullptr,
+    /* .event_new            = */ nullptr,
+    /* .event_free           = */ nullptr,
+    /* .event_synchronize    = */ nullptr,
+};
+
+const char* prism_video_swap_reg_name(ggml_backend_reg_t) { return "PrismVideoSwap"; }
+size_t prism_video_swap_reg_device_count(ggml_backend_reg_t) { return 1; }
+
+ggml_backend_dev_t prism_video_swap_reg_get_device(ggml_backend_reg_t, size_t) {
+    return &g_prism_video_swap_device_storage;
+}
+
+ggml_backend_reg_i g_prism_video_swap_reg_iface = {
+    /* .get_name         = */ prism_video_swap_reg_name,
+    /* .get_device_count = */ prism_video_swap_reg_device_count,
+    /* .get_device       = */ prism_video_swap_reg_get_device,
+    /* .get_proc_address = */ nullptr,
+};
+
+ggml_backend_reg g_prism_video_swap_reg;
+bool g_prism_video_swap_registered = false;
+
+void ensure_prism_video_swap_registered() {
+    if (g_prism_video_swap_registered) return;
+    g_prism_video_swap_reg.api_version = GGML_BACKEND_API_VERSION;
+    g_prism_video_swap_reg.iface = g_prism_video_swap_reg_iface;
+    g_prism_video_swap_reg.context = nullptr;
+
+    g_prism_video_swap_device_storage.iface = g_prism_video_swap_dev_iface;
+    g_prism_video_swap_device_storage.reg = &g_prism_video_swap_reg;
+    g_prism_video_swap_device_storage.context = nullptr;
+
+    ggml_backend_register(&g_prism_video_swap_reg);
+    g_prism_video_swap_registered = true;
+    SD_LOGI("Prism Swap video device registered");
+}
+
 void progressCallback(int step, int steps, float /*time*/, void * /*data*/) {
     g_step.store(step);
     g_steps.store(steps);
@@ -90,11 +334,19 @@ void freeContextLocked() {
         g_ctx = nullptr;
         g_ctx_path.clear();
         g_ctx_threads = 0;
+        g_ctx_swap_base = nullptr;
+        g_ctx_swap_capacity = 0;
+        g_video_swap_arena = {};
     }
 }
 /// Loads (or reuses) the context for [path]. Caller holds [g_mutex].
 sd_ctx_t *contextLocked(const std::string &path, int threads) {
-    if (g_ctx != nullptr && g_ctx_path == path && g_ctx_threads == threads) return g_ctx;
+    const bool useSwap = g_pending_swap_base != nullptr && g_pending_swap_capacity > 0;
+    if (g_ctx != nullptr && g_ctx_path == path && g_ctx_threads == threads &&
+        g_ctx_swap_base == g_pending_swap_base &&
+        g_ctx_swap_capacity == g_pending_swap_capacity) {
+        return g_ctx;
+    }
     freeContextLocked();
 
     sd_ctx_params_t params;
@@ -104,15 +356,37 @@ sd_ctx_t *contextLocked(const std::string &path, int threads) {
     // The checkpoint is read once and then kept; mmap keeps the initial read from doubling the
     // resident size, which on a phone with 8 GB is the difference between loading and being killed.
     params.enable_mmap = true;
-    // The accelerator, when one was asked for. Null means auto-fit, which is both the default and
-    // what a device that just lost its GPU device (a driver reset) will fall back to on the next
-    // load rather than being stuck on a name that no longer resolves.
-    if (!g_ctx_backend.empty()) params.backend = g_ctx_backend.c_str();
+    if (useSwap) {
+        // THE MEMORY RESCUE OUTRANKS THE ACCELERATOR. Mixing a swap-backed arena with GPU offload
+        // is the combination that ran out of memory, and the point of the arena is to keep the
+        // render alive rather than to make it fast.
+        ensure_prism_video_swap_registered();
+        g_video_swap_arena.base = static_cast<uint8_t*>(g_pending_swap_base);
+        g_video_swap_arena.capacity = g_pending_swap_capacity;
+        g_video_swap_arena.used = 0;
+        params.backend = "PrismVideoSwap";
+    } else if (!g_ctx_backend.empty()) {
+        // The accelerator, when one was asked for. Null means auto-fit, which is both the default
+        // and what a device that just lost its GPU device (a driver reset) will fall back to on the
+        // next load rather than being stuck on a name that no longer resolves.
+        params.backend = g_ctx_backend.c_str();
+    }
 
     SD_LOGI(
         "Loading %s (%d threads, backend %s)",
-        path.c_str(), params.n_threads, g_ctx_backend.empty() ? "auto" : g_ctx_backend.c_str());
+        path.c_str(), params.n_threads,
+        useSwap ? "Prism Swap" : (g_ctx_backend.empty() ? "auto" : g_ctx_backend.c_str()));
     g_ctx = new_sd_ctx(&params);
+    if (g_ctx == nullptr && useSwap) {
+        // A failed arena load must not lose the picture. Retry on ordinary RAM and say so; the
+        // caller still gets an image, just without the memory saving.
+        SD_LOGE("Prism Swap image load failed; retrying with ordinary CPU/RAM");
+        g_video_swap_arena = {};
+        g_pending_swap_base = nullptr;
+        g_pending_swap_capacity = 0;
+        params.backend = g_ctx_backend.empty() ? nullptr : g_ctx_backend.c_str();
+        g_ctx = new_sd_ctx(&params);
+    }
     if (g_ctx == nullptr) {
         // A backend that cannot be created is not a reason to lose the render: clear it and load
         // again the way auto-fit would.
@@ -134,6 +408,8 @@ sd_ctx_t *contextLocked(const std::string &path, int threads) {
     }
     g_ctx_path = path;
     g_ctx_threads = threads;
+    g_ctx_swap_base = useSwap ? g_pending_swap_base : nullptr;
+    g_ctx_swap_capacity = useSwap ? g_pending_swap_capacity : 0;
     SD_LOGI("Loaded %s (%s)", path.c_str(), sd_get_model_version_name(g_ctx));
     return g_ctx;
 }
@@ -166,7 +442,9 @@ extern "C" {
 JNIEXPORT jboolean JNICALL
 Java_com_prism_launcher_diffusion_StableDiffusion_nativeInit(JNIEnv * /*env*/, jclass /*clazz*/) {
     sd_set_log_callback(logCallback, nullptr);
-    sd_set_progress_callback(progressCallback, nullptr);
+    // Only the sampler's step/steps pair may drive the UI. The generic callback also receives VAE
+    // tiling counts (196 tiles for a 256x256 image), which made a four-step render read 196/196.
+    sd_set_sample_progress_callback(progressCallback, nullptr);
     SD_LOGI("stable-diffusion.cpp ready: %s", sd_get_system_info());
     // Said out loud once at startup, because "is the GPU even in this build" is otherwise a question
     // that can only be answered by reading a CMake file.
@@ -200,6 +478,41 @@ Java_com_prism_launcher_diffusion_StableDiffusion_nativeSetBackend(
     if (next == g_ctx_backend) return;
     g_ctx_backend = next;
     freeContextLocked();
+}
+
+/**
+ * Chooses the arena the next image context allocates its inference buffers from.
+ *
+ * A direct ByteBuffer is Kotlin's mapping of Prism Swap's inference file. Native keeps pointers
+ * into it in the cached context, so the mapping must outlive the context -- SwapRegion owns it for
+ * the process, which is why the buffer is not freed after the JNI call. Passing null returns to
+ * ordinary RAM and drops any context built on the old arena.
+ */
+JNIEXPORT void JNICALL
+Java_com_prism_launcher_diffusion_StableDiffusion_nativeSetSwapBuffer(
+    JNIEnv *env, jclass /*clazz*/, jobject buffer) {
+    void* base = nullptr;
+    size_t capacity = 0;
+    if (buffer != nullptr) {
+        base = env->GetDirectBufferAddress(buffer);
+        const jlong reported = env->GetDirectBufferCapacity(buffer);
+        if (base != nullptr && reported > 0) {
+            capacity = static_cast<size_t>(reported);
+        } else {
+            SD_LOGE("Image swap buffer invalid (GetDirectBufferAddress failed) -- using RAM");
+            base = nullptr;
+        }
+    }
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (base == g_pending_swap_base && capacity == g_pending_swap_capacity) return;
+    g_pending_swap_base = base;
+    g_pending_swap_capacity = capacity;
+    freeContextLocked();
+    if (base != nullptr) {
+        SD_LOGI("Image inference buffers routed to Prism Swap (%zu MB)", capacity / (1024 * 1024));
+    } else {
+        SD_LOGI("Image inference buffers routed to ordinary RAM");
+    }
 }
 
 JNIEXPORT jstring JNICALL
@@ -373,6 +686,251 @@ Java_com_prism_launcher_diffusion_StableDiffusion_nativeGenerate(
     env->SetIntArrayRegion(pixels, 0, (jsize) argb.size(), argb.data());
     free_sd_image_generation_result(result);
     return pixels;
+}
+
+/**
+ * A whole video clip from a video model (Wan, HunyuanVideo, LingBot, AnimateDiff).
+ *
+ * A VIDEO MODEL IS SEVERAL FILES, not one checkpoint: the diffusion transformer, its VAE, a text
+ * encoder, sometimes a second (high-noise) transformer or a CLIP-vision encoder. They arrive as
+ * "role=path" strings; the joined list is the context's cache key, so a second clip from the same
+ * model reuses the loaded weights exactly like a second picture does.
+ *
+ * Answers [frameCount, width, height, ARGB pixels of every frame...], or null.
+ */
+JNIEXPORT jobject JNICALL
+Java_com_prism_launcher_diffusion_StableDiffusion_nativeGenerateVideo(
+    JNIEnv *env,
+    jclass /*clazz*/,
+    jobjectArray components,
+    jstring prompt,
+    jstring negativePrompt,
+    jint width,
+    jint height,
+    jint frames,
+    jint fps,
+    jint steps,
+    jfloat cfg,
+    jfloat flowShift,
+    jint highNoiseSteps,
+    jlong seed,
+    jintArray initPixels,
+    jint initWidth,
+    jint initHeight,
+    jint threads,
+    jobject swapBuffer) {
+
+    const std::string positive = jstringToUtf8(env, prompt);
+    const std::string negative = jstringToUtf8(env, negativePrompt);
+    if (positive.empty() || components == nullptr) return nullptr;
+
+    std::string model, diffusion, highNoise, vae, t5xxl, llm, clipVision, motion, key;
+    const jsize count = env->GetArrayLength(components);
+    for (jsize i = 0; i < count; ++i) {
+        auto item = (jstring) env->GetObjectArrayElement(components, i);
+        const std::string entry = jstringToUtf8(env, item);
+        env->DeleteLocalRef(item);
+        const size_t eq = entry.find('=');
+        if (eq == std::string::npos) continue;
+        const std::string role = entry.substr(0, eq), value = entry.substr(eq + 1);
+        if (role == "model") model = value;
+        else if (role == "diffusion") diffusion = value;
+        else if (role == "high_noise") highNoise = value;
+        else if (role == "vae") vae = value;
+        else if (role == "t5xxl") t5xxl = value;
+        else if (role == "llm") llm = value;
+        else if (role == "clip_vision") clipVision = value;
+        else if (role == "motion") motion = value;
+        else continue;
+        key += entry + "\n";
+    }
+    if (diffusion.empty() && model.empty()) return nullptr;
+
+    std::vector<uint8_t> initRgb;
+    if (initPixels != nullptr && initWidth > 0 && initHeight > 0) {
+        jint *pixels = env->GetIntArrayElements(initPixels, nullptr);
+        if (pixels != nullptr) {
+            initRgb = argbToRgb(pixels, initWidth, initHeight);
+            env->ReleaseIntArrayElements(initPixels, pixels, JNI_ABORT);
+        }
+    }
+
+    // The direct ByteBuffer is Kotlin's mapping of Prism Swap's video file. It stays reachable for
+    // the whole synchronous call, and the mapping itself outlives it in SwapRegion, so native may
+    // keep pointers into it in the cached context.
+    void* swapBase = nullptr;
+    size_t swapCapacity = 0;
+    if (swapBuffer != nullptr) {
+        void* base = env->GetDirectBufferAddress(swapBuffer);
+        const jlong capacity = env->GetDirectBufferCapacity(swapBuffer);
+        if (base != nullptr && capacity > 0) {
+            swapBase = base;
+            swapCapacity = static_cast<size_t>(capacity);
+        } else {
+            SD_LOGE("Video swap buffer invalid (GetDirectBufferAddress failed) -- using RAM");
+        }
+    }
+
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_ctx == nullptr || g_ctx_path != key || g_ctx_threads != threads ||
+        g_ctx_swap_base != swapBase || g_ctx_swap_capacity != swapCapacity) {
+        freeContextLocked();
+        bool useSwap = swapBase != nullptr;
+        if (useSwap) {
+            ensure_prism_video_swap_registered();
+            g_video_swap_arena.base = static_cast<uint8_t*>(swapBase);
+            g_video_swap_arena.capacity = swapCapacity;
+            g_video_swap_arena.used = 0;
+        }
+        sd_ctx_params_t params;
+        sd_ctx_params_init(&params);
+        auto set = [](const std::string &s) { return s.empty() ? nullptr : s.c_str(); };
+        params.model_path = set(model);
+        params.diffusion_model_path = set(diffusion);
+        params.high_noise_diffusion_model_path = set(highNoise);
+        params.vae_path = set(vae);
+        params.t5xxl_path = set(t5xxl);
+        params.llm_path = set(llm);
+        params.clip_vision_path = set(clipVision);
+        params.motion_module_path = set(motion);
+        params.n_threads = threads > 0 ? threads : (int) std::thread::hardware_concurrency();
+        // A 14B transformer is many gigabytes; mmap lets the kernel page it instead of copying it.
+        params.enable_mmap = true;
+        if (useSwap) {
+            // Takes priority over the user's accelerator choice: this is the memory rescue, and
+            // mixing it with GPU offload is the combination that just OOMed.
+            params.backend = "PrismVideoSwap";
+        } else if (!g_ctx_backend.empty()) {
+            params.backend = g_ctx_backend.c_str();
+        }
+        SD_LOGI("Loading video model %s%s%s", diffusion.empty() ? model.c_str() : diffusion.c_str(),
+                highNoise.empty() ? "" : " (+ high-noise expert)",
+                useSwap ? " via Prism Swap" : "");
+        g_ctx = new_sd_ctx(&params);
+        if (g_ctx == nullptr && useSwap) {
+            SD_LOGE("Prism Swap video load failed; retrying with ordinary CPU/RAM");
+            useSwap = false;
+            g_video_swap_arena = {};
+            params.backend = g_ctx_backend.empty() ? nullptr : g_ctx_backend.c_str();
+            g_ctx = new_sd_ctx(&params);
+        }
+        if (g_ctx == nullptr && !g_ctx_backend.empty()) {
+            g_ctx_backend.clear();
+            params.backend = nullptr;
+            g_ctx = new_sd_ctx(&params);
+        }
+        if (g_ctx == nullptr) {
+            SD_LOGE("Could not load the video model");
+            return nullptr;
+        }
+        if (!sd_ctx_supports_video_generation(g_ctx)) {
+            SD_LOGE("The model loaded but cannot generate video");
+            freeContextLocked();
+            return nullptr;
+        }
+        g_ctx_swap_base = useSwap ? swapBase : nullptr;
+        g_ctx_swap_capacity = useSwap ? swapCapacity : 0;
+        g_ctx_path = key;
+        g_ctx_threads = threads;
+    }
+    sd_ctx_t *ctx = g_ctx;
+
+    sd_vid_gen_params_t params;
+    sd_vid_gen_params_init(&params);
+    params.prompt = positive.c_str();
+    params.negative_prompt = negative.c_str();
+    params.width = width;
+    params.height = height;
+    params.seed = (int64_t) seed;
+    params.video_frames = frames > 0 ? frames : 33;
+    if (fps > 0) params.fps = fps;
+    params.sample_params.sample_method = EULER_SAMPLE_METHOD;
+    params.sample_params.sample_steps = steps > 0 ? steps : 20;
+    if (cfg > 0.f) params.sample_params.guidance.txt_cfg = cfg;
+    if (flowShift > 0.f) params.sample_params.flow_shift = flowShift;
+    if (!highNoise.empty()) {
+        params.high_noise_sample_params.sample_method = EULER_SAMPLE_METHOD;
+        params.high_noise_sample_params.sample_steps = highNoiseSteps > 0 ? highNoiseSteps : params.sample_params.sample_steps;
+        if (cfg > 0.f) params.high_noise_sample_params.guidance.txt_cfg = cfg;
+        if (flowShift > 0.f) params.high_noise_sample_params.flow_shift = flowShift;
+    }
+    if (!initRgb.empty()) {
+        params.init_image.width = (uint32_t) initWidth;
+        params.init_image.height = (uint32_t) initHeight;
+        params.init_image.channel = 3;
+        params.init_image.data = initRgb.data();
+    }
+
+    SD_LOGI("Generating video %dx%d, %d frames, %d steps%s", width, height, params.video_frames,
+            params.sample_params.sample_steps, initRgb.empty() ? "" : " (from a picture)");
+    g_step.store(0);
+    g_steps.store(0);
+    g_active.store(ctx);
+    sd_video_generation_result_t *result = nullptr;
+    const bool ok = generate_video(ctx, &params, &result);
+    g_active.store(nullptr);
+
+    if (!ok || result == nullptr || result->frame_count <= 0 || result->frames == nullptr) {
+        if (result != nullptr) free_sd_video_generation_result(result);
+        return nullptr;
+    }
+    const int n = result->frame_count;
+    const int outW = (int) result->frames[0].width;
+    const int outH = (int) result->frames[0].height;
+    const size_t plane = (size_t) outW * outH;
+
+    // A DIRECT BUFFER, NOT A JINT ARRAY. The old code allocated an int[] of every frame on the Java
+    // heap, and Kotlin then copied each frame out of it into another int[] -- for a 1280x704,
+    // 33-frame clip that is two ~120 MB heap allocations alive at the same time, enough to kill an
+    // Android process before the render reaches the frame sink. Native memory is not subject to
+    // the managed-heap ceiling; the Kotlin side decodes ONE frame at a time and frees this buffer
+    // in a finally block. Header: three native-endian int32 values (n, width, height), followed by
+    // n frames of native-endian ARGB ints.
+    const size_t headerBytes = 3 * sizeof(int32_t);
+    const size_t frameBytes = plane * 4;
+    const size_t total = headerBytes + frameBytes * (size_t) n;
+    void* memory = std::malloc(total);
+    if (memory == nullptr) {
+        SD_LOGE("Could not allocate %zu bytes for %d video frames", total, n);
+        free_sd_video_generation_result(result);
+        return nullptr;
+    }
+    int32_t* head = static_cast<int32_t*>(memory);
+    head[0] = n;
+    head[1] = outW;
+    head[2] = outH;
+    uint8_t* dst = static_cast<uint8_t*>(memory) + headerBytes;
+    std::vector<jint> argb(plane);
+    for (int f = 0; f < n; ++f) {
+        const sd_image_t &image = result->frames[f];
+        const int channels = image.channel > 0 ? (int) image.channel : 3;
+        if (image.data == nullptr || (int) image.width != outW || (int) image.height != outH) {
+            std::fill(argb.begin(), argb.end(), (jint) 0xFF000000u);
+        } else {
+            for (size_t i = 0; i < plane; ++i) {
+                const uint8_t *px = image.data + i * channels;
+                argb[i] = (jint) (0xFF000000u | ((uint32_t) px[0] << 16) | ((uint32_t) px[1] << 8) | px[2]);
+            }
+        }
+        std::memcpy(dst + (size_t) f * frameBytes, argb.data(), frameBytes);
+    }
+    free_sd_video_generation_result(result);
+
+    jobject direct = env->NewDirectByteBuffer(memory, (jlong) total);
+    if (direct == nullptr) {
+        SD_LOGE("NewDirectByteBuffer failed for %zu bytes", total);
+        std::free(memory);
+    }
+    return direct;
+}
+
+/** Frees the native memory behind a buffer returned by nativeGenerateVideo. */
+JNIEXPORT void JNICALL
+Java_com_prism_launcher_diffusion_StableDiffusion_nativeFreeVideoBuffer(
+    JNIEnv *env, jclass /*clazz*/, jobject buffer) {
+    if (buffer == nullptr) return;
+    void* base = env->GetDirectBufferAddress(buffer);
+    if (base != nullptr) std::free(base);
 }
 
 /** The sampling step the current render is on, and its total. Zero before sampling starts. */

@@ -2,15 +2,20 @@ package com.prism.launcher.lock
 
 import android.app.WallpaperManager
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -24,9 +29,9 @@ import androidx.fragment.app.FragmentActivity
 import com.prism.launcher.PrismLogger
 import com.prism.launcher.PrismSettings
 import com.prism.launcher.nora.IosUi
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import com.prism.launcher.wallpaper.LockWidget
+import com.prism.launcher.wallpaper.LockWidgetLayerView
+import com.prism.launcher.wallpaper.LockWidgetRenderer
 
 /**
  * Prism's lock screen.
@@ -56,8 +61,11 @@ class PrismLockActivity : FragmentActivity() {
     private lateinit var root: FrameLayout
     private lateinit var entryArea: LinearLayout
     private lateinit var hintLine: TextView
-    private lateinit var clock: TextView
-    private lateinit var dateLine: TextView
+    private var widgetLayer: LockWidgetLayerView? = null
+    private var clockLayer: LockWidgetLayerView? = null
+    private var wallpaperStamp: Int? = null
+    private var wallpaperView: ImageView? = null
+    private var xosView: XosLockScreenView? = null
 
     private var pattern: PatternView? = null
     private var passwordField: EditText? = null
@@ -98,10 +106,27 @@ class PrismLockActivity : FragmentActivity() {
         // the fallback, the clock and every control come from the active theme's palette.
         root.setBackgroundColor(themePalette().background.toInt())
         setContentView(root)
+        // The editor previews the lock at exactly this size; widget frames are fractions of it.
+        root.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+            com.prism.launcher.wallpaper.LockWidgetStore.saveLockSize(this, view.width, view.height)
+        }
 
-        addWallpaper()
-        addScrim()
-        addContent()
+        val wallpaper = addWallpaper()
+        if (isXosTheme()) {
+            // xOS owns its whole hierarchy, including the clock page and the passcode page. The
+            // generic scrim/widgets/content would sit behind it and fight its status bar, so the
+            // two layouts are alternatives rather than layers.
+            addXosLockScreen(wallpaper)
+        } else {
+            addScrim()
+            // iOS's order: the clock, the subject in front of it, then the date, every other
+            // widget and the controls in front of the subject.
+            addLockWidgets(onlyClock = true)
+            addLockWidgets(onlyClock = false)
+            addDepthEffect(wallpaper)
+            addContent()
+        }
+        addMedicalCard()
 
         offerBiometric()
         renderClock()
@@ -111,7 +136,19 @@ class PrismLockActivity : FragmentActivity() {
         super.onResume()
         // Tells LockGate the launch actually landed. Without this, a blocked launch is
         // indistinguishable from a visible lock and the retry never fires.
-        LockGate.markShown()
+        LockGate.markShown(this)
+        // A NEW WALLPAPER NEEDS A NEW LOCK SCREEN. A lock that is never unlocked is reused on the
+        // next wake, so without this it kept showing the old photo -- and the old depth cutout --
+        // after the wallpaper changed underneath it.
+        if (wallpaperStamp != null && wallpaperStamp != lockWallpaperStamp()) {
+            recreate()
+            return
+        }
+        // The editor saves from another activity. A lock screen that was already built must pick
+        // up the new layout rather than showing the one it loaded when it was created.
+        widgetLayer?.refresh()
+        clockLayer?.refresh()
+        xosView?.refreshWidgets()
         root.post(ticker)
     }
 
@@ -125,6 +162,13 @@ class PrismLockActivity : FragmentActivity() {
     override fun onPause() {
         super.onPause()
         root.removeCallbacks(ticker)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // Immersive mode is not sticky across dialogs. The biometric prompt, a permission sheet
+        // or the notification shade can bring the bars back, so re-hide them when focus returns.
+        if (hasFocus && xosView != null) hideSystemBars()
     }
 
     /**
@@ -171,35 +215,48 @@ class PrismLockActivity : FragmentActivity() {
      * has tightened repeatedly across releases, and a lock screen that crashes on a SecurityException
      * would lock the user out of their phone. A plain dark gradient is a fine fallback.
      */
-    private fun addWallpaper() {
+    /** Which lock wallpaper is set: changes every time a wallpaper is applied. */
+    private fun lockWallpaperStamp(): Int? = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            WallpaperManager.getInstance(this).getWallpaperId(WallpaperManager.FLAG_LOCK)
+        } else {
+            null
+        }
+    }.getOrNull()
+
+    private fun addWallpaper(): Bitmap? {
+        wallpaperStamp = lockWallpaperStamp()
         val image = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
         }
+        wallpaperView = image
         root.addView(image, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
         ))
 
-        val drawable: Drawable? = runCatching {
+        val bitmap = runCatching {
             val manager = WallpaperManager.getInstance(this)
             val lock = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 manager.getWallpaperFile(WallpaperManager.FLAG_LOCK)
             } else null
 
-            if (lock != null) {
+            var decoded: Bitmap? = if (lock != null) {
                 lock.use { descriptor ->
                     BitmapFactory.decodeFileDescriptor(descriptor.fileDescriptor)
-                        ?.toDrawable(resources)
                 }
-            } else {
-                manager.drawable
+            } else null
+            if (decoded == null) decoded = manager.drawable?.let { drawableToBitmap(it) }
+            if (decoded?.config == Bitmap.Config.HARDWARE) {
+                decoded = decoded?.copy(Bitmap.Config.ARGB_8888, false)
             }
+            decoded
         }.getOrElse {
             PrismLogger.logInfo("PrismLock", "Wallpaper unavailable (${it.javaClass.simpleName})")
             null
         }
 
-        if (drawable != null) {
-            image.setImageDrawable(drawable)
+        if (bitmap != null) {
+            image.setImageBitmap(bitmap)
         } else {
             val palette = themePalette()
             image.setImageDrawable(GradientDrawable(
@@ -207,6 +264,97 @@ class PrismLockActivity : FragmentActivity() {
                 intArrayOf(palette.surface.toInt(), palette.background.toInt())
             ))
         }
+        return bitmap
+    }
+
+    /**
+     * Whether the active theme is xOS.
+     *
+     * The built-in carries id "xos", but a user copy keeps that look while getting a generated id
+     * (`user-…`). Its name is what still says xOS, so both are accepted. This is the user's active
+     * custom theme, not a special case for one install: any copy of xOS should behave the same way.
+     */
+    private fun isXosTheme(): Boolean {
+        val theme = runCatching { com.prism.launcher.theme.PrismThemes.active() }.getOrNull() ?: return false
+        return theme.id.equals("xos", ignoreCase = true) || theme.name.equals("xOS", ignoreCase = true)
+    }
+
+    /**
+     * The xOS lock screen: a clock page that reveals its passcode page on a swipe up.
+     *
+     * The wallpaper stays owned by the activity so the passcode page can blur the same ImageView
+     * rather than taking a second copy of a 4K photo. The view owns the depth overlay, because the
+     * clock it has to cover is its own, and owns the passcode because the transition between the
+     * two pages is a gesture on that view.
+     */
+    private fun addXosLockScreen(wallpaper: Bitmap?) {
+        val image = wallpaperView ?: return
+        val view = XosLockScreenView(this, wallpaper, image)
+        view.onSecret = { secret -> submit(secret) }
+        xosView = view
+        root.addView(view, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+        hideSystemBars()
+    }
+
+    /** The reference has no Android status or navigation bar: its own chrome replaces both. */
+    private fun hideSystemBars() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(false)
+            window.insetsController?.let { controller ->
+                controller.hide(
+                    WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars()
+                )
+                controller.systemBarsBehavior =
+                    WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility =
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+        }
+    }
+
+    private fun drawableToBitmap(drawable: Drawable): Bitmap {
+        val width = drawable.intrinsicWidth.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val height = drawable.intrinsicHeight.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        drawable.setBounds(0, 0, width, height)
+        drawable.draw(canvas)
+        return bitmap
+    }
+
+    /**
+     * The wallpaper's subject, in front of the clock.
+     *
+     * The switch in Settings → Other → Lock screen is the source of truth. The theme's
+     * `lockScreenDepth` flag used to gate this, which meant a custom theme silently lost the effect;
+     * the switch defaults on and applies to every theme. The heavy work (segmentation plus depth)
+     * happens in [LockDepthEffect] on a daemon thread and is cached per wallpaper, so a 4K photo
+     * cannot delay the keypad. The view itself is transparent until the matte is ready.
+     *
+     * Placement matters as much as the mask: the layer is added after the lock widgets and before
+     * [addContent], so it can cover the clock but the PIN pad is always above it. It is not
+     * clickable, so even a subject that reaches the bottom cannot steal a touch.
+     */
+    private fun addDepthEffect(wallpaper: Bitmap?) {
+        if (wallpaper == null) return
+        if (!PrismSettings.getLockDepthEffect()) return
+        val overlay = runCatching { LockDepthEffect.attach(this, wallpaper) }.getOrNull() ?: return
+        // Every widget: the objects pass in front of any of them, and keep out of a widget they
+        // would swallow.
+        overlay.targets = { clockLayer?.depthTargets().orEmpty() + widgetLayer?.depthTargets().orEmpty() }
+        root.addView(overlay, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT,
+        ))
     }
 
     /**
@@ -250,6 +398,27 @@ class PrismLockActivity : FragmentActivity() {
         ))
     }
 
+    /**
+     * The editable lock-screen widget layer. It sits above the wallpaper and scrim and below the
+     * unlock controls, so a widget can never steal a touch from the PIN pad even when its frame
+     * overlaps it. The built-in clock and date are widgets too -- that is what makes them
+     * selectable, resizable and part of the saved layout rather than hard-coded views.
+     */
+    private fun addLockWidgets(onlyClock: Boolean) {
+        val layer = LockWidgetLayerView(this)
+        if (onlyClock) {
+            layer.includeTypes = setOf(LockWidget.CLOCK)
+            clockLayer = layer
+        } else {
+            layer.excludeTypes = setOf(LockWidget.CLOCK)
+            widgetLayer = layer
+        }
+        root.addView(layer, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT,
+        ))
+    }
+
     // ── Content ────────────────────────────────────────────────────────────
 
     private fun addContent() {
@@ -258,24 +427,6 @@ class PrismLockActivity : FragmentActivity() {
             val pad = IosUi.dp(this@PrismLockActivity, 24f)
             setPadding(pad, IosUi.dp(this@PrismLockActivity, 72f), pad, pad)
         }
-
-        clock = TextView(this).apply {
-            textSize = 62f
-            setTextColor(themePalette().text.toInt())
-            gravity = Gravity.CENTER_HORIZONTAL
-        }
-        column.addView(clock, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
-
-        dateLine = TextView(this).apply {
-            textSize = 15f
-            setTextColor(themePalette().muted.toInt())
-            gravity = Gravity.CENTER_HORIZONTAL
-        }
-        column.addView(dateLine, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
 
         column.addView(View(this), LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
@@ -307,7 +458,6 @@ class PrismLockActivity : FragmentActivity() {
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
         ))
 
-        addMedicalCard()
     }
 
     private fun buildEntry() {
@@ -430,6 +580,12 @@ class PrismLockActivity : FragmentActivity() {
     }
 
     private fun reject() {
+        // The xOS page owns its dots, hint and lockout; the generic views do not exist in that
+        // layout, so touching them would crash on the first wrong code.
+        xosView?.let { view ->
+            view.reject()
+            return
+        }
         attempts++
         hintLine.text = "That was not right"
         pattern?.errorState = true
@@ -465,7 +621,7 @@ class PrismLockActivity : FragmentActivity() {
     private fun unlock(duress: Boolean) {
         unlocked = true
         if (duress) DuressResponder.trigger(this) else DuressResponder.standDown(this)
-        LockGate.markUnlocked()
+        LockGate.markUnlocked(this)
         // THE TWO CALLS GO ON OPPOSITE SIDES OF finish(), which is not a style choice.
         // overrideActivityTransition must be registered BEFORE the transition is started or it is
         // ignored; overridePendingTransition must be called immediately AFTER. Putting the new one
@@ -503,19 +659,24 @@ class PrismLockActivity : FragmentActivity() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                     unlock(duress = false)
                 }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    // androidx.biometric 1.1 has no per-button listener, so the negative button
+                    // reports here. On xOS it is the "Use PIN" affordance that opens the keypad.
+                    if (xosView != null && errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON) {
+                        xosView?.showPasscode()
+                    }
+                }
             }
         )
 
         runCatching {
-            prompt.authenticate(
-                BiometricPrompt.PromptInfo.Builder()
-                    .setTitle("Unlock Prism")
-                    .setNegativeButtonText(
-                        LockStore.mechanism()?.label?.let { "Use $it" } ?: "Cancel"
-                    )
-                    .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK)
-                    .build()
-            )
+            val negativeLabel = LockStore.mechanism()?.label?.let { "Use $it" } ?: "Cancel"
+            val info = BiometricPrompt.PromptInfo.Builder()
+                .setTitle("Unlock Prism")
+                .setNegativeButtonText(negativeLabel)
+                .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK)
+            prompt.authenticate(info.build())
         }
     }
 
@@ -528,6 +689,9 @@ class PrismLockActivity : FragmentActivity() {
      * found the phone that there is nothing to look for, and it is clutter for the owner.
      */
     private fun addMedicalCard() {
+        // xOS's passcode page already has Emergency, and a floating card at a hardcoded offset
+        // would sit across the oversized clock. Keep the reference layout intact.
+        if (xosView != null) return
         if (!PrismSettings.getMedicalOnLock()) return
         val record = MedicalRecord.get()
         val contacts = EmergencyContacts.all()
@@ -595,8 +759,9 @@ class PrismLockActivity : FragmentActivity() {
     }
 
     private fun renderClock() {
-        clock.text = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
-        dateLine.text = SimpleDateFormat("EEEE, d MMMM", Locale.getDefault()).format(Date())
+        // The layout is loaded when the lock screen is created. Re-reading and decoding every
+        // provider preview once a second would turn a static clock into a continuous disk read.
+        if (xosView != null) xosView?.updateTime() else { widgetLayer?.updateTime(); clockLayer?.updateTime() }
     }
 
     private companion object {

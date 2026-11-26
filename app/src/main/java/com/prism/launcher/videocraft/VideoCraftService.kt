@@ -12,6 +12,7 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.prism.core.PrismPlatform
+import com.prism.launcher.PrismLogger
 import com.prism.launcher.PrismSettings
 import com.prism.launcher.R
 import kotlinx.coroutines.CoroutineScope
@@ -43,6 +44,8 @@ object VideoCraftRuns {
         val running: Boolean = false,
         val stage: String = "",
         val progress: Float = 0f,
+        /** When the whole render started, not when the current stage started. */
+        val startedAt: Long = 0L,
         val previewPath: String = "",
         val videoPath: String = "",
         val error: String? = null,
@@ -94,6 +97,7 @@ class VideoCraftService : Service() {
     private var stageStartedAt = 0L
     private var currentStage = ""
     private var currentProgress = 0f
+    private var runStartedAt = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -120,16 +124,29 @@ class VideoCraftService : Service() {
             return START_NOT_STICKY
         }
         if (job?.isActive == true) return START_NOT_STICKY
+        // Phase 7: a render is minutes of every core. On a device already near its limit it would
+        // be the job that tips it over, so it says why instead of starting.
+        com.prism.core.LongJobGate.refusal("A VideoCraft render")?.let { why ->
+            PrismLogger.logWarning("VideoCraft", "refused to start: $why")
+            VideoCraftRuns.publish(VideoCraftRuns.State(projectId = id, running = false, error = why))
+            stopSelf()
+            return START_NOT_STICKY
+        }
         projectId = id
         cancelled.set(false)
         currentStage = "Preparing"
         currentProgress = 0f
-        stageStartedAt = System.currentTimeMillis()
+        runStartedAt = System.currentTimeMillis()
+        stageStartedAt = runStartedAt
         startForeground(
             NOTIFICATION_ID,
             notification("Preparing", 0f, indeterminate = true),
         )
-        VideoCraftRuns.publish(VideoCraftRuns.State(projectId = id, running = true, stage = "Preparing"))
+        VideoCraftRuns.publish(
+            VideoCraftRuns.State(
+                projectId = id, running = true, stage = "Preparing", startedAt = runStartedAt,
+            ),
+        )
         job = scope.launch { render(id) }
         // The clock is not decoration. A language-model call for the story bible, or one native
         // sampling pass, can take minutes and reports nothing while it runs; without a number that
@@ -177,6 +194,7 @@ class VideoCraftService : Service() {
                         running = true,
                         stage = progress.stage,
                         progress = progress.fraction,
+                        startedAt = runStartedAt,
                         previewPath = preview,
                     ),
                 )
@@ -196,6 +214,7 @@ class VideoCraftService : Service() {
                     running = false,
                     stage = "Complete",
                     progress = 1f,
+                    startedAt = runStartedAt,
                     videoPath = project.outputPath,
                     previewPath = project.lastFramePath,
                     complete = true,
@@ -207,7 +226,7 @@ class VideoCraftService : Service() {
         } catch (c: VideoCraftCancelled) {
             VideoCraftRuns.publish(
                 VideoCraftRuns.State(
-                    projectId = id, running = false, stage = "Paused",
+                    projectId = id, running = false, stage = "Paused", startedAt = runStartedAt,
                     previewPath = project.lastFramePath,
                 ),
             )
@@ -222,7 +241,7 @@ class VideoCraftService : Service() {
         }
     }
 
-    /** Reposts the notification every two seconds with the time spent on the current stage. */
+    /** Reposts the notification every two seconds with stage time and the overall ETA. */
     private suspend fun tick() {
         while (currentCoroutineContext().isActive) {
             delay(2_000)
@@ -239,14 +258,23 @@ class VideoCraftService : Service() {
     private fun elapsedSeconds(): Long =
         if (stageStartedAt == 0L) 0 else (System.currentTimeMillis() - stageStartedAt) / 1000
 
-    private fun stampedStage(): String =
-        if (stageStartedAt == 0L) currentStage else "$currentStage · ${clock(elapsedSeconds())}"
+    private fun stampedStage(): String {
+        if (stageStartedAt == 0L) return currentStage
+        val eta = VideoCraftEta.remainingSeconds(runStartedAt, currentProgress)
+        return buildString {
+            append(currentStage).append(" · ").append(clock(elapsedSeconds()))
+            append(" · ETA ").append(VideoCraftEta.label(eta) ?: "—")
+        }
+    }
 
     private fun clock(seconds: Long): String = "%d:%02d".format(seconds / 60, seconds % 60)
 
     private fun finishWithError(id: String, message: String) {
         VideoCraftRuns.publish(
-            VideoCraftRuns.State(projectId = id, running = false, stage = "Interrupted", error = message),
+            VideoCraftRuns.State(
+                projectId = id, running = false, stage = "Interrupted", startedAt = runStartedAt,
+                error = message,
+            ),
         )
         getSystemService(NotificationManager::class.java).notify(
             NOTIFICATION_ID, notification("Interrupted: $message", 0f, false),

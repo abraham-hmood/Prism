@@ -1,3 +1,4 @@
+#include "llama-littlebit.h"
 #include "llama-model.h"
 
 #include "llama-arch.h"
@@ -1030,6 +1031,7 @@ llama_model::llama_model(const llama_model_params & params) : params(params), pi
 }
 
 llama_model::~llama_model() {
+    llama_littlebit_detach(this);
     for (auto * lora : loras) {
         delete lora;
     }
@@ -1632,6 +1634,9 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
             return false;
         }
     }
+
+    // LittleBit layers: their factors are beside the stubs, read now that the stubs have addresses.
+    llama_littlebit_attach(ml, *this);
 
     if (use_mmap_buffer) {
         for (auto & mapping : ml.mappings) {

@@ -79,7 +79,7 @@ class DesktopGridPage(
         }
 
         widgetLayer = com.prism.launcher.widgets.DesktopWidgetLayer(
-            context, grid, store, cellCount,
+            context, grid, store, gridIndex, cellCount,
             onChanged = {
                 adapter.refreshFromStore()
                 onDataChanged()

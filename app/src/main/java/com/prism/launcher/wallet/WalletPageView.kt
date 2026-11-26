@@ -502,7 +502,7 @@ class WalletPageView(context: Context) : FrameLayout(context) {
         val symbol = field("Symbol, e.g. FLUX")
         val name = field("Name, e.g. Flux")
         val coinType = field("SLIP-44 coin type, e.g. 175", numeric = true)
-        val scheme = android.widget.Spinner(context).apply {
+        val scheme = com.prism.launcher.PrismSpinner(context).apply {
             adapter = android.widget.ArrayAdapter(
                 context, android.R.layout.simple_spinner_dropdown_item,
                 listOf(

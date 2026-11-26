@@ -18,11 +18,13 @@ import androidx.compose.ui.unit.sp
 import com.prism.launcher.models.ModelDownloads
 import com.prism.launcher.music.MusicModels
 import com.prism.launcher.podcasts.portrait.FaceModels
+import com.prism.launcher.video.VideoModels
 
 /** Which model [LocalModelPage] shows: a face model or a music generator, by id. */
 object LocalModelNav {
     const val FACE = "face"
     const val MUSIC = "music"
+    const val VIDEO = "video"
     var kind by mutableStateOf(FACE)
     var id by mutableStateOf(FaceModels.MEDIAPIPE.id)
 }
@@ -47,17 +49,23 @@ fun LocalModelPage(onNavigate: (PageId) -> Unit = {}) {
 
     val face = if (kind == LocalModelNav.FACE) FaceModels.find(id) else null
     val music = if (kind == LocalModelNav.MUSIC) MusicModels.find(id) else null
-    if (face == null && music == null) return
-    val name = face?.name ?: music!!.name
-    val tagline = face?.tagline ?: music!!.tagline
-    val about = face?.about ?: (music!!.about + " · " + music.kind.label + " · up to ${music.maxSeconds / 60} minutes a song.")
-    val license = face?.license ?: music!!.license
-    val home = face?.home ?: music!!.home
-    val bytes = face?.approxBytes ?: music!!.approxBytes
-    val key = face?.key ?: music!!.key
+    val video = if (kind == LocalModelNav.VIDEO) VideoModels.find(id) else null
+    if (face == null && music == null && video == null) return
+    val name = face?.name ?: music?.name ?: video!!.name
+    val tagline = face?.tagline ?: music?.tagline ?: video!!.tagline
+    val about = face?.about ?: music?.let { it.about + " · " + it.kind.label + " · up to ${it.maxSeconds / 60} minutes a song." }
+        ?: (video!!.about + " · " + video.mode.label + " · ${video.width}×${video.height}, ${video.frames} frames at ${video.fps} fps · wants about ${video.memoryBytes shr 30} GB of memory.")
+    val license = face?.license ?: music?.license ?: video!!.license
+    val home = face?.home ?: music?.home ?: video!!.home
+    val bytes = face?.approxBytes ?: music?.approxBytes ?: video!!.approxBytes
+    val key = face?.key ?: music?.key ?: video!!.key
 
-    val installed = remember(revision, kind, id) { if (face != null) FaceModels.isInstalled(face) else MusicModels.isInstalled(music!!) }
-    val active = remember(revision, kind, id) { if (face != null) FaceModels.active() == face else MusicModels.isActive(music!!) }
+    val installed = remember(revision, kind, id) {
+        when { face != null -> FaceModels.isInstalled(face); music != null -> MusicModels.isInstalled(music); else -> VideoModels.isInstalled(video!!) }
+    }
+    val active = remember(revision, kind, id) {
+        when { face != null -> FaceModels.active() == face; music != null -> MusicModels.isActive(music); else -> VideoModels.isActive(video!!) }
+    }
     val progress = ModelDownloads.progress(key).takeIf { revision >= 0 }
     val running = progress?.takeIf { !it.finished }
     fun size(b: Long) = if (b >= 1_073_741_824L) "%.1f GB".format(b / 1_073_741_824.0) else "${b shr 20} MB"
@@ -83,14 +91,14 @@ fun LocalModelPage(onNavigate: (PageId) -> Unit = {}) {
                     when {
                         running != null -> { ModelDownloads.cancel(key); note = "Stopping the download…" }
                         installed -> note = "$name is already downloaded."
-                        else -> { if (face != null) FaceModels.download(face) else MusicModels.download(music!!); note = "Downloading $name…"; noteOk = true }
+                        else -> { when { face != null -> FaceModels.download(face); music != null -> MusicModels.download(music); else -> VideoModels.download(video!!) }; note = "Downloading $name…"; noteOk = true }
                     }
                     revision++
                 }
                 if (installed && face != FaceModels.MEDIAPIPE) {
                     Hairline()
                     NavRow("Remove download", "Frees the space; it can be downloaded again") {
-                        if (face != null) FaceModels.uninstall(face) else MusicModels.uninstall(music!!)
+                        when { face != null -> FaceModels.uninstall(face); music != null -> MusicModels.uninstall(music); else -> VideoModels.uninstall(video!!) }
                         note = "$name was removed."; revision++
                     }
                 }
@@ -100,13 +108,14 @@ fun LocalModelPage(onNavigate: (PageId) -> Unit = {}) {
             SectionHeader("ACTIVE")
             Card {
                 NavRow(
-                    (if (active) "✓ " else "") + if (face != null) "Use for talking portraits" else "Use as the active music model",
+                    (if (active) "✓ " else "") + when { face != null -> "Use for talking portraits"; music != null -> "Use as the active music model"; else -> "Use as VideoCraft's video model" },
                     when { active -> "This is the active one"; installed -> "Click to make it active"; else -> "Download it first" },
                 ) {
                     val ok = when {
                         active -> true
                         face != null -> FaceModels.activate(face)
-                        else -> MusicModels.activate(music!!)
+                        music != null -> MusicModels.activate(music)
+                        else -> VideoModels.activate(video!!)
                     }
                     if (ok) { note = "$name is now active."; noteOk = true } else { note = "Download $name first."; noteOk = false }
                     revision++
@@ -114,6 +123,7 @@ fun LocalModelPage(onNavigate: (PageId) -> Unit = {}) {
             }
             SectionFooter(
                 if (face != null) "Podcasts build every host's talking portrait with the active face model; portraits are rebuilt the next time they are shown."
+                else if (video != null) "VideoCraft draws every shot of a film as one clip with the active video model, on this computer."
                 else "MusicCraft composes with the active music model, VideoCraft scores with it, and the Models page lists it under Audio Generation.",
             )
 

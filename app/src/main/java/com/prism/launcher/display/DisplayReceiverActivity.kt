@@ -61,6 +61,19 @@ class DisplayReceiverActivity : PrismBaseActivity() {
     private var showingMirror = false
     private var showingPage = false
 
+    /**
+     * True when the sender asked for stereoscopic presentation.
+     *
+     * The pixels are the same as a mirror; what changes is that nothing of Prism's is over them —
+     * no caption, no Close pill, the frame filling the screen — so the app on the far device is the
+     * whole of what the person is looking at. That is the "as if it were made for this display" part
+     * of the mode, and it is the part that needs no depth: a two-dimensional app has none to show.
+     */
+    private var stereo = false
+
+    /** The Close pill and caption, kept so stereoscopic presentation can take them away. */
+    private var chromeView: View? = null
+
     @Volatile private var client: MirrorStreamClient? = null
     private var readerThread: Thread? = null
 
@@ -166,6 +179,7 @@ class DisplayReceiverActivity : PrismBaseActivity() {
             }
         }
 
+        chromeView = chrome
         caption = TextView(this).apply {
             textSize = 11f
             setTextColor(Color.parseColor("#88FFFFFF"))
@@ -207,6 +221,8 @@ class DisplayReceiverActivity : PrismBaseActivity() {
         val port = intent.getIntExtra(EXTRA_PORT, 0)
         val token = intent.getStringExtra(EXTRA_TOKEN).orEmpty()
         val from = intent.getStringExtra(EXTRA_FROM).orEmpty()
+        stereo = intent.getBooleanExtra(EXTRA_STEREO, false)
+        chromeView?.visibility = if (stereo) View.GONE else View.VISIBLE
 
         // A stream or a page wins over a code. The first offer after acceptance is what turns this
         // window from the pairing screen into the display, and it may arrive while the code is
@@ -256,7 +272,9 @@ class DisplayReceiverActivity : PrismBaseActivity() {
 
         image = ImageView(this).apply {
             setBackgroundColor(Color.BLACK)
-            scaleType = ImageView.ScaleType.FIT_CENTER
+            // Full screen is the mode, so a stereoscopic stream crops to fill rather than sitting in
+            // letterbox bars; a mirror keeps the whole frame visible, because it is a monitor.
+            scaleType = if (stereo) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
         }
         container.addView(image, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
@@ -428,6 +446,7 @@ class DisplayReceiverActivity : PrismBaseActivity() {
         private const val EXTRA_CODE = "prism.display.code"
         private const val EXTRA_SENDING = "prism.display.sending"
         private const val EXTRA_EXTENDING = "prism.display.extending"
+        private const val EXTRA_STEREO = "prism.display.stereo"
         private const val EXTRA_CLOSE = "prism.display.close"
         private const val EXTRA_SLOT = "prism.display.page.slot"
         private const val EXTRA_INDEX = "prism.display.page.index"
@@ -438,6 +457,9 @@ class DisplayReceiverActivity : PrismBaseActivity() {
                 .putExtra(EXTRA_PORT, mirror.port)
                 .putExtra(EXTRA_TOKEN, mirror.token)
                 .putExtra(EXTRA_FROM, mirror.from)
+                // Stereoscopic is the same stream as mimic; the flag is what makes this window fill
+                // the screen with nothing over it, and what makes the controller meaningful.
+                .putExtra(EXTRA_STEREO, mirror.stereo)
 
         /** EXTEND: the page this display should render. */
         fun pageIntent(context: Context, show: WirelessDisplay.Show): Intent =

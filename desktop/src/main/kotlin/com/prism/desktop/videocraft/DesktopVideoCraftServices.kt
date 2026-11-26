@@ -2,7 +2,6 @@ package com.prism.desktop.videocraft
 
 import com.prism.core.PrismImage
 import com.prism.core.PrismPlatform
-import com.prism.launcher.PrismSettings
 import com.prism.launcher.videocraft.KokoroVideoCraftSpeech
 import com.prism.launcher.videocraft.OpticalFlowInterpolator
 import com.prism.launcher.videocraft.SpeechClip
@@ -16,17 +15,11 @@ import java.io.File
 // Nora's predictive-coding imagery. The shared VideoCraftImageRouter in :core now runs the selected
 // checkpoint through stable-diffusion.cpp, and the two platforms cannot diverge again.
 
-/** Kokoro dialogue, with the quiet formant fallback when an imported voice cannot be opened. */
+/** Kokoro dialogue. A line that no engine can say is silent, never a formant stand-in. */
 class DesktopVideoCraftSpeech : VideoCraftSpeech {
 
-    override fun say(text: String, speaker: String, voiceId: String?): SpeechClip? {
-        val clip = KokoroVideoCraftSpeech.say(text, speaker, voiceId)
-        if (clip != null) return clip
-        if (PrismSettings.hasSpeechModel()) {
-            return com.prism.launcher.videocraft.FallbackVoice.say(text)
-        }
-        return null
-    }
+    override fun say(text: String, speaker: String, voiceId: String?): SpeechClip? =
+        KokoroVideoCraftSpeech.say(text, speaker, voiceId)
 }
 
 // THE CHOICE ITSELF IS IN :core NOW. Both platforms used to build this list separately, and the cloud

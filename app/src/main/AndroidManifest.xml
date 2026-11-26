@@ -6,6 +6,14 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- Miracast discovery uses Wi-Fi Direct, which many TVs support but some tablets do not. -->
     <uses-feature android:name="android.hardware.wifi.direct" android:required="false" />
+    <!-- Phase 7: eye-tracked foveation. The runtime skips XR_META_foveation_eye_tracked without this
+         declaration, so the extension is asked for and this is what lets the answer be yes. Optional:
+         headsets without eye tracking keep fixed foveation. -->
+    <uses-feature android:name="oculus.software.eye_tracking" android:required="false" />
+    <!-- The permission the runtime checks before it will report a gaze centre to an app. Declared so
+         eye-tracked foveation can be granted; never requested at runtime, because a dialog in the
+         middle of a session is worse than fixed foveation. -->
+    <uses-permission android:name="com.oculus.permission.EYE_TRACKING" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
@@ -35,10 +43,21 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"
         tools:ignore="BatteryLife" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- The recent-apps carousel asks for the task list and can bring a task back to the front.
+         GET_TASKS is restricted on newer releases; when it is refused the service falls back to
+         the apps it has watched come forward. -->
+    <uses-permission android:name="android.permission.GET_TASKS" />
+    <uses-permission android:name="android.permission.REORDER_TASKS" />
     <uses-permission android:name="android.permission.READ_SMS" />
     <uses-permission android:name="android.permission.SEND_SMS" />
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <!-- Wallpapers: writing the chosen image to the home and lock screens, and browsing the
+         device's photos as candidates. READ_EXTERNAL_STORAGE is the pre-33 spelling. -->
+    <uses-permission android:name="android.permission.SET_WALLPAPER" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
 
     <!-- Fingerprint/face unlock on Prism's own lock screen, and the consent check before changing
          who receives an emergency alert. USE_FINGERPRINT is the pre-28 spelling and is kept so the
@@ -59,6 +78,20 @@
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <!-- Dictation in Messages and Nebula. Requested at the moment the mic is first tapped. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- The kiosk quick controls open the system's DND grant screen; once granted this lets the
+         Focus control change the interruption filter without leaving the panel. -->
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <!-- The brightness slider writes the global setting after the user grants the app-op. -->
+    <uses-permission android:name="android.permission.WRITE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+    <!-- Overlay shell only: temporarily sets policy_control immersive.status so the real status
+         bar is hidden while Prism's accessibility strip and shade are on top. Granted once over
+         ADB; this is not device owner and never needs a factory reset. -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+
+    <!-- Device owner is optional: Prism still runs as a normal launcher without it. -->
+    <uses-feature android:name="android.software.device_admin" android:required="false" />
 
 
     <!-- The Science page uses the camera sensor as a particle detector: a covered lens taking
@@ -77,10 +110,12 @@
     <!-- `adb shell pm list packages` must see the same catalogue the launcher shows. -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackagesPermission" />
     <uses-permission android:name="android.permission.DOWNLOAD_WITHOUT_NOTIFICATION" />
-    <!-- PACKAGE_USAGE_STATS was only ever used by AppUsageMonitor, which paused the whole VPN when
-         a bypass-listed app came to the foreground. Per-app bypass is addDisallowedApplication on
-         the VpnService and needs no usage access, so the permission (which the user had to grant
-         by hand in a system settings screen) is gone. -->
+    <!-- The recents carousel uses usage events to populate apps that were already running before
+         the accessibility service observed them. PACKAGE_USAGE_STATS is a special-access app-op:
+         declaring it does not grant it. The carousel links to the Usage Access screen and keeps
+         working from foreground history until the user allows it. -->
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.MANAGE_VIRTUAL_MACHINE"
         tools:ignore="ProtectedPermissions" />
 
@@ -153,6 +188,17 @@
             android:value="optional" />
 
         <activity
+            android:name=".DrawerPopupActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|navigation|uiMode|density"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:resizeableActivity="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Prism.Popup"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
             android:name=".LauncherActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|navigation|uiMode|density"
             android:screenOrientation="fullUser"
@@ -187,6 +233,13 @@
 
         <!-- Settings -->
         <activity
+            android:name=".circuits.CircuitProgramActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|navigation|uiMode|density"
+            android:screenOrientation="fullUser"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.PrismSettings" />
+        <activity
             android:name=".SettingsActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|navigation|uiMode|density"
             android:screenOrientation="fullUser"
@@ -207,6 +260,21 @@
             android:screenOrientation="fullUser"
             android:exported="false"
             android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.PrismSettings" />
+        <!-- The system-surface designer and the device-owner kiosk setup. Both are ordinary
+             Prism screens; kiosk mode is opt-in and reversible from the setup screen. -->
+        <activity
+            android:name=".systemui.SystemUiEditorActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|navigation|uiMode|density"
+            android:screenOrientation="fullUser"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.PrismSettings" />
+        <activity
+            android:name=".systemui.SystemUiSetupActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|navigation|uiMode|density"
+            android:screenOrientation="fullUser"
+            android:exported="false"
             android:theme="@style/Theme.PrismSettings" />
         <!-- PRISM DEBUG BRIDGE. Three windows: the list, the words a target shows, and the
              terminal. None is exported; they are opened only from Settings or by the bridge's
@@ -240,6 +308,19 @@
         <!-- Wireless displays: the picker, and the screen that receives a mirror. The receiver is
              a single-full-screen activity: a second stream replaces the first rather than
              stacking. -->
+        <!-- The controller map for stereoscopic wireless displays, and the editor for the custom
+             actions it can bind. Both are opened from Settings -> Other and from the wireless
+             display screen; neither is exported, and both are reachable from Prism's panels. -->
+        <activity
+            android:name=".stereo.ControllerMapActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|navigation|uiMode|density"
+            android:exported="false"
+            android:theme="@style/Theme.PrismSettings" />
+        <activity
+            android:name=".stereo.CustomActionActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|navigation|uiMode|density"
+            android:exported="false"
+            android:theme="@style/Theme.PrismSettings" />
         <activity
             android:name=".display.WirelessDisplaysActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|navigation|uiMode|density"
@@ -252,6 +333,14 @@
              launcher's task so Home brings the launcher back, which reopens this. -->
         <activity
             android:name=".ar.ArHomeActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|navigation|uiMode|density"
+            android:screenOrientation="portrait"
+            android:launchMode="singleTop"
+            android:exported="false"
+            android:theme="@style/Theme.PrismLauncher" />
+        <!-- The open EDA design in augmented reality (Circuits › EDA › 3D › AR). -->
+        <activity
+            android:name=".circuits.CircuitArActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|navigation|uiMode|density"
             android:screenOrientation="portrait"
             android:launchMode="singleTop"
@@ -409,6 +498,7 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|navigation|uiMode|density"
             android:screenOrientation="fullUser"
             android:exported="false"
+            android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.PrismSettings" />
 
         <!-- Blocklist Management -->
@@ -793,9 +883,21 @@
         <activity
             android:name=".WalletReceiveShim"
             android:exported="false"
-            android:theme="@style/Theme.PrismSettings" />
+            android:theme="@style/Theme.PrismSettings" />        <!-- Sam's floating chat. A separate task affinity is load-bearing: starting an ordinary
+             ConversationActivity with NEW_TASK joined Prism's launcher task, bringing the home
+             screen forward before the popup appeared. -->
+        <activity
+            android:name=".messaging.SamPopupActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|navigation|uiMode|density"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:screenOrientation="fullUser"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Prism.Popup"
+            android:windowSoftInputMode="adjustResize" />
 
-<activity
+        <activity
             android:name=".messaging.ConversationActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|navigation|uiMode|density"
             android:screenOrientation="fullUser"
@@ -1114,6 +1216,38 @@
                 android:resource="@xml/call_recording_accessibility" />
         </service>
 
+        <!-- Kiosk system UI. The service draws the shade, controls and volume HUD over other
+             apps, and filters volume keys. It only draws when Prism is the device owner AND the
+             user has armed kiosk mode in the setup screen. -->
+        <service
+            android:name=".systemui.SystemUiAccessService"
+            android:exported="true"
+            android:label="Prism system UI"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/prism_system_ui_accessibility" />
+        </service>
+
+        <!-- The admin component is what lets Prism become device owner. It has no policies of
+             its own beyond disabling the keyguard; status-bar suppression and lock task are
+             device-owner capabilities. -->
+        <receiver
+            android:name=".systemui.PrismDeviceAdminReceiver"
+            android:exported="true"
+            android:label="Prism system UI"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/prism_device_admin" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
+
         <!-- Keeps a call recording's microphone open while the call screen is in the background. -->
         <service
             android:name=".calls.CallRecordingService"
@@ -1125,6 +1259,19 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|navigation|uiMode|density"
             android:exported="false"
             android:theme="@style/Theme.PrismSettings" />
+
+        <!-- Foreground companion for the lock and page-lock guards. It keeps the process and the
+             visible "protected" session alive; the accessibility service performs the actual
+             window reassertion. specialUse fits because this is not any of Android's narrow
+             foreground types, and the notification is part of the protection contract. -->
+        <service
+            android:name=".lock.LockGuardService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps Prism's lock screen or a deliberately locked page in front while the user is unlocking or working in it." />
+        </service>
 
         <activity
             android:name=".calls.MeshvoiceActivity"
@@ -1265,6 +1412,30 @@
             android:name=".vpn.ServerDirectoryActivity"
             android:exported="false"
             android:label="Server directory" />
+
+        <activity
+            android:name=".aether.AetherWardrobeActivity"
+            android:exported="false"
+            android:label="Aether's wardrobe"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- MalScan's sandbox. isolatedProcess: a throwaway UID with no permissions, no network and no
+             access to Prism's files or anyone else's. Every APK MalScan reads is parsed here, and every
+             behaviour run executes here; the process is killed after each run. -->
+        <service
+            android:name=".security.MalScanSandboxService"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:process=":malscan_sandbox" />
+
+        <!-- Shizuku, for MalScan's Mobile Verification Toolkit checks. -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
     </application>
 </manifest>

@@ -60,6 +60,8 @@ class MinigamesPageView(context: Context) : FrameLayout(context) {
         Game(GAME_DOOM, "DOOM", "A launcher should be able to run DOOM. Three floors of it."),
         Game(GAME_ZOMBIES, "Zombies", "Wave survival, four survivors, a mesh if you have one."),
         Game(GAME_GEOTAG, "GeoTag", "Tag real walls with art, using the camera and your location."),
+        Game(GAME_HEROES, "Heroes", "Dispatch a hundred superheroes to real emergencies on your map, or switch sides."),
+        Game(GAME_STRINGLAB, "String Lab", "Build a vibrating string in 3D and see what particle it would be."),
     ) + ArcadeGames.ALL.map { Game(it.id, it.title, it.blurb) }
 
     private var listOpen = false
@@ -152,6 +154,8 @@ class MinigamesPageView(context: Context) : FrameLayout(context) {
         GAME_DOOM -> 0.48f
         GAME_ZOMBIES -> 0.44f
         GAME_MINESWEEPER -> 0.32f
+        GAME_STRINGLAB -> 0.15f
+        GAME_HEROES -> 0.3f
         GAME_PONG -> 0.45f
         GAME_PAPER -> 0.4f
         else -> 0.35f
@@ -349,6 +353,8 @@ class MinigamesPageView(context: Context) : FrameLayout(context) {
         GAME_DOOM -> MinigameStore.arcadeBest(GAME_DOOM).let { if (it == 0) "No run yet" else "Best $it" }
         GAME_ZOMBIES -> MinigameStore.arcadeBest(GAME_ZOMBIES).let { if (it == 0) "No run yet" else "Best $it" }
         GAME_GEOTAG -> "${GeoTagStore.places().size} surfaces tagged · ${GeoTagStore.xp()} XP"
+        GAME_HEROES -> "100+ heroes, 100+ villains, 1,000+ emergencies"
+        GAME_STRINGLAB -> "${MinigameStore.stringLabSolved().size}/${com.prism.launcher.science.StringTheory.CHALLENGES.size} challenges solved"
         GAME_CHUTES -> MinigameStore.arcadeBest(GAME_CHUTES).let {
             if (it == 0) "No wins yet" else "$it wins"
         }
@@ -403,6 +409,8 @@ class MinigamesPageView(context: Context) : FrameLayout(context) {
             GAME_DOOM -> openDoomMenu()
             GAME_ZOMBIES -> openZombiesMenu()
             GAME_GEOTAG -> openGeoTag()
+            GAME_STRINGLAB -> show(StringLabView(context))
+            GAME_HEROES -> show(com.prism.launcher.minigames.heroes.HeroesGameView(context))
             GAME_CHUTES -> openChutesMenu()
             else -> if (ArcadeGames.info(id) != null) openArcade(id)
         }
@@ -1159,6 +1167,7 @@ class MinigamesPageView(context: Context) : FrameLayout(context) {
             return true
         }
         (current as? PaperWarView)?.let { if (it.onBack()) return true }
+        (current as? com.prism.launcher.minigames.heroes.HeroesGameView)?.let { if (it.onBack()) return true }
         return false
     }
 
@@ -1173,5 +1182,7 @@ class MinigamesPageView(context: Context) : FrameLayout(context) {
         const val GAME_DOOM = "doom"
         const val GAME_ZOMBIES = "zombies"
         const val GAME_GEOTAG = "geotag"
+        const val GAME_STRINGLAB = "stringlab"
+        const val GAME_HEROES = "heroes"
     }
 }

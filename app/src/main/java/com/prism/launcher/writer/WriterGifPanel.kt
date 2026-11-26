@@ -30,6 +30,7 @@ class WriterGifPanel(context: Context) : LinearLayout(context) {
     private val grid = GridView(context)
     private var kind = WriterGifSource.Kind.GIF
     private var query = ""
+    private var skin = WriterSkins.current(false)
 
     /** Bounded so a fast scroll cannot spawn a thread per tile. */
     private val loader = java.util.concurrent.Executors.newFixedThreadPool(3) { r ->
@@ -61,14 +62,16 @@ class WriterGifPanel(context: Context) : LinearLayout(context) {
     }
 
     fun applyTheme(isDark: Boolean) {
+        skin = WriterSkins.current(isDark)
         setBackgroundColor(
-            PrismSettings.getWriterPanelColor().takeIf { it != 0 }
-                ?: if (isDark) 0xFF1B1B1D.toInt() else 0xFFD1D5DB.toInt()
+            PrismSettings.getWriterPanelColor().takeIf { it != 0 } ?: skin.panel
         )
         status.setTextColor(
-            PrismSettings.getWriterKeyTextColor().takeIf { it != 0 }
-                ?: if (isDark) Color.WHITE else Color.BLACK
+            PrismSettings.getWriterKeyTextColor().takeIf { it != 0 } ?: skin.text
         )
+        listOf(
+            "writer-gif-back", "writer-gif-title", "writer-gif-stickers", "writer-gif-search",
+        ).forEach { tag -> findViewWithTag<TextView>(tag)?.setTextColor(skin.text) }
     }
 
     /** Opens the panel and loads whatever is trending, or explains why it cannot. */
@@ -150,8 +153,9 @@ class WriterGifPanel(context: Context) : LinearLayout(context) {
                 text = "ABC"
                 textSize = 15f
                 gravity = Gravity.CENTER
+                tag = "writer-gif-back"
                 setPadding(dp(14), dp(12), dp(14), dp(12))
-                setTextColor(Color.WHITE)
+                setTextColor(skin.text)
                 setOnClickListener { onBack?.invoke() }
             }
         )
@@ -160,8 +164,9 @@ class WriterGifPanel(context: Context) : LinearLayout(context) {
                 text = "GIFs"
                 textSize = 15f
                 gravity = Gravity.CENTER
+                tag = "writer-gif-title"
                 setPadding(dp(12), dp(12), dp(12), dp(12))
-                setTextColor(Color.WHITE)
+                setTextColor(skin.text)
                 setOnClickListener { open(WriterGifSource.Kind.GIF) }
             }
         )
@@ -170,8 +175,9 @@ class WriterGifPanel(context: Context) : LinearLayout(context) {
                 text = "Stickers"
                 textSize = 15f
                 gravity = Gravity.CENTER
+                tag = "writer-gif-stickers"
                 setPadding(dp(12), dp(12), dp(12), dp(12))
-                setTextColor(Color.WHITE)
+                setTextColor(skin.text)
                 setOnClickListener { open(WriterGifSource.Kind.STICKER) }
             }
         )
@@ -181,8 +187,9 @@ class WriterGifPanel(context: Context) : LinearLayout(context) {
                 text = "Search"
                 textSize = 15f
                 gravity = Gravity.CENTER
+                tag = "writer-gif-search"
                 setPadding(dp(14), dp(12), dp(14), dp(12))
-                setTextColor(Color.WHITE)
+                setTextColor(skin.text)
                 setOnClickListener { submitQuery() }
             }
         )

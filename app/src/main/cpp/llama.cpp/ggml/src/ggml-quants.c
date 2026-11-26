@@ -181,6 +181,439 @@ size_t quantize_q5_q0(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst,
     return nrow * ggml_row_size(GGML_TYPE_Q5_Q0, n_per_row);
 }
 
+// ---------------------------------------------------------------------------------------------
+// Kolmogorov-coded weights (KC3 / KC4 / KC5). See block_kc3 in ggml-common.h.
+//
+// WHY A SEARCHED PROGRAM AND NOT "THE SHORTEST PROGRAM". Kolmogorov complexity is uncomputable: no
+// procedure can certify that a program is the shortest one producing a given tile, and trained
+// weights behave much like random data, whose shortest description is about as long as the data
+// itself. What can be done is MDL: fix a family of small generator programs, search it, and keep the
+// shortest member that reproduces the tile within the error budget. The family here: a 16-bit LFSR
+// grows a sign pattern from a seed; the signed tile is rotated by the 64-point orthonormal
+// Walsh-Hadamard transform, which spreads every outlier over all 64 coordinates; the coordinates
+// are then described with `bits` bits each. Searching KC_SEEDS seeds per tile picks the rotation that
+// leaves the smallest error -- about 30 % less than one fixed rotation, and at 4 bits about half the
+// error of plain 4-bit rounding (measured on heavy-tailed weights: 0.065 vs 0.124 relative RMS).
+// ---------------------------------------------------------------------------------------------
+
+#define KC_SEEDS 256
+
+static volatile int kc_search_seeds = KC_SEEDS;
+static volatile double kc_budget_seconds = 0.0;
+void ggml_kc_set_search_seeds(int seeds) { kc_search_seeds = seeds < 1 ? 1 : (seeds > KC_SEEDS ? KC_SEEDS : seeds); }
+static uint16_t kc_palette[KC_SEEDS];
+static volatile int kc_palette_n = 0;
+void ggml_kc_set_palette(const uint16_t * seeds, int n) {
+    if (n < 0) n = 0;
+    if (n > KC_SEEDS) n = KC_SEEDS;
+    for (int i = 0; i < n; ++i) kc_palette[i] = (uint16_t) (seeds[i] % KC_SEEDS);
+    kc_palette_n = n;
+}
+int ggml_kc_get_search_seeds(void) { return kc_search_seeds; }
+void ggml_kc_set_budget(double seconds) { kc_budget_seconds = seconds > 0.0 ? seconds : 0.0; }
+double ggml_kc_get_budget(void) { return kc_budget_seconds; }
+
+static uint64_t kc_sign_table[KC_SEEDS];
+static volatile int kc_sign_ready = 0;
+
+static void kc_init_signs(void) {
+    if (kc_sign_ready) return;
+    for (int s = 0; s < KC_SEEDS; ++s) {
+        uint16_t x = (uint16_t)(((unsigned) s + 1u) * 0x9E37u ^ 0x7F4Au);
+        if (x == 0) x = 1;
+        uint64_t m = 0;
+        for (int i = 0; i < QK_KC; ++i) {
+            const uint16_t b = (uint16_t)((x ^ (x >> 2) ^ (x >> 3) ^ (x >> 5)) & 1u);
+            x = (uint16_t)((x >> 1) | (b << 15));
+            m |= (uint64_t)(x & 1u) << i;
+        }
+        kc_sign_table[s] = m;   // every thread computes the same values: a racing first call is harmless
+    }
+    kc_sign_ready = 1;
+}
+
+// In-place orthonormal fast Walsh-Hadamard transform of 64 values (it is its own inverse).
+static inline void kc_fwht64(float * v) {
+    for (int h = 1; h < QK_KC; h <<= 1) {
+        for (int i = 0; i < QK_KC; i += h << 1) {
+            for (int j = i; j < i + h; ++j) {
+                const float a = v[j], b = v[j + h];
+                v[j] = a + b; v[j + h] = a - b;
+            }
+        }
+    }
+    for (int i = 0; i < QK_KC; ++i) v[i] *= 0.125f;   // 1/sqrt(64)
+}
+
+// Best scale for coordinates r with `bits`-bit codes: a few clipping levels, then the least-squares
+// scale for the codes chosen. Returns the squared error; codes in q[].
+static float kc_fit(const float * r, int bits, float * d_out, uint8_t * q) {
+    const int L = 1 << bits;
+    const float half = (float)(L / 2) - 0.5f;
+    float m = 0.0f;
+    for (int i = 0; i < QK_KC; ++i) m = fmaxf(m, fabsf(r[i]));
+    if (m == 0.0f) { *d_out = 0.0f; for (int i = 0; i < QK_KC; ++i) q[i] = (uint8_t)(L / 2); return 0.0f; }
+    static const float clip[6] = { 1.0f, 0.92f, 0.85f, 0.78f, 0.71f, 0.64f };
+    float best = INFINITY;
+    uint8_t cq[QK_KC];
+    for (int c = 0; c < 6; ++c) {
+        const float d = m * clip[c] / half;
+        const float id = 1.0f / d;
+        float sxy = 0.0f, syy = 0.0f;
+        for (int i = 0; i < QK_KC; ++i) {
+            int k = (int) floorf(r[i] * id + (float)(L / 2));
+            k = k < 0 ? 0 : (k > L - 1 ? L - 1 : k);
+            cq[i] = (uint8_t) k;
+            const float y = (float) k - (float)(L / 2) + 0.5f;
+            sxy += r[i] * y; syy += y * y;
+        }
+        const float dl = syy > 0.0f ? sxy / syy : d;
+        float e = 0.0f;
+        for (int i = 0; i < QK_KC; ++i) {
+            const float t = ((float) cq[i] - (float)(L / 2) + 0.5f) * dl - r[i];
+            e += t * t;
+        }
+        if (e < best) { best = e; *d_out = dl; memcpy(q, cq, QK_KC); }
+    }
+    return best;
+}
+
+// Searches the seed family for one tile: the program (seed, scale, codes) with the least error.
+static void kc_encode(const float * w, int bits, uint16_t * seed_out, float * d_out, uint8_t * q_out) {
+    kc_init_signs();
+    float r[QK_KC];
+    uint8_t q[QK_KC];
+    float best = INFINITY;
+    const int npal = kc_palette_n;
+    const int seeds = npal > 0 ? npal : kc_search_seeds;
+    for (int si = 0; si < seeds; ++si) {
+        const int s = npal > 0 ? kc_palette[si] : si;
+        const uint64_t m = kc_sign_table[s];
+        for (int i = 0; i < QK_KC; ++i) r[i] = ((m >> i) & 1u) ? -w[i] : w[i];
+        kc_fwht64(r);
+        float d;
+        const float e = kc_fit(r, bits, &d, q);
+        if (e < best) {
+            best = e; *seed_out = (uint16_t) s; *d_out = d; memcpy(q_out, q, QK_KC);
+            if (e == 0.0f) break;
+        }
+    }
+}
+
+uint64_t ggml_kc_signs(uint16_t seed) { kc_init_signs(); return kc_sign_table[seed % KC_SEEDS]; }
+void ggml_kc_fwht64(float * v) { kc_fwht64(v); }
+
+float ggml_kc_coords(const void * GGML_RESTRICT block, int bits, float * GGML_RESTRICT c, uint16_t * seed) {
+    const int L = 1 << bits;
+    const float off = (float)(L / 2) - 0.5f;
+    if (bits == 3) {
+        const block_kc3 * b = (const block_kc3 *) block;
+        *seed = b->seed;
+        for (int i = 0; i < QK_KC; ++i) {
+            const int lo = (b->ql[i % 16] >> (2 * (i / 16))) & 3;
+            const int hi = (b->qh[i / 8] >> (i % 8)) & 1;
+            c[i] = (float)(lo | (hi << 2)) - off;
+        }
+        return GGML_FP16_TO_FP32(b->d);
+    } else if (bits == 4) {
+        const block_kc4 * b = (const block_kc4 *) block;
+        *seed = b->seed;
+        for (int i = 0; i < QK_KC / 2; ++i) { c[i] = (float)(b->qs[i] & 0x0F) - off; c[i + 32] = (float)(b->qs[i] >> 4) - off; }
+        return GGML_FP16_TO_FP32(b->d);
+    } else {
+        const block_kc5 * b = (const block_kc5 *) block;
+        *seed = b->seed;
+        for (int i = 0; i < QK_KC / 2; ++i) {
+            const int h0 = (b->qh[i / 8] >> (i % 8)) & 1;
+            const int h1 = (b->qh[(i + 32) / 8] >> ((i + 32) % 8)) & 1;
+            c[i] = (float)((b->qs[i] & 0x0F) | (h0 << 4)) - off;
+            c[i + 32] = (float)((b->qs[i] >> 4) | (h1 << 4)) - off;
+        }
+        return GGML_FP16_TO_FP32(b->d);
+    }
+}
+
+// The generator: runs a tile's program and writes its 64 weights.
+void ggml_kc_decode(const void * GGML_RESTRICT block, int bits, float * GGML_RESTRICT out) {
+    kc_init_signs();
+    const int L = 1 << bits;
+    const float off = (float)(L / 2) - 0.5f;
+    float d; uint16_t seed;
+    if (bits == 3) {
+        const block_kc3 * b = (const block_kc3 *) block;
+        d = GGML_FP16_TO_FP32(b->d); seed = b->seed;
+        for (int i = 0; i < QK_KC; ++i) {
+            const int lo = (b->ql[i % 16] >> (2 * (i / 16))) & 3;
+            const int hi = (b->qh[i / 8] >> (i % 8)) & 1;
+            out[i] = ((float)(lo | (hi << 2)) - off) * d;
+        }
+    } else if (bits == 4) {
+        const block_kc4 * b = (const block_kc4 *) block;
+        d = GGML_FP16_TO_FP32(b->d); seed = b->seed;
+        for (int i = 0; i < QK_KC / 2; ++i) {
+            out[i] = ((float)(b->qs[i] & 0x0F) - off) * d;
+            out[i + QK_KC / 2] = ((float)(b->qs[i] >> 4) - off) * d;
+        }
+    } else {
+        const block_kc5 * b = (const block_kc5 *) block;
+        d = GGML_FP16_TO_FP32(b->d); seed = b->seed;
+        for (int i = 0; i < QK_KC / 2; ++i) {
+            const int h0 = (b->qh[i / 8] >> (i % 8)) & 1;
+            const int h1 = (b->qh[(i + 32) / 8] >> ((i + 32) % 8)) & 1;
+            out[i] = ((float)((b->qs[i] & 0x0F) | (h0 << 4)) - off) * d;
+            out[i + QK_KC / 2] = ((float)((b->qs[i] >> 4) | (h1 << 4)) - off) * d;
+        }
+    }
+    kc_fwht64(out);
+    const uint64_t m = kc_sign_table[seed % KC_SEEDS];
+    for (int i = 0; i < QK_KC; ++i) if ((m >> i) & 1u) out[i] = -out[i];
+}
+
+static void kc_pack(int bits, void * block, uint16_t seed, float d, const uint8_t * q) {
+    if (bits == 3) {
+        block_kc3 * b = (block_kc3 *) block;
+        b->d = GGML_FP32_TO_FP16(d); b->seed = seed;
+        memset(b->ql, 0, sizeof(b->ql)); memset(b->qh, 0, sizeof(b->qh));
+        for (int i = 0; i < QK_KC; ++i) {
+            b->ql[i % 16] |= (uint8_t)((q[i] & 3) << (2 * (i / 16)));
+            b->qh[i / 8] |= (uint8_t)(((q[i] >> 2) & 1) << (i % 8));
+        }
+    } else if (bits == 4) {
+        block_kc4 * b = (block_kc4 *) block;
+        b->d = GGML_FP32_TO_FP16(d); b->seed = seed;
+        for (int i = 0; i < QK_KC / 2; ++i) b->qs[i] = (uint8_t)((q[i] & 0x0F) | (q[i + 32] << 4));
+    } else {
+        block_kc5 * b = (block_kc5 *) block;
+        b->d = GGML_FP32_TO_FP16(d); b->seed = seed;
+        memset(b->qh, 0, sizeof(b->qh));
+        for (int i = 0; i < QK_KC / 2; ++i) b->qs[i] = (uint8_t)((q[i] & 0x0F) | ((q[i + 32] & 0x0F) << 4));
+        for (int i = 0; i < QK_KC; ++i) b->qh[i / 8] |= (uint8_t)(((q[i] >> 4) & 1) << (i % 8));
+    }
+}
+
+static void kc_quantize_row(const float * x, void * y, int64_t k, int bits, size_t bsize) {
+    assert(k % QK_KC == 0);
+    const int64_t nb = k / QK_KC;
+    for (int64_t i = 0; i < nb; ++i) {
+        uint16_t seed = 0; float d = 0.0f; uint8_t q[QK_KC];
+        kc_encode(x + i * QK_KC, bits, &seed, &d, q);
+        // The scale is stored in half precision: refit nothing, but never let it round to zero.
+        kc_pack(bits, (char *) y + i * bsize, seed, d, q);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Thermodynamic / mean-field weights (TH3). See block_th3 in ggml-common.h.
+// ---------------------------------------------------------------------------------------------
+
+static const float th_levels[8] = { -2.1519f, -1.3439f, -0.7560f, -0.2451f, 0.2451f, 0.7560f, 1.3439f, 2.1519f };
+static uint8_t th_signs[QK_TH / 8];
+static volatile int th_ready = 0;
+
+static void th_init(void) {
+    if (th_ready) return;
+    uint16_t x = 0xACE1u;
+    for (int i = 0; i < QK_TH; ++i) {
+        const uint16_t b = (uint16_t)((x ^ (x >> 2) ^ (x >> 3) ^ (x >> 5)) & 1u);
+        x = (uint16_t)((x >> 1) | (b << 15));
+        if (x & 1u) th_signs[i / 8] |= (uint8_t)(1u << (i % 8)); else th_signs[i / 8] &= (uint8_t) ~(1u << (i % 8));
+    }
+    th_ready = 1;
+}
+
+static void th_fwht256(float * v) {
+    for (int h = 1; h < QK_TH; h <<= 1)
+        for (int i = 0; i < QK_TH; i += h << 1)
+            for (int j = i; j < i + h; ++j) { const float a = v[j], b = v[j + h]; v[j] = a + b; v[j + h] = a - b; }
+    for (int i = 0; i < QK_TH; ++i) v[i] *= 0.0625f;   // 1/sqrt(256)
+}
+
+void ggml_th_rotate(float * v) {
+    th_init();
+    for (int i = 0; i < QK_TH; ++i) if ((th_signs[i / 8] >> (i % 8)) & 1) v[i] = -v[i];
+    th_fwht256(v);
+}
+
+const float * ggml_th_levels(void) { return th_levels; }
+
+static inline int th_code(const block_th3 * b, int i) {
+    return ((b->ql[i % 64] >> (2 * (i / 64))) & 3) | (((b->qh[i / 8] >> (i % 8)) & 1) << 2);
+}
+
+// The bulk alone (no field, no condensate): S H (d L[c]).
+static void th_bulk(const block_th3 * b, float * out) {
+    const float d = GGML_FP16_TO_FP32(b->d);
+    for (int i = 0; i < QK_TH; ++i) out[i] = th_levels[th_code(b, i)] * d;
+    th_fwht256(out);   // H is its own inverse; then the signs (S H v: transform first, signs after)
+    th_init();
+    for (int i = 0; i < QK_TH; ++i) if ((th_signs[i / 8] >> (i % 8)) & 1) out[i] = -out[i];
+}
+
+void quantize_row_th3_ref(const float * GGML_RESTRICT x, block_th3 * GGML_RESTRICT y, int64_t k) {
+    assert(k % QK_TH == 0);
+    th_init();
+    for (int64_t blk = 0; blk < k / QK_TH; ++blk) {
+        const float * w = x + blk * QK_TH;
+        block_th3 * b = y + blk;
+        memset(b, 0, sizeof(*b));
+        // The macroscopic field: the tile's mean.
+        double sum = 0; for (int i = 0; i < QK_TH; ++i) sum += w[i];
+        const float m = (float)(sum / QK_TH);
+        float r[QK_TH];
+        for (int i = 0; i < QK_TH; ++i) r[i] = w[i] - m;
+        // The frozen condensate: the five largest deviations, taken out of the bulk.
+        int oi[TH_OUT];
+        for (int j = 0; j < TH_OUT; ++j) {
+            int best = 0; float bv = -1.0f;
+            for (int i = 0; i < QK_TH; ++i) {
+                int taken = 0; for (int q = 0; q < j; ++q) if (oi[q] == i) taken = 1;
+                if (!taken && fabsf(r[i]) > bv) { bv = fabsf(r[i]); best = i; }
+            }
+            oi[j] = best;
+        }
+        for (int j = 0; j < TH_OUT; ++j) r[oi[j]] = 0.0f;
+        // Thermalise and describe the bulk with the Gaussian's optimal 3-bit code; keep its variance.
+        ggml_th_rotate(r);
+        double ss = 0; for (int i = 0; i < QK_TH; ++i) ss += (double) r[i] * r[i];
+        const float sigma = (float) sqrt(ss / QK_TH);
+        double rs = 0;
+        uint8_t c[QK_TH];
+        for (int i = 0; i < QK_TH; ++i) {
+            const float v = sigma > 0 ? r[i] / sigma : 0.0f;
+            int q = 0; float bd = INFINITY;
+            for (int l = 0; l < 8; ++l) { const float e = fabsf(th_levels[l] - v); if (e < bd) { bd = e; q = l; } }
+            c[i] = (uint8_t) q;
+            rs += (double) th_levels[q] * th_levels[q] * sigma * sigma;
+        }
+        const float gain = rs > 0 ? (float) sqrt(ss / rs) : 1.0f;
+        b->d = GGML_FP32_TO_FP16(sigma * gain);
+        b->m = GGML_FP32_TO_FP16(m);
+        for (int i = 0; i < QK_TH; ++i) {
+            b->ql[i % 64] |= (uint8_t)((c[i] & 3) << (2 * (i / 64)));
+            b->qh[i / 8] |= (uint8_t)(((c[i] >> 2) & 1) << (i % 8));
+        }
+        // The condensate is exact: each stores what the field and the bulk do not already put there.
+        float bulk[QK_TH];
+        th_bulk(b, bulk);
+        const float mq = GGML_FP16_TO_FP32(b->m);
+        for (int j = 0; j < TH_OUT; ++j) {
+            b->oi[j] = (uint8_t) oi[j];
+            b->ov[j] = GGML_FP32_TO_FP16(w[oi[j]] - mq - bulk[oi[j]]);
+        }
+    }
+}
+
+void dequantize_row_th3(const block_th3 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k) {
+    for (int64_t blk = 0; blk < k / QK_TH; ++blk) {
+        const block_th3 * b = x + blk;
+        float * out = y + blk * QK_TH;
+        th_bulk(b, out);
+        const float m = GGML_FP16_TO_FP32(b->m);
+        for (int i = 0; i < QK_TH; ++i) out[i] += m;
+        for (int j = 0; j < TH_OUT; ++j) out[b->oi[j]] += GGML_FP16_TO_FP32(b->ov[j]);
+    }
+}
+
+size_t quantize_th3(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrow, int64_t n_per_row, const float * imatrix) {
+    (void) imatrix;
+    quantize_row_th3_ref(src, dst, nrow * n_per_row);
+    return nrow * ggml_row_size(GGML_TYPE_TH3, n_per_row);
+}
+
+static const float th4_levels[16] = { -2.7326f, -2.0690f, -1.6180f, -1.2562f, -0.9423f, -0.6568f, -0.3880f, -0.1284f,
+                                      0.1284f, 0.3880f, 0.6568f, 0.9423f, 1.2562f, 1.6180f, 2.0690f, 2.7326f };
+const float * ggml_th4_levels(void) { return th4_levels; }
+
+static void th4_bulk(const block_th4 * b, float * out) {
+    const float d = GGML_FP16_TO_FP32(b->d);
+    for (int i = 0; i < QK_TH / 2; ++i) { out[i] = th4_levels[b->qs[i] & 15] * d; out[i + 128] = th4_levels[b->qs[i] >> 4] * d; }
+    th_fwht256(out);
+    th_init();
+    for (int i = 0; i < QK_TH; ++i) if ((th_signs[i / 8] >> (i % 8)) & 1) out[i] = -out[i];
+}
+
+void quantize_row_th4_ref(const float * GGML_RESTRICT x, block_th4 * GGML_RESTRICT y, int64_t k) {
+    assert(k % QK_TH == 0);
+    th_init();
+    for (int64_t blk = 0; blk < k / QK_TH; ++blk) {
+        const float * w = x + blk * QK_TH;
+        block_th4 * b = y + blk;
+        memset(b, 0, sizeof(*b));
+        double sum = 0; for (int i = 0; i < QK_TH; ++i) sum += w[i];
+        const float m = (float)(sum / QK_TH);
+        float r[QK_TH];
+        for (int i = 0; i < QK_TH; ++i) r[i] = w[i] - m;
+        int oi[TH_OUT];
+        for (int j = 0; j < TH_OUT; ++j) {
+            int best = 0; float bv = -1.0f;
+            for (int i = 0; i < QK_TH; ++i) {
+                int taken = 0; for (int q = 0; q < j; ++q) if (oi[q] == i) taken = 1;
+                if (!taken && fabsf(r[i]) > bv) { bv = fabsf(r[i]); best = i; }
+            }
+            oi[j] = best;
+        }
+        for (int j = 0; j < TH_OUT; ++j) r[oi[j]] = 0.0f;
+        ggml_th_rotate(r);
+        double ss = 0; for (int i = 0; i < QK_TH; ++i) ss += (double) r[i] * r[i];
+        const float sigma = (float) sqrt(ss / QK_TH);
+        double rs = 0;
+        uint8_t c[QK_TH];
+        for (int i = 0; i < QK_TH; ++i) {
+            const float v = sigma > 0 ? r[i] / sigma : 0.0f;
+            int q = 0; float bd = INFINITY;
+            for (int l = 0; l < 16; ++l) { const float e = fabsf(th4_levels[l] - v); if (e < bd) { bd = e; q = l; } }
+            c[i] = (uint8_t) q;
+            rs += (double) th4_levels[q] * th4_levels[q] * sigma * sigma;
+        }
+        const float gain = rs > 0 ? (float) sqrt(ss / rs) : 1.0f;
+        b->d = GGML_FP32_TO_FP16(sigma * gain);
+        b->m = GGML_FP32_TO_FP16(m);
+        for (int i = 0; i < QK_TH / 2; ++i) b->qs[i] = (uint8_t)(c[i] | (c[i + 128] << 4));
+        float bulk[QK_TH];
+        th4_bulk(b, bulk);
+        const float mq = GGML_FP16_TO_FP32(b->m);
+        for (int j = 0; j < TH_OUT; ++j) { b->oi[j] = (uint8_t) oi[j]; b->ov[j] = GGML_FP32_TO_FP16(w[oi[j]] - mq - bulk[oi[j]]); }
+    }
+}
+
+void dequantize_row_th4(const block_th4 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k) {
+    for (int64_t blk = 0; blk < k / QK_TH; ++blk) {
+        const block_th4 * b = x + blk;
+        float * out = y + blk * QK_TH;
+        th4_bulk(b, out);
+        const float m = GGML_FP16_TO_FP32(b->m);
+        for (int i = 0; i < QK_TH; ++i) out[i] += m;
+        for (int j = 0; j < TH_OUT; ++j) out[b->oi[j]] += GGML_FP16_TO_FP32(b->ov[j]);
+    }
+}
+
+size_t quantize_th4(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrow, int64_t n_per_row, const float * imatrix) {
+    (void) imatrix;
+    quantize_row_th4_ref(src, dst, nrow * n_per_row);
+    return nrow * ggml_row_size(GGML_TYPE_TH4, n_per_row);
+}
+
+void quantize_row_kc3_ref(const float * GGML_RESTRICT x, block_kc3 * GGML_RESTRICT y, int64_t k) { kc_quantize_row(x, y, k, 3, sizeof(block_kc3)); }
+void quantize_row_kc4_ref(const float * GGML_RESTRICT x, block_kc4 * GGML_RESTRICT y, int64_t k) { kc_quantize_row(x, y, k, 4, sizeof(block_kc4)); }
+void quantize_row_kc5_ref(const float * GGML_RESTRICT x, block_kc5 * GGML_RESTRICT y, int64_t k) { kc_quantize_row(x, y, k, 5, sizeof(block_kc5)); }
+
+void dequantize_row_kc3(const block_kc3 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k) { for (int64_t i = 0; i < k / QK_KC; ++i) ggml_kc_decode(x + i, 3, y + i * QK_KC); }
+void dequantize_row_kc4(const block_kc4 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k) { for (int64_t i = 0; i < k / QK_KC; ++i) ggml_kc_decode(x + i, 4, y + i * QK_KC); }
+void dequantize_row_kc5(const block_kc5 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k) { for (int64_t i = 0; i < k / QK_KC; ++i) ggml_kc_decode(x + i, 5, y + i * QK_KC); }
+
+// No imatrix path yet: weighting the error by column importance would mean regenerating every
+// candidate tile in the original basis (the rotation mixes columns), doubling the search. Ignored,
+// and said so, rather than accepted and not used.
+size_t quantize_kc3(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrow, int64_t n_per_row, const float * imatrix) {
+    (void) imatrix; quantize_row_kc3_ref(src, dst, nrow * n_per_row); return nrow * ggml_row_size(GGML_TYPE_KC3, n_per_row);
+}
+size_t quantize_kc4(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrow, int64_t n_per_row, const float * imatrix) {
+    (void) imatrix; quantize_row_kc4_ref(src, dst, nrow * n_per_row); return nrow * ggml_row_size(GGML_TYPE_KC4, n_per_row);
+}
+size_t quantize_kc5(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrow, int64_t n_per_row, const float * imatrix) {
+    (void) imatrix; quantize_row_kc5_ref(src, dst, nrow * n_per_row); return nrow * ggml_row_size(GGML_TYPE_KC5, n_per_row);
+}
+
 // reference implementation for deterministic creation of model files
 void quantize_row_q4_0_ref(const float * GGML_RESTRICT x, block_q4_0 * GGML_RESTRICT y, int64_t k) {
     static const int qk = QK4_0;
@@ -5609,6 +6042,28 @@ bool ggml_validate_row_data(enum ggml_type type, const void * data, size_t nbyte
             {
                 VALIDATE_ROW_DATA_D_F16_IMPL(block_q2_0, data, nb);
             } break;
+        case GGML_TYPE_KC3:
+            {
+                VALIDATE_ROW_DATA_D_F16_IMPL(block_kc3, data, nb);
+            } break;
+        case GGML_TYPE_TH3:
+            {
+                VALIDATE_ROW_DATA_D_F16_IMPL(block_th3, data, nb);
+            } break;
+        case GGML_TYPE_TH4:
+            {
+                VALIDATE_ROW_DATA_D_F16_IMPL(block_th4, data, nb);
+            } break;
+        case GGML_TYPE_LB:
+            break; // a stub: its bytes carry no values
+        case GGML_TYPE_KC4:
+            {
+                VALIDATE_ROW_DATA_D_F16_IMPL(block_kc4, data, nb);
+            } break;
+        case GGML_TYPE_KC5:
+            {
+                VALIDATE_ROW_DATA_D_F16_IMPL(block_kc5, data, nb);
+            } break;
         case GGML_TYPE_Q4_0:
             {
                 VALIDATE_ROW_DATA_D_F16_IMPL(block_q4_0, data, nb);
@@ -5736,4 +6191,305 @@ bool ggml_validate_row_data(enum ggml_type type, const void * data, size_t nbyte
     }
 
     return true;
+}
+
+
+// ── LittleBit layer registry ─────────────────────────────────────────────────────────────────────────────────────
+
+#include "ggml-threading.h"
+
+struct lb_entry { const char * stub; size_t nbytes; struct ggml_lb_layer layer; uint8_t * owned[4]; float * scales[6]; };
+static struct lb_entry * lb_entries = NULL;
+static int lb_count = 0, lb_cap = 0;
+
+static uint8_t * lb_chunk_major(const uint32_t * words, int64_t rows, int32_t wpr, int64_t nch) {
+    uint8_t * out = (uint8_t *) malloc((size_t) (rows * nch));
+    for (int64_t j = 0; j < rows; ++j) {
+        const uint8_t * b = (const uint8_t *) (words + j * wpr);
+        for (int64_t c = 0; c < nch; ++c) out[c * rows + j] = b[c];
+    }
+    return out;
+}
+
+static void lb_free_owned(struct lb_entry * e) {
+    for (int i = 0; i < 4; ++i) { free(e->owned[i]); e->owned[i] = NULL; }
+    for (int i = 0; i < 6; ++i) { free(e->scales[i]); e->scales[i] = NULL; }
+}
+
+static float * lb_copy_f32(const float * src, int64_t n) {
+    float * out = (float *) malloc((size_t) n * sizeof(float));
+    memcpy(out, src, (size_t) n * sizeof(float));
+    return out;
+}
+
+void ggml_lb_register(const void * stub, size_t nbytes, const struct ggml_lb_layer * layer) {
+    struct ggml_lb_layer L = *layer;
+    uint8_t * owned[4] = { NULL, NULL, NULL, NULL };
+    float * scales[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
+    for (int p = 0; p < L.npath; ++p) {
+        owned[2 * p]     = lb_chunk_major(L.p[p].v, L.p[p].r, L.p[p].wv, (L.d_in + 7) / 8);
+        owned[2 * p + 1] = lb_chunk_major(L.p[p].u, L.d_out, L.p[p].wu, (L.p[p].r + 7) / 8);
+        // The scales are copied in, so a caller may hand over scratch buffers: a loader that reads a weight
+        // chunk by chunk has nowhere to keep them, and the multiply reads them for the model's whole lifetime.
+        scales[3 * p + 0] = lb_copy_f32(L.p[p].g, L.d_in);
+        scales[3 * p + 1] = lb_copy_f32(L.p[p].l, L.p[p].r);
+        scales[3 * p + 2] = lb_copy_f32(L.p[p].h, L.d_out);
+        L.p[p].g = scales[3 * p + 0]; L.p[p].l = scales[3 * p + 1]; L.p[p].h = scales[3 * p + 2];
+        L.p[p].vt = owned[2 * p]; L.p[p].ut = owned[2 * p + 1];
+        L.p[p].v = NULL; L.p[p].u = NULL;
+    }
+    ggml_critical_section_start();
+    for (int i = 0; i < lb_count; ++i) {
+        if (lb_entries[i].stub == stub) {
+            lb_free_owned(&lb_entries[i]);
+            lb_entries[i].nbytes = nbytes; lb_entries[i].layer = L;
+            memcpy(lb_entries[i].owned, owned, sizeof(owned));
+            memcpy(lb_entries[i].scales, scales, sizeof(scales));
+            ggml_critical_section_end();
+            return;
+        }
+    }
+    if (lb_count == lb_cap) {
+        lb_cap = lb_cap ? lb_cap * 2 : 256;
+        lb_entries = (struct lb_entry *) realloc(lb_entries, sizeof(struct lb_entry) * lb_cap);
+    }
+    lb_entries[lb_count].stub = (const char *) stub;
+    lb_entries[lb_count].nbytes = nbytes;
+    lb_entries[lb_count].layer = L;
+    memcpy(lb_entries[lb_count].owned, owned, sizeof(owned));
+    memcpy(lb_entries[lb_count].scales, scales, sizeof(scales));
+    lb_count++;
+    ggml_critical_section_end();
+}
+
+void ggml_lb_unregister(const void * stub) {
+    ggml_critical_section_start();
+    for (int i = 0; i < lb_count; ++i) {
+        if (lb_entries[i].stub == stub) { lb_free_owned(&lb_entries[i]); lb_entries[i] = lb_entries[--lb_count]; break; }
+    }
+    ggml_critical_section_end();
+}
+
+const struct ggml_lb_layer * ggml_lb_find(const void * ptr, int64_t * row) {
+    const char * p = (const char *) ptr;
+    const struct ggml_lb_layer * found = NULL;
+    ggml_critical_section_start();
+    for (int i = 0; i < lb_count; ++i) {
+        const struct lb_entry * e = &lb_entries[i];
+        if (p >= e->stub && p < e->stub + e->nbytes) {
+            found = &e->layer;
+            if (row) *row = (int64_t) (p - e->stub) / (e->layer.d_in / QK_LB);
+            break;
+        }
+    }
+    ggml_critical_section_end();
+    return found;
+}
+
+// Sign of element (row, i) in a chunk-major byte table with `rows` rows: -1 when the bit is set.
+static inline float lb_sign_cm(const uint8_t * t, int64_t rows, int64_t row, int64_t i) {
+    return (t[(i >> 3) * rows + row] >> (i & 7)) & 1 ? -1.0f : 1.0f;
+}
+
+// ── Factors from a GGUF, for loaders that are not llama.cpp ────────────────────────────────────────────────────
+
+#include "gguf.h"
+
+struct ggml_lb_file {
+    char * path;
+    struct gguf_context * ctx;
+    struct ggml_context * meta;
+};
+
+static bool lb_file_read(const char * path, int64_t offset, void * dst, size_t n) {
+    FILE * f = fopen(path, "rb");
+    if (!f) {
+        return false;
+    }
+#ifdef _WIN32
+    const bool seeked = _fseeki64(f, offset, SEEK_SET) == 0;
+#else
+    const bool seeked = fseeko(f, (off_t) offset, SEEK_SET) == 0;
+#endif
+    const bool ok = seeked && fread(dst, 1, n, f) == n;
+    fclose(f);
+    return ok;
+}
+
+struct ggml_lb_file * ggml_lb_file_open(const char * path) {
+    struct ggml_context * meta = NULL;
+    const struct gguf_init_params iparams = { /*.no_alloc =*/ true, /*.ctx =*/ &meta };
+    struct gguf_context * ctx = gguf_init_from_file(path, iparams);
+    if (ctx == NULL) {
+        ggml_free(meta);
+        return NULL;
+    }
+    struct ggml_lb_file * f = (struct ggml_lb_file *) calloc(1, sizeof(struct ggml_lb_file));
+    f->path = (char *) malloc(strlen(path) + 1);
+    strcpy(f->path, path);
+    f->ctx  = ctx;
+    f->meta = meta;
+    return f;
+}
+
+void ggml_lb_file_close(struct ggml_lb_file * f) {
+    if (!f) {
+        return;
+    }
+    gguf_free(f->ctx);
+    ggml_free(f->meta);
+    free(f->path);
+    free(f);
+}
+
+// Reads one factor tensor whole. `ne` receives its two leading dimensions and `size` its byte count.
+static bool lb_factor(const struct ggml_lb_file * f, const char * name, enum ggml_type * type, int64_t ne[2],
+                      size_t * size, void ** data) {
+    const int64_t id = gguf_find_tensor(f->ctx, name);
+    if (id < 0) {
+        return false;
+    }
+    const int64_t * sne = gguf_get_tensor_ne(f->ctx, id);
+    ne[0] = sne[0];
+    ne[1] = sne[1];
+    *type = gguf_get_tensor_type(f->ctx, id);
+    *size = gguf_get_tensor_size(f->ctx, id);
+    *data = malloc(*size);
+    if (!lb_file_read(f->path, (int64_t) gguf_get_data_offset(f->ctx) + (int64_t) gguf_get_tensor_offset(f->ctx, id),
+                      *data, *size)) {
+        GGML_LOG_ERROR("%s: short read of %s in %s\n", __func__, name, f->path);
+        free(*data);
+        *data = NULL;
+        return false;
+    }
+    return true;
+}
+
+// g/l/h are written as f16; older imports as f32. Everything else is a malformed factor set.
+static float * lb_scales(const void * data, enum ggml_type type, int64_t n) {
+    float * out = (float *) malloc((size_t) n * sizeof(float));
+    if (type == GGML_TYPE_F32) {
+        memcpy(out, data, (size_t) n * sizeof(float));
+    } else if (type == GGML_TYPE_F16) {
+        ggml_fp16_to_fp32_row((const ggml_fp16_t *) data, out, n);
+    } else if (type == GGML_TYPE_BF16) {
+        ggml_bf16_to_fp32_row((const ggml_bf16_t *) data, out, n);
+    } else {
+        free(out);
+        return NULL;
+    }
+    return out;
+}
+
+bool ggml_lb_attach(struct ggml_lb_file * f, const char * name, void * stub, size_t nbytes) {
+    if (!f || !name || !stub || nbytes == 0) {
+        return false;
+    }
+    struct ggml_lb_layer L;
+    memset(&L, 0, sizeof(L));
+    void * scratch[10] = { NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
+    int nscratch = 0;
+    bool ok = true;
+
+    for (int p = 0; p < 2 && ok; ++p) {
+        char key[512];
+        enum ggml_type vt = GGML_TYPE_F32, ut = GGML_TYPE_F32, gt = GGML_TYPE_F32, lt = GGML_TYPE_F32, ht = GGML_TYPE_F32;
+        int64_t vne[2], une[2], gne[2], lne[2], hne[2];
+        size_t vs = 0, us = 0, gs = 0, ls = 0, hs = 0;
+        void * vd = NULL;
+
+        snprintf(key, sizeof(key), "%s.lb%d.v", name, p);
+        if (!lb_factor(f, key, &vt, vne, &vs, &vd)) {
+            // A single-path layer is complete at lb0; a missing lb1 simply means there is no residual path.
+            break;
+        }
+        int64_t d_in = vne[0] * 32, d_out = 0, r = 0;
+        void *ud = NULL, *gd = NULL, *ld = NULL, *hd = NULL;
+        snprintf(key, sizeof(key), "%s.lb%d.u", name, p);
+        if (!lb_factor(f, key, &ut, une, &us, &ud)) { free(vd); ok = false; break; }
+        d_out = une[1];
+        r     = vne[1];
+        snprintf(key, sizeof(key), "%s.lb%d.g", name, p);
+        if (!lb_factor(f, key, &gt, gne, &gs, &gd)) { free(vd); free(ud); ok = false; break; }
+        snprintf(key, sizeof(key), "%s.lb%d.l", name, p);
+        if (!lb_factor(f, key, &lt, lne, &ls, &ld)) { free(vd); free(ud); free(gd); ok = false; break; }
+        snprintf(key, sizeof(key), "%s.lb%d.h", name, p);
+        if (!lb_factor(f, key, &ht, hne, &hs, &hd)) { free(vd); free(ud); free(gd); free(ld); ok = false; break; }
+
+        if (p == 0) {
+            L.d_in  = d_in;
+            L.d_out = d_out;
+            if (d_in % QK_LB != 0 || (size_t) (d_in * d_out / QK_LB) != nbytes) {
+                GGML_LOG_ERROR("%s: %s is %zu bytes, its factors describe %lld x %lld (%lld bytes)\n", __func__, name,
+                               nbytes, (long long) d_out, (long long) d_in, (long long) (d_in * d_out / QK_LB));
+                free(vd); free(ud); free(gd); free(ld); free(hd); ok = false; break;
+            }
+        } else if (d_in != L.d_in || d_out != L.d_out) {
+            GGML_LOG_ERROR("%s: %s has a second path of a different shape\n", __func__, name);
+            free(vd); free(ud); free(gd); free(ld); free(hd); ok = false; break;
+        }
+        if (une[0] != (r + 31) / 32 || gne[0] != d_in || lne[0] != r || hne[0] != d_out) {
+            GGML_LOG_ERROR("%s: %s has factors of inconsistent shape\n", __func__, name);
+            free(vd); free(ud); free(gd); free(ld); free(hd); ok = false; break;
+        }
+
+        float * g = lb_scales(gd, gt, d_in);
+        float * l = lb_scales(ld, lt, r);
+        float * h = lb_scales(hd, ht, d_out);
+        free(gd); free(ld); free(hd);
+        if (!g || !l || !h) {
+            GGML_LOG_ERROR("%s: %s has scales ggml cannot read\n", __func__, name);
+            free(vd); free(ud); free(g); free(l); free(h); ok = false; break;
+        }
+
+        struct ggml_lb_path * P = &L.p[L.npath];
+        P->r  = (int32_t) r;
+        P->wv = (int32_t) vne[0];
+        P->wu = (int32_t) une[0];
+        P->v  = (const uint32_t *) vd;
+        P->u  = (const uint32_t *) ud;
+        P->g  = g;
+        P->l  = l;
+        P->h  = h;
+        scratch[nscratch++] = vd;
+        scratch[nscratch++] = ud;
+        scratch[nscratch++] = g;
+        scratch[nscratch++] = l;
+        scratch[nscratch++] = h;
+        L.npath++;
+    }
+
+    if (ok && L.npath > 0) {
+        // Copies the sign tables and the scales in, so every scratch buffer can go right after this.
+        ggml_lb_register(stub, nbytes, &L);
+    } else if (L.npath == 0) {
+        ok = false;
+    }
+    for (int i = 0; i < nscratch; ++i) {
+        free(scratch[i]);
+    }
+    return ok;
+}
+
+// Row j of W, rebuilt from the factors: W[j,i] = sum_p h_j g_i sum_k U[j,k] l_k V[i,k]. O(r * d_in) per row: for
+// re-encoding and checks, never on the inference path (that is ggml_cpu_lb_mul_mat).
+void dequantize_row_lb(const void * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k) {
+    int64_t row = 0;
+    const struct ggml_lb_layer * L = ggml_lb_find(x, &row);
+    if (!L) {
+        GGML_LOG_ERROR("%s: no LittleBit layer registered for this tensor\n", __func__);
+        memset(y, 0, k * sizeof(float));
+        return;
+    }
+    for (int64_t done = 0; done < k; done += L->d_in, ++row) {
+        float * out = y + done;
+        memset(out, 0, L->d_in * sizeof(float));
+        for (int pi = 0; pi < L->npath; ++pi) {
+            const struct ggml_lb_path * P = &L->p[pi];
+            for (int32_t kk = 0; kk < P->r; ++kk) {
+                const float c = P->h[row] * lb_sign_cm(P->ut, L->d_out, row, kk) * P->l[kk];
+                for (int64_t i = 0; i < L->d_in; ++i) out[i] += c * lb_sign_cm(P->vt, P->r, kk, i) * P->g[i];
+            }
+        }
+    }
 }

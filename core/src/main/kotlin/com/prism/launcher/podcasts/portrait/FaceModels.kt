@@ -2,6 +2,8 @@ package com.prism.launcher.podcasts.portrait
 
 import com.prism.core.PrismImage
 import com.prism.core.PrismPlatform
+import com.prism.launcher.PrismSettings
+import com.prism.launcher.models.DownloadVariants
 import com.prism.launcher.models.ModelDownloads
 import com.prism.launcher.models.ModelDownloads.hf
 import com.prism.launcher.speech.engines.OrtKit
@@ -123,12 +125,43 @@ object FaceModels {
     fun dir(model: Model): File = if (model == MEDIAPIPE) root() else File(root(), model.id)
     fun isInstalled(model: Model): Boolean = if (model == MEDIAPIPE) M.modelFile().isFile else ModelDownloads.isInstalled(dir(model))
     fun download(model: Model) {
-        if (model == MEDIAPIPE) {
-            Thread({ M.ensureModel(); ModelDownloads.clear(model.key) }, "prism-face-model").apply { isDaemon = true; start() }
-            return
-        }
-        ModelDownloads.start(model.key, model.approxBytes, model.sources, dir(model))
+        // THE BASE MESH IS A SINGLE ONNX TOO, so it goes through the same download-and-quantise
+        // path as every other face model. Its old special case fetched the file directly, which
+        // made the level dropdown above it a choice that did nothing and hid its progress.
+        val plan = DownloadVariants.resolve(model.sources, selectedQuant(model))
+        ModelDownloads.start(
+            model.key, model.approxBytes, plan.sources, dir(model),
+            quantizeLevel = plan.onDeviceLevel,
+        )
     }
+
+    // ── The quantisation to download ─────────────────────────────────────
+    // See MusicModels.quantLevels: published builds when there are alternatives, otherwise the
+    // on-device levels Prism can apply itself. No quantization is always an option.
+
+    private fun publishedLevels(model: Model): List<String> = DownloadVariants.levels(model.sources)
+
+    /** Every picker row: No quantization, all twelve levels, then published extras. */
+    fun quantLevels(model: Model): List<String> =
+        DownloadVariants.choices(publishedLevels(model))
+
+    fun selectedQuant(model: Model): String {
+        val published = publishedLevels(model)
+        val stored = PrismSettings.getDownloadQuant(model.key)
+        if (stored == DownloadVariants.NONE) return stored
+        if (stored.isNotBlank() && (stored in published || stored in DownloadVariants.LEVELS)) {
+            return stored
+        }
+        return published.firstOrNull() ?: DownloadVariants.NONE
+    }
+
+    fun setQuant(model: Model, level: String) {
+        if (level.isNotBlank()) PrismSettings.setDownloadQuant(model.key, level)
+    }
+
+    fun sourcesFor(model: Model): List<ModelDownloads.Source> =
+        DownloadVariants.resolve(model.sources, selectedQuant(model)).sources
+
     fun progress(model: Model) = ModelDownloads.progress(model.key)
     fun uninstall(model: Model) {
         if (model == MEDIAPIPE) return

@@ -19,9 +19,9 @@ import kotlin.math.max
  * Speech had an easy time of this: Kokoro is an ONNX file with a known interface, so "import a speech
  * model" has something concrete to import. Text-to-music has no such de-facto standard -- every
  * distribution exports a different graph with different inputs -- so the app used to say, correctly but
- * unhelpfully, that a selected audio model satisfied the gate and then synthesised the bed anyway with
- * [ScoreSynth]. That is the gap this closes, by defining the one interface Prism can actually feed and
- * using it when a model implements it:
+ * unhelpfully, that a selected audio model satisfied the gate and then synthesised the bed anyway. That
+ * is the gap this closes, by defining the one interface Prism can actually feed and using it when a
+ * model implements it:
  *
  *   - input  `input_ids`: int64 [1, N], **CLIP-vocabulary token ids**, so the tokenizer the CLIP tower
  *     already needs (`vocab.json` + `merges.txt` beside the model) is the same one used here;
@@ -30,7 +30,7 @@ import kotlin.math.max
  *
  * A model whose graph does not match is reported, once, with the input names it actually has. That is
  * how a user finds out their export is a different family, instead of being told a model rendered a bed
- * that [ScoreSynth] wrote.
+ * that a hidden synth wrote.
  *
  * ## The cloud route, which is the one most people will have
  *
@@ -46,16 +46,16 @@ object VideoCraftAudioGen {
     fun describe(): String = when {
         cloudProfile() != null -> "cloud audio model (${cloudProfile()?.modelId})"
         localModel() != null -> localModel()!!.name + " (ONNX)"
-        localSelected() -> "no audio model is installed · Prism Score"
-        else -> "Prism Score (built-in)"
+        localSelected() -> "no audio model is installed"
+        else -> "No audio generator selected"
     }
 
     /**
      * [seconds] of music for [prompt], or null when nothing can render it.
      *
-     * The caller ([VideoCraftAudioModel]) falls back to [ScoreSynth] on null, which is the honest
-     * arrangement: a film always has a soundtrack, and a model that is selected but cannot answer is a
-     * label, not a failure.
+     * The caller ([VideoCraftAudioModel]) writes silence on null. That is the honest arrangement: a
+     * model that is selected but cannot answer is a label, not permission to synthesise a bed and
+     * credit it to that model.
      */
     fun render(prompt: String, seconds: Float, seed: Long): FloatArray? {
         val samples = max(1, (seconds * VideoCraftAudio.SAMPLE_RATE).toInt())
@@ -121,9 +121,8 @@ object VideoCraftAudioGen {
         if (result.pcm != null || result.wav != null) {
             cloudRefused = true
             PrismPlatform.log.warn(
-                "VideoCraft",
-                "The cloud audio endpoint answered with something that is not PCM or WAV; " +
-                    "Prism Score writes the rest of this film's soundtrack",
+                "VideoCraft",                    "The cloud audio endpoint answered with something that is not PCM or WAV; " +
+                    "the rest of this film's soundtrack stays silent",
             )
             return null
         }
@@ -134,13 +133,13 @@ object VideoCraftAudioGen {
             PrismPlatform.log.warn(
                 "VideoCraft",
                 "The cloud audio endpoint refused a music bed (${result.detail}); " +
-                    "Prism Score writes the rest of this film's soundtrack",
+                    "the rest of this film's soundtrack stays silent",
             )
         } else {
             PrismPlatform.log.warn(
                 "VideoCraft",
                 "The cloud audio endpoint did not finish a music bed (${result.detail}); " +
-                    "Prism Score writes this one",
+                    "this bed stays silent",
             )
         }
         return null
@@ -255,7 +254,7 @@ object VideoCraftAudioGen {
                 PrismPlatform.log.warn(
                     "VideoCraft",
                     "${file.name} takes CLIP token ids, so it needs a vocab.json and merges.txt " +
-                        "beside it; Prism Score writes this film's bed",
+                        "beside it; this film's bed stays silent",
                 )
             }
             return null

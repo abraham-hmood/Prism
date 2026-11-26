@@ -1,16 +1,36 @@
 package com.prism.launcher.widgets
 
+import android.app.Activity
+import android.appwidget.AppWidgetHostView
+import android.appwidget.AppWidgetProviderInfo
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.PointF
 import android.graphics.Rect
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.PopupWindow
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
 import androidx.recyclerview.widget.RecyclerView
 import com.prism.launcher.DesktopItem
 import com.prism.launcher.DesktopShortcutStore
+import com.prism.launcher.PrismDirection
+import com.prism.launcher.nora.IosUi
+import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.max
 
 /**
  * Draws the widgets on one desktop page, on top of the icon grid.
@@ -29,6 +49,15 @@ import com.prism.launcher.DesktopShortcutStore
  * [DesktopItem.Occupied]), so "is this cell free" has exactly one answer and every existing
  * behaviour keeps working unchanged.
  *
+ * ## Gestures
+ *
+ * A long press selects the widget: eight dots appear (four corners, two sides, top and bottom) and
+ * a small Replace/Delete popup opens. The selection is a mode of this layer rather than a system
+ * drag. A drag on one of the dots resizes the widget; a drag anywhere else on the selected widget
+ * moves it. Both dismiss the popup on the first touch. The new geometry is committed on release,
+ * through [DesktopShortcutStore.reflowWidget], so the cells it grows into are taken from neighbours
+ * in one atomic rewrite rather than one cell at a time.
+ *
  * ## Geometry comes from the grid's own children
  *
  * Cell rectangles are read from the RecyclerView's laid-out child views rather than computed from
@@ -40,6 +69,7 @@ class DesktopWidgetLayer(
     context: Context,
     private val grid: RecyclerView,
     private val store: DesktopShortcutStore,
+    private val pageIndex: Int,
     private val cellCount: Int,
     private val onChanged: () -> Unit,
 ) : FrameLayout(context) {
@@ -66,36 +96,66 @@ class DesktopWidgetLayer(
      */
     private val appliedSizes = HashMap<Int, Pair<Int, Int>>()
 
-    /** The widget being resized, as a cell index, or -1. */
-    private var resizingIndex = -1
-    private var resizeRect = Rect()
+    private enum class Handle { NW, N, NE, E, SE, S, SW, W }
+    private enum class Gesture { NONE, MOVE, RESIZE }
+
+    private var selectedIndex = -1
+    private var selectedRect = Rect()
+    private var previewRect: Rect? = null
+    private var gesture = Gesture.NONE
+    private var activeHandle: Handle? = null
+
+    private var startX = 0f
+    private var startY = 0f
+    private var startLeft = 0
+    private var startTop = 0
+    private var startSpanX = 1
+    private var startSpanY = 1
+    private var previewIndex = -1
+    private var previewSpanX = 1
+    private var previewSpanY = 1
+
+    private var menuPopup: PopupWindow? = null
+    private var replacePopup: PopupWindow? = null
 
     private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         style = Paint.Style.FILL
     }
-    private val framePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
+    private val handleEdgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x66000000
         style = Paint.Style.STROKE
-        strokeWidth = 2f * context.resources.displayMetrics.density
+        strokeWidth = max(1f, resources.displayMetrics.density)
+    }
+    private val framePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xE6FFFFFF.toInt()
+        style = Paint.Style.STROKE
+        strokeWidth = 2f * resources.displayMetrics.density
+    }
+    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x66000000
+        style = Paint.Style.STROKE
+        strokeWidth = 3f * resources.displayMetrics.density
     }
 
-    private val handleRadius = 9f * context.resources.displayMetrics.density
-    private val touchSlop = 24f * context.resources.displayMetrics.density
+    private val handleRadius = 5.5f * resources.displayMetrics.density
+    private val touchSlop = 24f * resources.displayMetrics.density
 
     init {
-        // Transparent to touches except where a widget or a resize handle is: the icon grid is
-        // underneath and has to keep receiving everything else.
+        // Transparent to touches except while a widget is selected: the icon grid is underneath
+        // and has to keep receiving everything else.
         setWillNotDraw(false)
         isClickable = false
+        isFocusable = false
     }
 
     /** Rebuilds every widget view from the stored grid. */
     fun refresh() {
+        dismissPopups()
         removeAllViews()
         appliedSizes.clear()
-        val cells = store.readGrid(cellCount)
-        this.cells = cells
+        val next = store.readGrid(cellCount)
+        cells = next
 
         for (index in cells.indices) {
             val widget = cells[index] as? DesktopItem.Widget ?: continue
@@ -106,7 +166,7 @@ class DesktopWidgetLayer(
                 val mutable = cells.toMutableList()
                 DesktopShortcutStore.clearWidget(mutable, index)
                 store.writeGrid(mutable)
-                this.cells = mutable
+                cells = mutable
                 PrismWidgetHost.releaseId(context, widget.appWidgetId)
                 onChanged()
                 continue
@@ -124,10 +184,13 @@ class DesktopWidgetLayer(
             // receiving taps, and a long press is the one gesture RemoteViews content almost never
             // claims, so it is the one that can be borrowed without breaking the widget.
             host.setOnLongClickListener {
-                showMenu(index)
+                selectWidget(index)
                 true
             }
         }
+
+        if (cells.getOrNull(selectedIndex) !is DesktopItem.Widget) selectedIndex = -1
+        updateSelectionState()
         requestLayout()
     }
 
@@ -154,11 +217,12 @@ class DesktopWidgetLayer(
                 appliedSizes[widget.appWidgetId] = size
                 val density = resources.displayMetrics.density
                 PrismWidgetHost.applySize(
-                    context, child as android.appwidget.AppWidgetHostView, widget.appWidgetId,
+                    context, child as AppWidgetHostView, widget.appWidgetId,
                     (rect.width() / density).toInt(), (rect.height() / density).toInt(),
                 )
             }
         }
+        refreshSelectionRect()
     }
 
     private fun children(): List<View> = (0 until childCount).map { getChildAt(it) }
@@ -193,105 +257,447 @@ class DesktopWidgetLayer(
         }
     }
 
-    // ── Resizing ───────────────────────────────────────────────────────────
+    // ── Selection and the popup ─────────────────────────────────────────────
 
-    /** Puts one widget into resize mode, showing its frame and corner handle. */
-    fun beginResize(index: Int) {
-        resizingIndex = index
+    private fun selectWidget(index: Int) {
+        if (cells.getOrNull(index) !is DesktopItem.Widget) return
+        if (selectedIndex == index) {
+            showMenu(index)
+            return
+        }
+        dismissPopups()
+        selectedIndex = index
+        previewRect = null
+        gesture = Gesture.NONE
+        refreshSelectionRect()
+        updateSelectionState()
+        invalidate()
+        showMenu(index)
+    }
+
+    private fun updateSelectionState() {
+        val selected = selectedIndex >= 0
+        isClickable = selected
+        if (!selected) {
+            selectedRect.setEmpty()
+            previewRect = null
+            gesture = Gesture.NONE
+        }
+    }
+
+    private fun refreshSelectionRect() {
+        if (selectedIndex < 0) {
+            selectedRect.setEmpty()
+            return
+        }
+        val widget = cells.getOrNull(selectedIndex) as? DesktopItem.Widget
+        if (widget == null) {
+            selectedIndex = -1
+            selectedRect.setEmpty()
+            updateSelectionState()
+            return
+        }
+        cellRect(selectedIndex, widget.spanX, widget.spanY)?.let { selectedRect.set(it) }
+    }
+
+    private fun showMenu(index: Int) {
+        if (cells.getOrNull(index) !is DesktopItem.Widget) return
+        menuPopup?.dismiss()
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = popupBackground()
+            elevation = dp(14f).toFloat()
+            minimumWidth = dp(210f)
+            setPadding(0, dp(6f), 0, dp(6f))
+        }
+        card.addView(TextView(context).apply {
+            text = "Widget"
+            textSize = 13f
+            setTextColor(IosUi.secondaryLabel(context))
+            setPadding(dp(18f), dp(7f), dp(18f), dp(7f))
+        })
+        card.addView(View(context).apply {
+            setBackgroundColor(IosUi.separator(context))
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, max(1, dp(0.5f)))
+        })
+        val actions = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        actions.addView(action("Replace", IosUi.accent(context)) {
+            menuPopup?.dismiss()
+            showReplace(index)
+        }, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        actions.addView(action("Delete", IosUi.destructive(context)) {
+            menuPopup?.dismiss()
+            remove(index)
+        }, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(actions)
+        PrismDirection.apply(card)
+
+        val popup = PopupWindow(card, LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, true).apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            isOutsideTouchable = true
+            // NOT FOCUSABLE: a focused popup swallows the first touch outside its bounds, which
+            // would make the user lift their finger once before a resize handle could move. The
+            // layer dismisses this popup itself on the next ACTION_DOWN.
+            isFocusable = false
+            elevation = dp(14f).toFloat()
+        }
+        popup.setOnDismissListener { if (menuPopup === popup) menuPopup = null }
+        menuPopup = popup
+        val anchor = hostFor(index)
+        if (anchor != null) {
+            popup.showAsDropDown(anchor, dp(8f), dp(8f), Gravity.TOP or Gravity.START)
+        } else {
+            popup.showAtLocation(this, Gravity.CENTER, 0, 0)
+        }
+    }
+
+    private fun showReplace(index: Int) {
         val widget = cells.getOrNull(index) as? DesktopItem.Widget ?: return
-        resizeRect = cellRect(index, widget.spanX, widget.spanY) ?: return
-        invalidate()
+        val current = PrismWidgetHost.providerInfo(context, widget.appWidgetId)
+        val providers = PrismWidgetHost.installedProviders(context)
+            .filter { it.provider != current?.provider }
+
+        replacePopup?.dismiss()
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = popupBackground()
+            elevation = dp(14f).toFloat()
+            minimumWidth = dp(280f)
+            setPadding(0, dp(8f), 0, dp(8f))
+        }
+        card.addView(TextView(context).apply {
+            text = "Replace with"
+            textSize = 13f
+            setTextColor(IosUi.secondaryLabel(context))
+            setPadding(dp(18f), dp(8f), dp(18f), dp(8f))
+        })
+        val list = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        if (providers.isEmpty()) {
+            list.addView(TextView(context).apply {
+                text = "No other widgets are installed."
+                textSize = 14f
+                setTextColor(IosUi.secondaryLabel(context))
+                setPadding(dp(18f), dp(14f), dp(18f), dp(14f))
+            })
+        } else {
+            for (provider in providers) {
+                list.addView(providerRow(provider) {
+                    replacePopup?.dismiss()
+                    replaceWith(index, provider)
+                })
+            }
+        }
+        val scroll = ScrollView(context).apply {
+            isFillViewport = false
+            addView(list, ViewGroup.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
+        card.addView(scroll, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        card.addView(View(context).apply {
+            setBackgroundColor(IosUi.separator(context))
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, max(1, dp(0.5f)))
+        })
+        card.addView(action("Cancel", IosUi.secondaryLabel(context)) {
+            replacePopup?.dismiss()
+            clearSelection()
+        })
+        PrismDirection.apply(card)
+
+        val popup = PopupWindow(card, dp(300f), LayoutParams.WRAP_CONTENT, true).apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            isOutsideTouchable = true
+            isFocusable = false
+            elevation = dp(14f).toFloat()
+        }
+        popup.setOnDismissListener { if (replacePopup === popup) replacePopup = null }
+        replacePopup = popup
+        val anchor = hostFor(index)
+        if (anchor != null) {
+            popup.showAsDropDown(anchor, dp(8f), dp(8f), Gravity.TOP or Gravity.START)
+        } else {
+            popup.showAtLocation(this, Gravity.CENTER, 0, 0)
+        }
     }
 
-    fun endResize() {
-        resizingIndex = -1
-        invalidate()
+    private fun providerRow(provider: AppWidgetProviderInfo, onClick: () -> Unit): View {
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16f), dp(10f), dp(16f), dp(10f))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onClick() }
+        }
+        val icon = runCatching {
+            provider.loadIcon(context, resources.displayMetrics.densityDpi)
+        }.getOrNull()
+        row.addView(ImageView(context).apply {
+            setImageDrawable(icon)
+            if (icon == null) setImageResource(android.R.drawable.ic_menu_view)
+            setColorFilter(IosUi.label(context))
+        }, LinearLayout.LayoutParams(dp(28f), dp(28f)).apply { rightMargin = dp(12f) })
+        row.addView(TextView(context).apply {
+            text = runCatching {
+                provider.loadLabel(context.packageManager).toString()
+            }.getOrNull().orEmpty().ifBlank { provider.provider.flattenToShortString() }
+            textSize = 15f
+            setTextColor(IosUi.label(context))
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        return row
     }
 
-    fun isResizing(): Boolean = resizingIndex >= 0
-
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        if (resizingIndex < 0) return
-        canvas.drawRect(resizeRect, framePaint)
-        // One handle, at the bottom-right. A widget's top-left is its anchor cell, so dragging any
-        // other corner would mean moving the widget and resizing it at the same time -- two
-        // gestures in one, and the move is already available by dragging the widget itself.
-        canvas.drawCircle(resizeRect.right.toFloat(), resizeRect.bottom.toFloat(), handleRadius, handlePaint)
+    private fun replaceWith(index: Int, provider: AppWidgetProviderInfo) {
+        val activity = findActivity() ?: run {
+            Toast.makeText(context, "Replacing a widget needs the launcher", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val widget = cells.getOrNull(index) as? DesktopItem.Widget ?: return
+        clearSelection()
+        val started = runCatching {
+            WidgetPlacement.replace(
+                activity, widget.appWidgetId, provider, pageIndex, index,
+                widget.spanX, widget.spanY,
+            ) {
+                onChanged()
+                refresh()
+            }
+        }.getOrElse {
+            Toast.makeText(context, "Could not replace the widget: ${it.message}", Toast.LENGTH_LONG).show()
+            false
+        }
+        if (!started) {
+            Toast.makeText(context, "This device would not allow the widget to be replaced", Toast.LENGTH_SHORT).show()
+        }
     }
 
-    override fun onInterceptTouchEvent(event: MotionEvent): Boolean =
-        resizingIndex >= 0 && near(event.x, event.y, resizeRect.right, resizeRect.bottom)
+    private fun action(label: String, color: Int, onClick: () -> Unit): TextView =
+        TextView(context).apply {
+            text = label
+            textSize = 16f
+            gravity = Gravity.CENTER
+            setTextColor(color)
+            setPadding(dp(16f), dp(13f), dp(16f), dp(13f))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onClick() }
+        }
+
+    private fun popupBackground(): GradientDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = dp(16f).toFloat()
+        setColor(IosUi.cardBackground(context))
+        setStroke(max(1, dp(0.5f)), IosUi.separator(context))
+    }
+
+    private fun hostFor(index: Int): View? =
+        children().firstOrNull { (it.tag as? Int) == index }
+
+    // ── Touch: select, move, resize ─────────────────────────────────────────
+
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+        if (selectedIndex < 0) return false
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            // The first touch after a long press is what moves or resizes. The popup belongs to
+            // that long press, so it goes away before the gesture starts -- the same rule whether
+            // the finger landed on a dot or on the widget body.
+            dismissPopups()
+            return true
+        }
+        return gesture != Gesture.NONE
+    }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (resizingIndex < 0) return false
-
-        when (event.action) {
-            MotionEvent.ACTION_DOWN ->
-                return near(event.x, event.y, resizeRect.right, resizeRect.bottom)
-
-            MotionEvent.ACTION_MOVE -> {
-                applyResize(event.x, event.y)
+        if (selectedIndex < 0) return false
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                dismissPopups()
+                val handle = handleAt(event.x, event.y)
+                if (handle != null) {
+                    beginGesture(Gesture.RESIZE, event, handle)
+                    return true
+                }
+                if (selectedRect.contains(event.x.toInt(), event.y.toInt())) {
+                    beginGesture(Gesture.MOVE, event, null)
+                    return true
+                }
+                // A tap outside the selected widget leaves selection mode. It is consumed so the
+                // icon underneath is not launched by the same tap that dismissed the handles.
+                clearSelection()
                 return true
             }
-
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                endResize()
+            MotionEvent.ACTION_MOVE -> {
+                if (gesture == Gesture.NONE) return false
+                updatePreview(event.x, event.y)
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                if (gesture == Gesture.NONE) return false
+                commitPreview()
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                cancelGesture()
                 return true
             }
         }
         return false
     }
 
-    private fun near(x: Float, y: Float, targetX: Int, targetY: Int): Boolean =
-        kotlin.math.abs(x - targetX) < touchSlop && kotlin.math.abs(y - targetY) < touchSlop
-
-    /** Turns a drag position into new spans, refusing any that would not fit. */
-    private fun applyResize(x: Float, y: Float) {
-        val index = resizingIndex
-        val widget = cells.getOrNull(index) as? DesktopItem.Widget ?: return
-        val unit = cellRect(index, 1, 1) ?: return
-
-        val spanX = (((x - unit.left) / unit.width()).toInt() + 1).coerceIn(1, columns)
-        val spanY = (((y - unit.top) / unit.height()).toInt() + 1).coerceIn(1, rows)
-        if (spanX == widget.spanX && spanY == widget.spanY) return
-
-        val mutable = cells.toMutableList()
-        DesktopShortcutStore.clearWidget(mutable, index)
-        if (!DesktopShortcutStore.fits(mutable, index, spanX, spanY)) {
-            // Put it back at its old size and stop growing. Refusing rather than pushing the
-            // neighbours aside: a resize that rearranges other icons is a surprise, and the user
-            // can always move them first.
-            DesktopShortcutStore.placeWidget(mutable, index, widget)
-            return
-        }
-
-        val resized = widget.copy(spanX = spanX, spanY = spanY)
-        DesktopShortcutStore.placeWidget(mutable, index, resized)
-        store.writeGrid(mutable)
-        cells = mutable
-        resizeRect = cellRect(index, spanX, spanY) ?: resizeRect
-        onChanged()
-        requestLayout()
+    private fun beginGesture(kind: Gesture, event: MotionEvent, handle: Handle?) {
+        gesture = kind
+        activeHandle = handle
+        startX = event.x
+        startY = event.y
+        startLeft = selectedIndex % columns
+        startTop = selectedIndex / columns
+        val widget = cells.getOrNull(selectedIndex) as? DesktopItem.Widget ?: return
+        startSpanX = widget.spanX
+        startSpanY = widget.spanY
+        previewIndex = selectedIndex
+        previewSpanX = widget.spanX
+        previewSpanY = widget.spanY
+        previewRect = null
+        parent?.requestDisallowInterceptTouchEvent(true)
         invalidate()
     }
 
-    /**
-     * The menu a long press opens: resize or remove.
-     *
-     * Two entries because they are the only two things that can be done to a widget in place.
-     * Moving one is deliberately absent: it would mean dragging a live view across a grid that the
-     * RecyclerView underneath is simultaneously reordering, and the honest way to move a widget is
-     * to remove it and drop a new one where it belongs.
-     */
-    private fun showMenu(index: Int) {
-        com.prism.launcher.theme.PrismDialogs.Builder(context)
-            .setTitle("Widget")
-            .setItems(arrayOf("Resize", "Remove")) { _, which ->
-                if (which == 0) beginResize(index) else remove(index)
+    private fun updatePreview(x: Float, y: Float) {
+        val unit = unitRect() ?: return
+        if (unit.width() <= 0 || unit.height() <= 0) return
+        val touchColumn = floor((x - unit.left) / unit.width()).toInt()
+        val touchRow = floor((y - unit.top) / unit.height()).toInt()
+        val startTouchColumn = floor((startX - unit.left) / unit.width()).toInt()
+        val startTouchRow = floor((startY - unit.top) / unit.height()).toInt()
+
+        var left = startLeft
+        var top = startTop
+        var spanX = startSpanX
+        var spanY = startSpanY
+        val handle = activeHandle
+
+        if (gesture == Gesture.MOVE) {
+            left = (startLeft + touchColumn - startTouchColumn).coerceIn(0, columns - spanX)
+            top = (startTop + touchRow - startTouchRow).coerceIn(0, rows - spanY)
+        } else if (gesture == Gesture.RESIZE && handle != null) {
+            val right = startLeft + startSpanX - 1
+            val bottom = startTop + startSpanY - 1
+            if (handle == Handle.W || handle == Handle.NW || handle == Handle.SW) {
+                val newLeft = touchColumn.coerceIn(0, right)
+                spanX = right - newLeft + 1
+                left = newLeft
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+            if (handle == Handle.E || handle == Handle.NE || handle == Handle.SE) {
+                val newRight = touchColumn.coerceIn(left, columns - 1)
+                spanX = newRight - left + 1
+            }
+            if (handle == Handle.N || handle == Handle.NW || handle == Handle.NE) {
+                val newTop = touchRow.coerceIn(0, bottom)
+                spanY = bottom - newTop + 1
+                top = newTop
+            }
+            if (handle == Handle.S || handle == Handle.SW || handle == Handle.SE) {
+                val newBottom = touchRow.coerceIn(top, rows - 1)
+                spanY = newBottom - top + 1
+            }
+        }
+
+        val index = top * columns + left
+        if (index == previewIndex && spanX == previewSpanX && spanY == previewSpanY) {
+            previewRect = cellRect(index, spanX, spanY)
+        } else {
+            previewIndex = index
+            previewSpanX = spanX
+            previewSpanY = spanY
+            previewRect = cellRect(index, spanX, spanY)
+            invalidate()
+        }
+    }
+
+    private fun commitPreview() {
+        val index = previewIndex
+        val spanX = previewSpanX
+        val spanY = previewSpanY
+        val oldIndex = selectedIndex
+        val old = cells.getOrNull(oldIndex) as? DesktopItem.Widget
+        cancelGesture()
+        if (old == null || index < 0 || (index == oldIndex && spanX == old.spanX && spanY == old.spanY)) {
+            return
+        }
+        val reflowed = DesktopShortcutStore.reflowWidget(cells, oldIndex, index, spanX, spanY)
+        if (reflowed == null) {
+            Toast.makeText(context, "No room for a ${spanX}x$spanY widget", Toast.LENGTH_SHORT).show()
+            invalidate()
+            return
+        }
+        store.writeGrid(reflowed)
+        cells = reflowed
+        selectedIndex = index
+        onChanged()
+        refresh()
+        invalidate()
+    }
+
+    private fun cancelGesture() {
+        gesture = Gesture.NONE
+        activeHandle = null
+        previewRect = null
+        previewIndex = -1
+        previewSpanX = 1
+        previewSpanY = 1
+        parent?.requestDisallowInterceptTouchEvent(false)
+        invalidate()
+    }
+
+    private fun unitRect(): Rect? = cellRect(0, 1, 1)
+
+    private fun handleAt(x: Float, y: Float): Handle? {
+        if (selectedRect.isEmpty) return null
+        var best: Handle? = null
+        var bestDistance = touchSlop
+        for ((handle, point) in handlePoints(selectedRect)) {
+            val distance = max(abs(x - point.x), abs(y - point.y))
+            if (distance <= bestDistance) {
+                bestDistance = distance
+                best = handle
+            }
+        }
+        return best
+    }
+
+    private fun handlePoints(rect: Rect): List<Pair<Handle, PointF>> {
+        val left = rect.left.toFloat()
+        val top = rect.top.toFloat()
+        val right = rect.right.toFloat()
+        val bottom = rect.bottom.toFloat()
+        val centerX = (left + right) / 2f
+        val centerY = (top + bottom) / 2f
+        return listOf(
+            Handle.NW to PointF(left, top),
+            Handle.N to PointF(centerX, top),
+            Handle.NE to PointF(right, top),
+            Handle.E to PointF(right, centerY),
+            Handle.SE to PointF(right, bottom),
+            Handle.S to PointF(centerX, bottom),
+            Handle.SW to PointF(left, bottom),
+            Handle.W to PointF(left, centerY),
+        )
+    }
+
+    // ── Drawing ─────────────────────────────────────────────────────────────
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val rect = previewRect ?: selectedRect.takeIf { selectedIndex >= 0 && !it.isEmpty }
+        if (rect == null) return
+        canvas.drawRect(
+            rect.left - 1f, rect.top - 1f, rect.right + 1f, rect.bottom + 1f, shadowPaint,
+        )
+        canvas.drawRect(rect, framePaint)
+        for ((_, point) in handlePoints(rect)) {
+            canvas.drawCircle(point.x, point.y, handleRadius + 1f, handleEdgePaint)
+            canvas.drawCircle(point.x, point.y, handleRadius, handlePaint)
+        }
     }
 
     /** Removes a widget and releases its id. */
@@ -302,9 +708,27 @@ class DesktopWidgetLayer(
         store.writeGrid(mutable)
         cells = mutable
         PrismWidgetHost.releaseId(context, widget.appWidgetId)
-        endResize()
+        clearSelection()
         onChanged()
         refresh()
+    }
+
+    private fun clearSelection() {
+        dismissPopups()
+        selectedIndex = -1
+        previewRect = null
+        gesture = Gesture.NONE
+        activeHandle = null
+        selectedRect.setEmpty()
+        updateSelectionState()
+        invalidate()
+    }
+
+    private fun dismissPopups() {
+        menuPopup?.dismiss()
+        menuPopup = null
+        replacePopup?.dismiss()
+        replacePopup = null
     }
 
     /** Which widget, if any, covers a point in this layer's coordinates. */
@@ -319,4 +743,15 @@ class DesktopWidgetLayer(
 
     override fun generateDefaultLayoutParams(): LayoutParams =
         LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
+
+    private fun dp(value: Float): Int = IosUi.dp(context, value)
+
+    private fun findActivity(): Activity? {
+        var current: Context? = context
+        while (current is ContextWrapper) {
+            if (current is Activity) return current
+            current = current.baseContext
+        }
+        return current as? Activity
+    }
 }

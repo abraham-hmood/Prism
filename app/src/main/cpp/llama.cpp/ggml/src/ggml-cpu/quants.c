@@ -9,6 +9,7 @@
 #include "arch-fallback.h"
 
 #include <string.h>
+#include <math.h>
 #include <assert.h>
 #include <float.h>
 #include <stdlib.h> // for qsort
@@ -177,6 +178,441 @@ void ggml_vec_dot_q1_0_q8_0_generic(int n, float * GGML_RESTRICT s, size_t bs, c
 
 void quantize_row_q5_q0(const float * GGML_RESTRICT x, void * GGML_RESTRICT y, int64_t k) {
     quantize_row_q5_q0_ref(x, y, k);
+}
+
+void quantize_row_kc3(const float * GGML_RESTRICT x, void * GGML_RESTRICT y, int64_t k) { quantize_row_kc3_ref(x, y, k); }
+void quantize_row_kc4(const float * GGML_RESTRICT x, void * GGML_RESTRICT y, int64_t k) { quantize_row_kc4_ref(x, y, k); }
+void quantize_row_kc5(const float * GGML_RESTRICT x, void * GGML_RESTRICT y, int64_t k) { quantize_row_kc5_ref(x, y, k); }
+
+// Just-in-time weight synthesis, run on the activation side.
+//
+// A tile's weights are w = S H v (signs from its seed, the Walsh-Hadamard transform, its coordinates
+// times its scale), so its product with the activations is w.y = v.(H S y): the same program, run on
+// y instead of on the weights. Every row of a matrix shares the activations, and a segment of them
+// meets only 256 possible seeds, so each (segment, seed) program runs once per activation vector and
+// every tile using it reads the result -- instead of every tile regenerating its 64 weights. The
+// products are identical; the work drops by the rows-per-seed factor (8 to 40 for real matrices).
+//
+// The per-thread cache is keyed by the activation pointer, its length and sixteen sampled values: a
+// compute buffer reused for a new vector at the same address is caught by the samples.
+#if defined(_MSC_VER)
+#define KC_TLS __declspec(thread)
+#else
+#define KC_TLS _Thread_local
+#endif
+#define KC_NSEED 256
+#if defined(__AVX2__)
+#include <immintrin.h>
+#elif defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
+// One prepared (segment, seed): H S y as int8 with its scale, and the sum of the int8 values (the
+// coordinates carry an offset of half the code range, removed with this sum).
+typedef struct { int8_t q[QK_KC]; float d; int32_t sum; } kc_prep;
+static KC_TLS const void * kc_key = NULL;
+static KC_TLS int kc_key_n = 0;
+static KC_TLS float kc_key_s[16];
+static KC_TLS kc_prep * kc_tab = NULL;    // [segment][seed]
+static KC_TLS uint8_t * kc_done = NULL;   // [segment][seed]
+static KC_TLS int kc_cap = 0;             // segments allocated
+
+// The activations arrive as Q8_0 (the batched path wants them that way; one-token calls share the format). Expanded
+// to floats once per activation vector, per thread, keyed by its address and a hash of its bytes.
+static KC_TLS const void * kcq_key = NULL;
+static KC_TLS uint64_t kcq_hash = 0;
+static KC_TLS float * kcq_buf = NULL;
+static KC_TLS int kcq_cap = 0;
+static KC_TLS unsigned kcq_gen = 0;   // bumped on every re-expansion: the prepared transforms are then stale
+
+static const float * kc_expand(const void * vy, int n) {
+    const block_q8_0 * y = (const block_q8_0 *) vy;
+    const int nb = n / QK8_0;
+    uint64_t h = 1469598103934665603ull;
+    const uint8_t * bytes = (const uint8_t *) vy;
+    const size_t total = (size_t) nb * sizeof(block_q8_0);
+    for (size_t i = 0; i < total; i += 61) { h ^= bytes[i]; h *= 1099511628211ull; }
+    if (vy == kcq_key && h == kcq_hash && n <= kcq_cap) return kcq_buf;
+    if (n > kcq_cap) { free(kcq_buf); kcq_buf = (float *) malloc((size_t) n * sizeof(float)); kcq_cap = n; }
+    for (int b = 0; b < nb; ++b) {
+        const float d = GGML_CPU_FP16_TO_FP32(y[b].d);
+        for (int j = 0; j < QK8_0; ++j) kcq_buf[b * QK8_0 + j] = d * (float) y[b].qs[j];
+    }
+    kcq_key = vy; kcq_hash = h; kcq_gen++;
+    return kcq_buf;
+}
+
+static KC_TLS unsigned kc_gen_seen = ~0u;
+
+static void kc_prepare(const float * y, int n) {
+    const int segs = n / QK_KC;
+    int same = kc_key == (const void *) y && kc_key_n == n && kc_gen_seen == kcq_gen;
+    kc_gen_seen = kcq_gen;
+    if (same) for (int k = 0; k < 16; ++k) if (kc_key_s[k] != y[(int64_t) k * (n - 1) / 15]) { same = 0; break; }
+    if (same) return;
+    if (segs > kc_cap) {
+        free(kc_tab); free(kc_done);
+        kc_tab = (kc_prep *) malloc((size_t) segs * KC_NSEED * sizeof(kc_prep));
+        kc_done = (uint8_t *) malloc((size_t) segs * KC_NSEED);
+        kc_cap = segs;
+    }
+    memset(kc_done, 0, (size_t) segs * KC_NSEED);
+    kc_key = y; kc_key_n = n;
+    for (int k = 0; k < 16; ++k) kc_key_s[k] = y[(int64_t) k * (n - 1) / 15];
+}
+
+// The program run on the activations: signs from the seed, then the Walsh-Hadamard transform, then
+// int8 with a scale. This is the hot path of generation (every multiply has new activations), so it
+// is vectorised: 64 floats are eight AVX2 registers -- the first three butterfly stages run inside
+// a register, the last three across registers.
+static void kc_prep_one(const float * ys, uint16_t seed, kc_prep * p) {
+    const uint64_t m = ggml_kc_signs(seed);
+#if defined(__AVX2__)
+    __m256 r[8];
+    const __m256i bitsel = _mm256_setr_epi32(1, 2, 4, 8, 16, 32, 64, 128);
+    for (int k = 0; k < 8; ++k) {
+        const __m256i bits = _mm256_and_si256(_mm256_set1_epi32((int) ((m >> (8 * k)) & 0xFF)), bitsel);
+        const __m256 flip = _mm256_castsi256_ps(_mm256_slli_epi32(_mm256_cmpeq_epi32(bits, bitsel), 31));
+        r[k] = _mm256_xor_ps(_mm256_loadu_ps(ys + 8 * k), flip);
+    }
+    for (int k = 0; k < 8; ++k) {
+        __m256 v = r[k], sw;
+        sw = _mm256_permute_ps(v, 0xB1); v = _mm256_blend_ps(_mm256_add_ps(v, sw), _mm256_sub_ps(sw, v), 0xAA);
+        sw = _mm256_permute_ps(v, 0x4E); v = _mm256_blend_ps(_mm256_add_ps(v, sw), _mm256_sub_ps(sw, v), 0xCC);
+        sw = _mm256_permute2f128_ps(v, v, 1); v = _mm256_blend_ps(_mm256_add_ps(v, sw), _mm256_sub_ps(sw, v), 0xF0);
+        r[k] = v;
+    }
+    for (int h = 1; h < 8; h <<= 1) {
+        for (int i = 0; i < 8; i += h << 1) {
+            for (int j = i; j < i + h; ++j) {
+                const __m256 a = r[j], b = r[j + h];
+                r[j] = _mm256_add_ps(a, b); r[j + h] = _mm256_sub_ps(a, b);
+            }
+        }
+    }
+    const __m256 eighth = _mm256_set1_ps(0.125f);
+    const __m256 absmask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
+    __m256 mx = _mm256_setzero_ps();
+    for (int k = 0; k < 8; ++k) { r[k] = _mm256_mul_ps(r[k], eighth); mx = _mm256_max_ps(mx, _mm256_and_ps(r[k], absmask)); }
+    __m128 m4 = _mm_max_ps(_mm256_castps256_ps128(mx), _mm256_extractf128_ps(mx, 1));
+    m4 = _mm_max_ps(m4, _mm_movehl_ps(m4, m4));
+    m4 = _mm_max_ss(m4, _mm_movehdup_ps(m4));
+    const float amax = _mm_cvtss_f32(m4);
+    const float d = amax / 127.0f, id = d > 0.0f ? 1.0f / d : 0.0f;
+    const __m256 vid = _mm256_set1_ps(id);
+    __m256i sum = _mm256_setzero_si256();
+    for (int k = 0; k < 8; k += 2) {
+        const __m256i i0 = _mm256_cvtps_epi32(_mm256_mul_ps(r[k], vid));
+        const __m256i i1 = _mm256_cvtps_epi32(_mm256_mul_ps(r[k + 1], vid));
+        sum = _mm256_add_epi32(sum, _mm256_add_epi32(i0, i1));
+        // 16 int32 -> 16 int8 in order: pack within lanes, then fix the lane order.
+        __m256i w = _mm256_packs_epi32(i0, i1);
+        w = _mm256_permute4x64_epi64(w, 0xD8);
+        const __m128i b8 = _mm_packs_epi16(_mm256_castsi256_si128(w), _mm256_extracti128_si256(w, 1));
+        _mm_storeu_si128((__m128i *) (p->q + 8 * k), b8);
+    }
+    __m128i s4 = _mm_add_epi32(_mm256_castsi256_si128(sum), _mm256_extracti128_si256(sum, 1));
+    s4 = _mm_add_epi32(s4, _mm_shuffle_epi32(s4, 0x4E));
+    s4 = _mm_add_epi32(s4, _mm_shuffle_epi32(s4, 0xB1));
+    p->d = d; p->sum = _mm_cvtsi128_si32(s4);
+#else
+    float t[QK_KC];
+    for (int j = 0; j < QK_KC; ++j) t[j] = ((m >> j) & 1u) ? -ys[j] : ys[j];
+    ggml_kc_fwht64(t);
+    float amax = 0.0f;
+    for (int j = 0; j < QK_KC; ++j) amax = fmaxf(amax, fabsf(t[j]));
+    const float d = amax / 127.0f, id = d > 0.0f ? 1.0f / d : 0.0f;
+    int32_t sum = 0;
+    for (int j = 0; j < QK_KC; ++j) { const int v = (int) lrintf(t[j] * id); p->q[j] = (int8_t) v; sum += v; }
+    p->d = d; p->sum = sum;
+#endif
+}
+
+static const kc_prep * kc_get(const float * y, int seg, uint16_t seed) {
+    const int sd = seed % KC_NSEED;
+    kc_prep * p = kc_tab + (size_t) seg * KC_NSEED + sd;
+    uint8_t * done = kc_done + (size_t) seg * KC_NSEED + sd;
+    if (!*done) { kc_prep_one(y + (size_t) seg * QK_KC, seed, p); *done = 1; }
+    return p;
+}
+
+// Sum over the tile of code * prepared value; codes are 0..2^bits-1.
+static inline int32_t kc_dot_codes(const uint8_t * codes, const int8_t * q) {
+    int32_t s = 0;
+    for (int j = 0; j < QK_KC; ++j) s += (int32_t) codes[j] * q[j];
+    return s;
+}
+
+static int32_t kc4_dot(const block_kc4 * b, const int8_t * q) {
+#if defined(__AVX2__)
+    const __m256i v = _mm256_loadu_si256((const __m256i *) b->qs);
+    const __m256i mask = _mm256_set1_epi8(0x0F);
+    const __m256i lo = _mm256_and_si256(v, mask);
+    const __m256i hi = _mm256_and_si256(_mm256_srli_epi16(v, 4), mask);
+    const __m256i t0 = _mm256_loadu_si256((const __m256i *) q);
+    const __m256i t1 = _mm256_loadu_si256((const __m256i *) (q + 32));
+    const __m256i p = _mm256_add_epi16(_mm256_maddubs_epi16(lo, t0), _mm256_maddubs_epi16(hi, t1));
+    const __m256i w = _mm256_madd_epi16(p, _mm256_set1_epi16(1));
+    __m128i r = _mm_add_epi32(_mm256_castsi256_si128(w), _mm256_extracti128_si256(w, 1));
+    r = _mm_add_epi32(r, _mm_shuffle_epi32(r, 0x4E));
+    r = _mm_add_epi32(r, _mm_shuffle_epi32(r, 0xB1));
+    return _mm_cvtsi128_si32(r);
+#elif defined(__ARM_NEON) && defined(__ARM_FEATURE_DOTPROD)
+    const uint8x16_t m = vdupq_n_u8(0x0F);
+    const uint8x16_t v0 = vld1q_u8(b->qs), v1 = vld1q_u8(b->qs + 16);
+    int32x4_t acc = vdupq_n_s32(0);
+    acc = vdotq_s32(acc, vreinterpretq_s8_u8(vandq_u8(v0, m)), vld1q_s8(q));
+    acc = vdotq_s32(acc, vreinterpretq_s8_u8(vandq_u8(v1, m)), vld1q_s8(q + 16));
+    acc = vdotq_s32(acc, vreinterpretq_s8_u8(vshrq_n_u8(v0, 4)), vld1q_s8(q + 32));
+    acc = vdotq_s32(acc, vreinterpretq_s8_u8(vshrq_n_u8(v1, 4)), vld1q_s8(q + 48));
+    return vaddvq_s32(acc);
+#elif defined(__ARM_NEON)
+    const uint8x16_t m = vdupq_n_u8(0x0F);
+    const uint8x16_t v0 = vld1q_u8(b->qs), v1 = vld1q_u8(b->qs + 16);
+    const int8x16_t c[4] = { vreinterpretq_s8_u8(vandq_u8(v0, m)), vreinterpretq_s8_u8(vandq_u8(v1, m)),
+                             vreinterpretq_s8_u8(vshrq_n_u8(v0, 4)), vreinterpretq_s8_u8(vshrq_n_u8(v1, 4)) };
+    int32x4_t acc = vdupq_n_s32(0);
+    for (int k = 0; k < 4; ++k) {
+        const int8x16_t t = vld1q_s8(q + 16 * k);
+        acc = vpadalq_s16(acc, vmull_s8(vget_low_s8(c[k]), vget_low_s8(t)));
+        acc = vpadalq_s16(acc, vmull_s8(vget_high_s8(c[k]), vget_high_s8(t)));
+    }
+    return vaddvq_s32(acc);
+#else
+    uint8_t codes[QK_KC];
+    for (int i = 0; i < QK_KC / 2; ++i) { codes[i] = b->qs[i] & 0x0F; codes[i + 32] = b->qs[i] >> 4; }
+    return kc_dot_codes(codes, q);
+#endif
+}
+
+// KC5: the low four bits as KC4, plus 16 x (the fifth bit's dot product).
+#if defined(__AVX2__)
+static inline __m256i kc_bits_to_bytes(uint32_t x) {
+    __m256i bytes = _mm256_set1_epi32((int) x);
+    const __m256i shuf = _mm256_setr_epi64x(0x0000000000000000LL, 0x0101010101010101LL, 0x0202020202020202LL, 0x0303030303030303LL);
+    bytes = _mm256_shuffle_epi8(bytes, shuf);
+    bytes = _mm256_or_si256(bytes, _mm256_set1_epi64x(0x7fbfdfeff7fbfdfeLL));
+    return _mm256_and_si256(_mm256_cmpeq_epi8(bytes, _mm256_set1_epi64x(-1LL)), _mm256_set1_epi8(1));
+}
+#endif
+
+static int32_t kc5_dot(const block_kc5 * b, const int8_t * q) {
+#if defined(__AVX2__)
+    const __m256i v = _mm256_loadu_si256((const __m256i *) b->qs);
+    const __m256i mask = _mm256_set1_epi8(0x0F);
+    uint32_t h0, h1;
+    memcpy(&h0, b->qh, 4); memcpy(&h1, b->qh + 4, 4);
+    const __m256i lo = _mm256_or_si256(_mm256_and_si256(v, mask), _mm256_slli_epi16(kc_bits_to_bytes(h0), 4));
+    const __m256i hi = _mm256_or_si256(_mm256_and_si256(_mm256_srli_epi16(v, 4), mask), _mm256_slli_epi16(kc_bits_to_bytes(h1), 4));
+    const __m256i t0 = _mm256_loadu_si256((const __m256i *) q);
+    const __m256i t1 = _mm256_loadu_si256((const __m256i *) (q + 32));
+    const __m256i p = _mm256_add_epi16(_mm256_maddubs_epi16(lo, t0), _mm256_maddubs_epi16(hi, t1));
+    const __m256i w = _mm256_madd_epi16(p, _mm256_set1_epi16(1));
+    __m128i r = _mm_add_epi32(_mm256_castsi256_si128(w), _mm256_extracti128_si256(w, 1));
+    r = _mm_add_epi32(r, _mm_shuffle_epi32(r, 0x4E));
+    r = _mm_add_epi32(r, _mm_shuffle_epi32(r, 0xB1));
+    return _mm_cvtsi128_si32(r);
+#elif defined(__ARM_NEON)
+    static const uint8_t bitsel[16] = { 1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128 };
+    const uint8x16_t sel = vld1q_u8(bitsel);
+    const uint8x16_t m = vdupq_n_u8(0x0F);
+    const uint8x16_t v0 = vld1q_u8(b->qs), v1 = vld1q_u8(b->qs + 16);
+    uint8x16_t hb[4];
+    for (int k = 0; k < 4; ++k) {
+        // Elements 16k..16k+15: bits of qh[2k] and qh[2k+1], each spread over 8 lanes.
+        const uint8x16_t rep = vcombine_u8(vdup_n_u8(b->qh[2 * k]), vdup_n_u8(b->qh[2 * k + 1]));
+        hb[k] = vshlq_n_u8(vandq_u8(vtstq_u8(rep, sel), vdupq_n_u8(1)), 4);
+    }
+    const int8x16_t c[4] = { vreinterpretq_s8_u8(vorrq_u8(vandq_u8(v0, m), hb[0])), vreinterpretq_s8_u8(vorrq_u8(vandq_u8(v1, m), hb[1])),
+                             vreinterpretq_s8_u8(vorrq_u8(vshrq_n_u8(v0, 4), hb[2])), vreinterpretq_s8_u8(vorrq_u8(vshrq_n_u8(v1, 4), hb[3])) };
+    int32x4_t acc = vdupq_n_s32(0);
+    for (int k = 0; k < 4; ++k) {
+#if defined(__ARM_FEATURE_DOTPROD)
+        acc = vdotq_s32(acc, c[k], vld1q_s8(q + 16 * k));
+#else
+        const int8x16_t t = vld1q_s8(q + 16 * k);
+        acc = vpadalq_s16(acc, vmull_s8(vget_low_s8(c[k]), vget_low_s8(t)));
+        acc = vpadalq_s16(acc, vmull_s8(vget_high_s8(c[k]), vget_high_s8(t)));
+#endif
+    }
+    return vaddvq_s32(acc);
+#else
+    uint8_t codes[QK_KC];
+    for (int i = 0; i < QK_KC / 2; ++i) {
+        codes[i] = (uint8_t)((b->qs[i] & 0x0F) | (((b->qh[i / 8] >> (i % 8)) & 1) << 4));
+        codes[i + 32] = (uint8_t)((b->qs[i] >> 4) | (((b->qh[(i + 32) / 8] >> ((i + 32) % 8)) & 1) << 4));
+    }
+    return kc_dot_codes(codes, q);
+#endif
+}
+
+static void kc_vec_dot(int bits, size_t bsize, int n, float * GGML_RESTRICT s, const void * GGML_RESTRICT vx, const void * GGML_RESTRICT vy) {
+    const int nb = n / QK_KC;
+    assert(n % QK_KC == 0);
+    const float * GGML_RESTRICT y = kc_expand(vy, n);
+    kc_prepare(y, n);
+    const float off = (float)((1 << bits) / 2) - 0.5f;
+    float sumf = 0.0f;
+    for (int i = 0; i < nb; i++) {
+        const void * blk = (const char *) vx + (size_t) i * bsize;
+        int32_t dot;
+        float d;
+        const kc_prep * p;
+        if (bits == 4) {
+            const block_kc4 * b = (const block_kc4 *) blk;
+            d = GGML_CPU_FP16_TO_FP32(b->d);
+            p = kc_get(y, i, b->seed);
+            dot = kc4_dot(b, p->q);
+        } else if (bits == 5) {
+            const block_kc5 * b = (const block_kc5 *) blk;
+            d = GGML_CPU_FP16_TO_FP32(b->d);
+            p = kc_get(y, i, b->seed);
+            dot = kc5_dot(b, p->q);
+        } else {
+            float c[QK_KC];
+            uint16_t seed;
+            d = ggml_kc_coords(blk, bits, c, &seed);
+            uint8_t codes[QK_KC];
+            for (int j = 0; j < QK_KC; ++j) codes[j] = (uint8_t)(c[j] + off);
+            p = kc_get(y, i, seed);
+            dot = kc_dot_codes(codes, p->q);
+        }
+        sumf += d * p->d * ((float) dot - off * (float) p->sum);
+    }
+    *s = sumf;
+}
+
+// Thermodynamic weights (TH3) against F32 activations. A tile is w = m + S H (d L[c]) + condensate, so
+// w.y = m (sum y) + d L[c].(H S y) + sum_k ov_k y[oi_k]. The bulk's transform runs on the activations -- once per
+// 256-wide segment per activation vector (one fixed rotation, unlike KC's seed family) -- and no tile of weights is
+// ever formed.
+static KC_TLS const void * th_key = NULL;
+static KC_TLS int th_key_n = 0;
+static KC_TLS float th_key_s[16];
+static KC_TLS float * th_tab = NULL;   // [segment][256]: H S y
+static KC_TLS float * th_sum = NULL;   // [segment]: sum of y
+static KC_TLS int th_cap = 0;
+
+static KC_TLS unsigned th_gen_seen = ~0u;
+
+static void th_prepare(const float * y, int n) {
+    const int segs = n / QK_TH;
+    int same = th_key == (const void *) y && th_key_n == n && th_gen_seen == kcq_gen;
+    th_gen_seen = kcq_gen;
+    if (same) for (int k = 0; k < 16; ++k) if (th_key_s[k] != y[(int64_t) k * (n - 1) / 15]) { same = 0; break; }
+    if (same) return;
+    if (segs > th_cap) {
+        free(th_tab); free(th_sum);
+        th_tab = (float *) malloc((size_t) segs * QK_TH * sizeof(float));
+        th_sum = (float *) malloc((size_t) segs * sizeof(float));
+        th_cap = segs;
+    }
+    for (int sg = 0; sg < segs; ++sg) {
+        float * t = th_tab + (size_t) sg * QK_TH;
+        const float * ys = y + (size_t) sg * QK_TH;
+        float sum = 0.0f;
+        for (int j = 0; j < QK_TH; ++j) { t[j] = ys[j]; sum += ys[j]; }
+        ggml_th_rotate(t);
+        th_sum[sg] = sum;
+    }
+    th_key = y; th_key_n = n;
+    for (int k = 0; k < 16; ++k) th_key_s[k] = y[(int64_t) k * (n - 1) / 15];
+}
+
+void ggml_vec_dot_th3_f32(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
+    UNUSED(bs); UNUSED(bx); UNUSED(by); UNUSED(nrc); assert(nrc == 1);
+    assert(n % QK_TH == 0);
+    const float * GGML_RESTRICT y = kc_expand(vy, n);
+    th_prepare(y, n);
+    const block_th3 * GGML_RESTRICT x = (const block_th3 *) vx;
+    const float * lv = ggml_th_levels();
+    float sumf = 0.0f;
+    for (int i = 0; i < n / QK_TH; ++i) {
+        const block_th3 * b = x + i;
+        const float * t = th_tab + (size_t) i * QK_TH;
+        float bulk = 0.0f;
+#if defined(__AVX2__)
+        const __m256 levels = _mm256_loadu_ps(lv);
+        __m256 acc = _mm256_setzero_ps();
+        for (int j0 = 0; j0 < QK_TH; j0 += 8) {
+            // Codes j0..j0+7: low two bits from ql (byte (j % 64), shift 2 * (j / 64)), bit 2 from qh.
+            const int sh = 2 * (j0 / 64);
+            const uint8_t hb = b->qh[j0 / 8];
+            const __m256i lo = _mm256_and_si256(_mm256_srli_epi32(_mm256_cvtepu8_epi32(_mm_loadl_epi64((const __m128i *) (b->ql + (j0 % 64)))), sh), _mm256_set1_epi32(3));
+            const __m256i hi = _mm256_and_si256(_mm256_srlv_epi32(_mm256_set1_epi32(hb), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7)), _mm256_set1_epi32(1));
+            const __m256i code = _mm256_or_si256(lo, _mm256_slli_epi32(hi, 2));
+            acc = _mm256_fmadd_ps(_mm256_permutevar8x32_ps(levels, code), _mm256_loadu_ps(t + j0), acc);
+        }
+        __m128 a4 = _mm_add_ps(_mm256_castps256_ps128(acc), _mm256_extractf128_ps(acc, 1));
+        a4 = _mm_add_ps(a4, _mm_movehl_ps(a4, a4));
+        a4 = _mm_add_ss(a4, _mm_movehdup_ps(a4));
+        bulk = _mm_cvtss_f32(a4);
+#else
+        for (int j = 0; j < QK_TH; ++j) {
+            const int c = ((b->ql[j % 64] >> (2 * (j / 64))) & 3) | (((b->qh[j / 8] >> (j % 8)) & 1) << 2);
+            bulk += lv[c] * t[j];
+        }
+#endif
+        float cond = 0.0f;
+        for (int k = 0; k < TH_OUT; ++k) cond += GGML_CPU_FP16_TO_FP32(b->ov[k]) * y[(size_t) i * QK_TH + b->oi[k]];
+        sumf += GGML_CPU_FP16_TO_FP32(b->m) * th_sum[i] + GGML_CPU_FP16_TO_FP32(b->d) * bulk + cond;
+    }
+    *s = sumf;
+}
+
+void quantize_row_th3(const float * GGML_RESTRICT x, void * GGML_RESTRICT y, int64_t k) { quantize_row_th3_ref(x, y, k); }
+void quantize_row_th4(const float * GGML_RESTRICT x, void * GGML_RESTRICT y, int64_t k) { quantize_row_th4_ref(x, y, k); }
+
+void ggml_vec_dot_th4_f32(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
+    UNUSED(bs); UNUSED(bx); UNUSED(by); UNUSED(nrc); assert(nrc == 1);
+    assert(n % QK_TH == 0);
+    const float * GGML_RESTRICT y = kc_expand(vy, n);
+    th_prepare(y, n);
+    const block_th4 * GGML_RESTRICT x = (const block_th4 *) vx;
+    const float * lv = ggml_th4_levels();
+    float sumf = 0.0f;
+    for (int i = 0; i < n / QK_TH; ++i) {
+        const block_th4 * b = x + i;
+        const float * t = th_tab + (size_t) i * QK_TH;
+        float bulk = 0.0f;
+#if defined(__AVX2__)
+        const __m256 lo8 = _mm256_loadu_ps(lv), hi8 = _mm256_loadu_ps(lv + 8);
+        __m256 acc = _mm256_setzero_ps();
+        for (int j0 = 0; j0 < QK_TH / 2; j0 += 8) {
+            const __m256i bytes = _mm256_cvtepu8_epi32(_mm_loadl_epi64((const __m128i *) (b->qs + j0)));
+            for (int half = 0; half < 2; ++half) {
+                const __m256i code = half == 0 ? _mm256_and_si256(bytes, _mm256_set1_epi32(15)) : _mm256_srli_epi32(bytes, 4);
+                // 16 levels: pick from the low or high eight by bit 3.
+                const __m256 a = _mm256_permutevar8x32_ps(lo8, code), bb = _mm256_permutevar8x32_ps(hi8, code);
+                const __m256 sel = _mm256_castsi256_ps(_mm256_slli_epi32(_mm256_srli_epi32(code, 3), 31));
+                const __m256 level = _mm256_blendv_ps(a, bb, sel);
+                acc = _mm256_fmadd_ps(level, _mm256_loadu_ps(t + j0 + half * 128), acc);
+            }
+        }
+        __m128 a4 = _mm_add_ps(_mm256_castps256_ps128(acc), _mm256_extractf128_ps(acc, 1));
+        a4 = _mm_add_ps(a4, _mm_movehl_ps(a4, a4));
+        a4 = _mm_add_ss(a4, _mm_movehdup_ps(a4));
+        bulk = _mm_cvtss_f32(a4);
+#else
+        for (int j = 0; j < QK_TH / 2; ++j) bulk += lv[b->qs[j] & 15] * t[j] + lv[b->qs[j] >> 4] * t[j + 128];
+#endif
+        float cond = 0.0f;
+        for (int k = 0; k < TH_OUT; ++k) cond += GGML_CPU_FP16_TO_FP32(b->ov[k]) * y[(size_t) i * QK_TH + b->oi[k]];
+        sumf += GGML_CPU_FP16_TO_FP32(b->m) * th_sum[i] + GGML_CPU_FP16_TO_FP32(b->d) * bulk + cond;
+    }
+    *s = sumf;
+}
+
+void ggml_vec_dot_kc3_f32(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
+    UNUSED(bs); UNUSED(bx); UNUSED(by); UNUSED(nrc); assert(nrc == 1);
+    kc_vec_dot(3, sizeof(block_kc3), n, s, vx, vy);
+}
+void ggml_vec_dot_kc4_f32(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
+    UNUSED(bs); UNUSED(bx); UNUSED(by); UNUSED(nrc); assert(nrc == 1);
+    kc_vec_dot(4, sizeof(block_kc4), n, s, vx, vy);
+}
+void ggml_vec_dot_kc5_f32(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
+    UNUSED(bs); UNUSED(bx); UNUSED(by); UNUSED(nrc); assert(nrc == 1);
+    kc_vec_dot(5, sizeof(block_kc5), n, s, vx, vy);
 }
 
 // Quinary weights against Q8_0 activations.

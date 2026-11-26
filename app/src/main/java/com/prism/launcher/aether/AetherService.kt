@@ -24,7 +24,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.withLock
 import com.prism.launcher.aether.AetherIpcProtocol as Ipc
 
 /**
@@ -62,8 +66,81 @@ class AetherService : Service() {
                 if (isNew) sendCatchUp(client)
             }
             Ipc.MSG_UNREGISTER_CLIENT -> msg.replyTo?.let { synchronized(clients) { clients.remove(it) } }
+            // Her live senses (see AetherPerception): only ever sent while the app shows her or calls her.
+            Ipc.MSG_SENSE_START -> AetherPerception.start(this, scope)
+            Ipc.MSG_SENSE_STOP -> AetherPerception.stop()
+            Ipc.MSG_SENSE_FRAME -> msg.data?.getByteArray(Ipc.KEY_FRAME)?.let { AetherPerception.onFrame(it) }
+            Ipc.MSG_SENSE_AUDIO -> msg.data?.let { b ->
+                b.getShortArray(Ipc.KEY_PCM)?.let { AetherPerception.onAudio(it, b.getInt(Ipc.KEY_RATE, AetherTuning.speechSampleRate)) }
+            }
+            Ipc.MSG_SLEEP -> startNight(msg.replyTo)
+            // Phase 18: walking. The goal goes to her parietal cortex; the body's odometry keeps it egocentric.
+            Ipc.MSG_WALK_TO -> msg.data?.getFloatArray(Ipc.KEY_WALK_TO)?.let { walkTo(it) }
+            Ipc.MSG_ODOMETRY -> msg.data?.getFloatArray(Ipc.KEY_ODOMETRY)?.takeIf { it.size >= 3 }?.let { o ->
+                walkBrain?.locomotion?.feel(o[0], o[1], o[2])
+            }
         }
         true
+    }
+
+    // ── Phase 18: the locomotor circuit, stepped while she has somewhere to go ──
+
+    @Volatile private var walkBrain: AetherConnectome? = null
+    private var walkLoop: Job? = null
+
+    private fun walkTo(target: FloatArray) {
+        scope.launch {
+            val brain = walkBrain ?: AetherStudio.brain(this@AetherService).also { walkBrain = it }
+            if (target.size >= 2) brain.locomotion.walkTo(target[0], target[1]) else brain.locomotion.halt()
+            if (walkLoop?.isActive == true) return@launch
+            walkLoop = scope.launch {
+                // Its own state, so no brain lock: she can walk while she thinks (and while she trains).
+                var last = System.nanoTime()
+                while (isActive) {
+                    val now = System.nanoTime()
+                    brain.locomote(((now - last) / 1e6f).coerceIn(1f, 200f))
+                    last = now
+                    if (!brain.locomotion.active) { brain.locomote(WALK_STEP_MS.toFloat()); break }
+                    delay(WALK_STEP_MS)
+                }
+            }
+        }
+    }
+
+    /**
+     * Phase 11: a night's offline consolidation, asked for by [AetherSleepWorker] while the phone is idle and charging.
+     * Run like any other job on the brain -- under [AetherPerception.brainLock], refused while something else has it --
+     * and answered on [replyTo] with what the night did.
+     */
+    private fun startNight(replyTo: Messenger?) {
+        fun answer(ok: Boolean, summary: String) {
+            try {
+                replyTo?.send(Message.obtain(null, Ipc.MSG_SLEEP_DONE).apply {
+                    data = Bundle().apply { putBoolean(Ipc.KEY_SLEEP_OK, ok); putString(Ipc.KEY_SUMMARY, summary) }
+                })
+            } catch (_: RemoteException) {
+                // The worker gave up waiting; the night still happened.
+            }
+        }
+        if (isWorking) { answer(false, "Aether is busy; she will sleep later."); return }
+        job = scope.launch {
+            val (ok, summary) = try {
+                AetherPerception.brainLock.withLock { AetherStudio.sleepNight(applicationContext) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: OutOfMemoryError) {
+                AetherLog.fatal(AetherLog.Area.SERVICE, "A night's sleep ran out of memory", e)
+                false to "Her night ran out of memory."
+            } catch (e: Exception) {
+                AetherLog.error(AetherLog.Area.SERVICE, "A night's sleep failed", e)
+                false to "Her night failed: ${e.message}"
+            }
+            AetherTrainingState.emitLog(summary)
+            relayLog(summary)
+            answer(ok, summary)
+            job = null
+            if (synchronized(clients) { clients.isEmpty() }) stopSelf()
+        }
     }
     private val messenger = Messenger(incomingHandler)
 
@@ -106,6 +183,8 @@ class AetherService : Service() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         synchronized(clients) { clients.clear() }
+        // Nobody left to show her or call her: her senses close with them.
+        AetherPerception.stop()
         // A bound service outlives stopSelf() while anything is bound. Once nothing is, re-check
         // whether there is still a reason to be alive -- mirrors finishWork()/stopWork()'s own
         // stopSelf() calls for the case where those fired while a client was still bound.
@@ -162,6 +241,20 @@ class AetherService : Service() {
     override fun onCreate() {
         super.onCreate()
         createChannel()
+        // Phase 9's pose goes out to the avatar, which renders in the app's process.
+        AetherPoseBus.onPublish = { pose ->
+            relay(Ipc.MSG_POSE, Bundle().apply {
+                putFloatArray(Ipc.KEY_POSE_ANGLES, pose.angles); putFloatArray(Ipc.KEY_POSE_GAZE, pose.gaze)
+                putFloatArray(Ipc.KEY_POSE_EYES, pose.eyes); putFloatArray(Ipc.KEY_POSE_FACE, pose.face)
+            }, force = true)
+        }
+        // Phase 12's body state goes out with it: the avatar breathes, sits and flushes as her body does.
+        AetherPoseBus.onLocomotion = { c ->
+            relay(Ipc.MSG_LOCOMOTION, Bundle().apply { putFloatArray(Ipc.KEY_LOCOMOTION, floatArrayOf(c.drive, c.turn, if (c.going) 1f else 0f)) }, force = true)
+        }
+        AetherPoseBus.onBody = { b ->
+            relay(Ipc.MSG_BODY, Bundle().apply { putFloatArray(Ipc.KEY_BODY, floatArrayOf(b.breathRate, b.breathDepth, b.slump, b.flush, b.arousal)) }, force = true)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -186,6 +279,14 @@ class AetherService : Service() {
             }
             else -> {
                 if (isWorking) return START_REDELIVER_INTENT
+                // Phase 7: the same refusal Nora's training asks. Her training is the heavier of
+                // the two, so a warm device is the wrong moment to start it.
+                com.prism.core.LongJobGate.refusal("Aether's training")?.let { why ->
+                    AetherTrainingState.emitLog(why)
+                    relayLog(why)
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 val epochs = intent?.getIntExtra(EXTRA_EPOCHS, 10) ?: 10
                 startTraining(epochs)
                 return START_REDELIVER_INTENT
@@ -205,8 +306,11 @@ class AetherService : Service() {
     private fun applyPendingKnowledge() {
         Thread {
             try {
-                val brain = AetherStudio.brain(applicationContext)
-                val applied = AetherKnowledgeSync.applyPending(brain, AetherStudio.hasTrainedWeights())
+                val applied = runBlocking {
+                    AetherPerception.brainLock.withLock {
+                        AetherKnowledgeSync.applyPending(AetherStudio.brain(applicationContext), AetherStudio.hasTrainedWeights())
+                    }
+                }
                 val line = if (applied) "Applied received knowledge to the connectome." else "Nothing staged to apply."
                 AetherTrainingState.emitLog(line)
                 relayLog(line)
@@ -226,7 +330,8 @@ class AetherService : Service() {
 
         job = scope.launch {
             val summary = try {
-                AetherStudio.train(
+                // Held for the whole run: her live senses pause while she trains.
+                AetherPerception.brainLock.withLock { AetherStudio.train(
                     applicationContext, epochs,
                     onProgress = { p ->
                         AetherTrainingState.publish(p)
@@ -257,7 +362,7 @@ class AetherService : Service() {
                         AetherTrainingState.emitLog(line)
                         relayLog(line)
                     }
-                )
+                ) }
             } catch (e: CancellationException) {
                 AetherLog.info(AetherLog.Area.SERVICE, "Training cancelled")
                 throw e
@@ -283,10 +388,13 @@ class AetherService : Service() {
 
         job = scope.launch {
             val reply = try {
-                AetherChat.respond(applicationContext, text) { status ->
-                    AetherChatState.progress(status)
-                    relay(Ipc.MSG_CHAT_PROGRESS, Bundle().apply { putString(Ipc.KEY_STATUS, status) })
-                    notifyWork("Aether", status)
+                // Waits at most for the perception pass already running.
+                AetherPerception.brainLock.withLock {
+                    AetherChat.respond(applicationContext, text) { status ->
+                        AetherChatState.progress(status)
+                        relay(Ipc.MSG_CHAT_PROGRESS, Bundle().apply { putString(Ipc.KEY_STATUS, status) })
+                        notifyWork("Aether", status)
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -322,7 +430,7 @@ class AetherService : Service() {
 
         job = scope.launch {
             val result = try {
-                AetherStudio.generateSimple(applicationContext, prompt)
+                AetherPerception.brainLock.withLock { AetherStudio.generateSimple(applicationContext, prompt) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -367,6 +475,8 @@ class AetherService : Service() {
     }
 
     override fun onDestroy() {
+        AetherPerception.stop()
+        AetherPoseBus.onPublish = null
         job?.cancel(); releaseWakeLock(); scope.cancel()
         if (AetherTrainingState.running.value) {
             AetherTrainingState.markFinished("Training stopped -- the service was shut down.")
@@ -463,6 +573,8 @@ class AetherService : Service() {
 
     companion object {
         private const val CHANNEL_ID = "aether_training"
+        /** The locomotor circuit's host rate: a command every 50 ms (the cord interpolates at frame rate). */
+        private const val WALK_STEP_MS = 50L
         private const val NOTIFICATION_ID = 4712
 
         private const val ACTION_STOP = "com.prism.launcher.aether.STOP"

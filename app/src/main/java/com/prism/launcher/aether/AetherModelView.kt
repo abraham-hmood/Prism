@@ -50,7 +50,21 @@ class AetherModelView @JvmOverloads constructor(
     context: Context, attrs: AttributeSet? = null
 ) : GLSurfaceView(context, attrs) {
 
-    private val renderer = ModelRenderer(context.applicationContext)
+    /**
+     * Which renderer draws her: the scan (her own conversation and the wardrobe), or an imported
+     * character's rigged `.pskn`. Chosen in [activate], once [setModelFile] has had its say.
+     */
+    private var renderer: StageRenderer = ModelRenderer(context.applicationContext)
+
+    private var tint = 0xFFF5F5F7.toInt()
+    private var accent = 0xFF7D9EFF.toInt()
+
+    /** A look being tried on in the wardrobe, shown instead of the saved one. */
+    private var previewLook: com.prism.launcher.aether.look.AetherLook? = null
+
+    private val lookListener: (com.prism.launcher.aether.look.AetherLook) -> Unit = { look ->
+        if (previewLook == null) applyLook(look)
+    }
 
     /** Whether touches turn her. False leaves the conversation in charge of every gesture. */
     var interactive: Boolean = false
@@ -65,6 +79,15 @@ class AetherModelView @JvmOverloads constructor(
     private var pinching = false
 
     /**
+     * Walking: a tap on the ground (a short touch that barely moves) asks her to walk there. Her brain takes the goal
+     * and steers; her spinal cord makes the steps (Phase 18). A drag still turns the view.
+     */
+    private var moved = false
+    private var downAt = 0L
+    private var downX = 0f
+    private var downY = 0f
+
+    /**
      * Whether [activate] has run. Nothing GL-related exists before it: `setRenderer` spawns the
      * render thread the moment it is called, so doing any of this in `init` would leave a parked
      * GL thread behind every SMS conversation in the app, and would make [requestRender] -- which
@@ -74,12 +97,98 @@ class AetherModelView @JvmOverloads constructor(
 
     /** The colour the model is composited over; match it to the page so the seam is invisible. */
     fun setBackgroundTint(color: Int) {
+        tint = color
         renderer.setClearColour(color)
     }
 
     /** The rim light's colour, so she picks up the launcher's accent. */
     fun setAccent(color: Int) {
+        accent = color
         renderer.setRimColour(color)
+    }
+
+    /** Shows [look] instead of the saved one -- the wardrobe's try-on. Null returns to the saved look. */
+    fun setPreviewLook(look: com.prism.launcher.aether.look.AetherLook?) {
+        previewLook = look
+        if (started) applyLook(look ?: com.prism.launcher.aether.look.AetherLook.saved())
+    }
+
+    /** Frames her whole figure (the wardrobe) rather than the conversation's hips-up crop. */
+    fun setFullBody(full: Boolean) {
+        (renderer as? AetherScanRenderer)?.fullBody = full
+        fullBody = full
+    }
+
+    private var fullBody = false
+
+    /** Looks waiting to be built: only the newest matters, and one is built at a time. */
+    private val nextLook = java.util.concurrent.atomic.AtomicReference<com.prism.launcher.aether.look.AetherLook?>(null)
+    private val building = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** True while a look (a reshaped body, clothes, hair) is being built. */
+    val isBuildingLook: Boolean get() = building.get()
+
+    private fun applyLook(look: com.prism.launcher.aether.look.AetherLook) {
+        val scan = renderer as? AetherScanRenderer ?: return
+        nextLook.set(look)
+        if (!building.compareAndSet(false, true)) return
+        Thread({
+            // Reshaping her body takes a moment; slider changes that arrive meanwhile replace one
+            // another, and only the latest is built when this one is done.
+            while (true) {
+                val wanted = nextLook.getAndSet(null) ?: break
+                runCatching { scan.setLook(wanted) }
+                    .onFailure { PrismLogger.logError("AetherModelView", "Could not dress Aether", it) }
+                requestRender()
+            }
+            building.set(false)
+            // A look that arrived between the last check and the flag going down.
+            nextLook.get()?.let { post { applyLook(it) } }
+        }, "aether-look").start()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        com.prism.launcher.aether.look.AetherLook.addListener(lookListener)
+    }
+
+    override fun onDetachedFromWindow() {
+        com.prism.launcher.aether.look.AetherLook.removeListener(lookListener)
+        if (brainBound) { brainBound = false; AetherIpcClient.unbind(context) }
+        if (presenceOn) { presenceOn = false; AetherMeshPresence.stop() }
+        super.onDetachedFromWindow()
+    }
+
+    /** Whether this view holds a connection to her brain (the `:aether` service), for walking. */
+    private var brainBound = false
+    /** Whether this view announces her on the meshnet and draws the others' Aethers. */
+    private var presenceOn = false
+
+    /** The meshnet: her announced to the other devices, theirs drawn in her city (the server's city, when it is not ours). */
+    private fun linkMesh(scan: AetherScanRenderer) {
+        if (!scan.room) return
+        presenceOn = true
+        scan.otherSource = { AetherMeshPresence.remotes.values }
+        if (runCatching { com.prism.launcher.mesh.PrismMeshService.isOnMesh() }.getOrDefault(false)) scan.placeAt(0f, AetherMeshPresence.spawnOffset())
+        AetherMeshPresence.start {
+            AetherMeshPresence.Mine(scan.walkX, scan.walkZ, scan.heading, scan.currentDrive, scan.currentTurn, scan.currentLook)
+        }
+    }
+
+    /** Her brain, reached over IPC: walk goals go to it, her odometry with them; its locomotor commands come back. */
+    private fun linkBrain(scan: AetherScanRenderer) {
+        if (!brainBound) { brainBound = true; AetherIpcClient.bind(context) }
+        scan.sendWalkGoal = { x, z ->
+            if (!AetherIpcClient.isConnected()) false
+            else {
+                val goal = if (x.isNaN() || z.isNaN()) FloatArray(0) else floatArrayOf(x, z)
+                AetherIpcClient.send(AetherIpcProtocol.MSG_WALK_TO, android.os.Bundle().apply { putFloatArray(AetherIpcProtocol.KEY_WALK_TO, goal) })
+                true
+            }
+        }
+        scan.sendOdometry = { o ->
+            AetherIpcClient.send(AetherIpcProtocol.MSG_ODOMETRY, android.os.Bundle().apply { putFloatArray(AetherIpcProtocol.KEY_ODOMETRY, o) })
+        }
     }
 
     /**
@@ -94,6 +203,14 @@ class AetherModelView @JvmOverloads constructor(
         visibility = VISIBLE
         if (!started) {
             started = true
+            // Her own scan unless a character's model was asked for.
+            if (modelFile == null) {
+                renderer = AetherScanRenderer(context.applicationContext).also {
+                    it.fullBody = fullBody
+                }
+                renderer.setClearColour(tint)
+                renderer.setRimColour(accent)
+            }
             setEGLContextClientVersion(3)
             setEGLConfigChooser(MultisampleConfigChooser())
             setRenderer(renderer)
@@ -105,6 +222,8 @@ class AetherModelView @JvmOverloads constructor(
             // context across a pause means coming back from the home screen does not pay for it.
             preserveEGLContextOnPause = true
         }
+        // Her brain (for walking) and the meshnet (other Aethers), each held while she is attached.
+        (renderer as? AetherScanRenderer)?.let { if (!brainBound) linkBrain(it); if (!presenceOn) linkMesh(it) }
         loadModel()
     }
 
@@ -127,6 +246,11 @@ class AetherModelView @JvmOverloads constructor(
 
     private fun loadModel() {
         if (renderer.hasModel()) return
+        if (renderer is AetherScanRenderer) {
+            applyLook(previewLook ?: com.prism.launcher.aether.look.AetherLook.saved())
+            return
+        }
+        val rigged = renderer as? ModelRenderer ?: return
         Thread({
             try {
                 val source = modelFile
@@ -135,7 +259,7 @@ class AetherModelView @JvmOverloads constructor(
                 } else {
                     AetherSkinnedModel.load(context.applicationContext)
                 }
-                renderer.submit(model)
+                rigged.submit(model)
                 requestRender()
             } catch (e: Throwable) {
                 // A missing or malformed asset must not take the conversation down with it; she
@@ -199,11 +323,14 @@ class AetherModelView @JvmOverloads constructor(
                 resetAnimator?.cancel()
                 lastX = event.x
                 lastY = event.y
+                downX = event.x; downY = event.y; downAt = event.eventTime
+                moved = false
                 pinching = false
                 parent?.requestDisallowInterceptTouchEvent(true)
             }
             MotionEvent.ACTION_POINTER_DOWN -> if (event.pointerCount >= 2) {
                 pinching = true
+                moved = true
                 lastSpan = spanOf(event)
                 lastX = midXOf(event)
                 lastY = midYOf(event)
@@ -227,7 +354,10 @@ class AetherModelView @JvmOverloads constructor(
                     lastSpan = span
                     lastX = midX
                     lastY = midY
+                } else if (!pinching && !moved && kotlin.math.hypot(event.x - downX, event.y - downY) < TAP_SLOP_DP * resources.displayMetrics.density) {
+                    // Not a drag yet: a tap may still be coming.
                 } else if (!pinching) {
+                    moved = true
                     renderer.yaw += (event.x - lastX) * DEGREES_PER_PIXEL
                     renderer.pitch = (renderer.pitch + (event.y - lastY) * DEGREES_PER_PIXEL)
                         .coerceIn(-MAX_PITCH_DEGREES, MAX_PITCH_DEGREES)
@@ -247,6 +377,11 @@ class AetherModelView @JvmOverloads constructor(
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (event.actionMasked == MotionEvent.ACTION_UP && !moved && !pinching && event.pointerCount == 1 &&
+                    event.eventTime - downAt < TAP_MAX_MS) {
+                    val x = event.x; val y = event.y
+                    queueEvent { renderer.tap(x, y) }
+                }
                 pinching = false
                 parent?.requestDisallowInterceptTouchEvent(false)
             }
@@ -260,6 +395,9 @@ class AetherModelView @JvmOverloads constructor(
 
     private companion object {
         const val DEGREES_PER_PIXEL = 0.32f
+        /** A touch shorter than this that moves less than [TAP_SLOP_DP] is a tap: she walks to where it landed. */
+        const val TAP_MAX_MS = 300L
+        const val TAP_SLOP_DP = 8f
         const val MAX_PITCH_DEGREES = 32f
         const val MIN_ZOOM = 0.55f
         const val MAX_ZOOM = 5f
@@ -276,20 +414,20 @@ class AetherModelView @JvmOverloads constructor(
      * There is no texturing stage at all, because [AetherModel] establishes there is nothing to
      * texture with -- the albedo arriving per vertex is the finished surface colour.
      */
-    private class ModelRenderer(private val context: Context) : GLSurfaceView.Renderer {
+    private class ModelRenderer(private val context: Context) : StageRenderer {
 
-        @Volatile var yaw = 0f
-        @Volatile var pitch = 0f
-        @Volatile var zoom = 1f
-        @Volatile var panX = 0f
-        @Volatile var panY = 0f
+        @Volatile override var yaw = 0f
+        @Volatile override var pitch = 0f
+        @Volatile override var zoom = 1f
+        @Volatile override var panX = 0f
+        @Volatile override var panY = 0f
 
         /** World units covered by one screen pixel at the focus plane; the pan gesture's scale. */
-        @Volatile var worldPerPixel = 0.002f
+        @Volatile override var worldPerPixel = 0.002f
             private set
-        @Volatile var panLimitX = 1f
+        @Volatile override var panLimitX = 1f
             private set
-        @Volatile var panLimitY = 1f
+        @Volatile override var panLimitY = 1f
             private set
 
         @Volatile private var pending: AetherSkinnedModel? = null
@@ -340,13 +478,13 @@ class AetherModelView @JvmOverloads constructor(
             val cutout: Boolean
         )
 
-        fun hasModel() = model != null || pending != null
+        override fun hasModel() = model != null || pending != null
 
         fun submit(loaded: AetherSkinnedModel) { pending = loaded }
 
-        fun resetCamera() { yaw = 0f; pitch = 0f; zoom = 1f; panX = 0f; panY = 0f }
+        override fun resetCamera() { yaw = 0f; pitch = 0f; zoom = 1f; panX = 0f; panY = 0f }
 
-        fun setClearColour(color: Int) {
+        override fun setClearColour(color: Int) {
             clear = floatArrayOf(
                 ((color shr 16) and 0xFF) / 255f,
                 ((color shr 8) and 0xFF) / 255f,
@@ -355,7 +493,7 @@ class AetherModelView @JvmOverloads constructor(
             )
         }
 
-        fun setRimColour(color: Int) {
+        override fun setRimColour(color: Int) {
             rim = floatArrayOf(
                 ((color shr 16) and 0xFF) / 255f,
                 ((color shr 8) and 0xFF) / 255f,

@@ -164,7 +164,10 @@ class VideoCraftDialogueTest {
         try {
             PrismSettings.setAiMode(PrismSettings.AI_MODE_LOCAL)
             PrismSettings.setLocalAiModelPath("/tmp/prism-text.gguf")
-            PrismSettings.setLocalImageModelPath("/tmp/prism-image.gguf")
+            // The gate now checks that the image model is runnable, not merely that a string was
+            // stored. A real temp file keeps the test about speech, not about path validation.
+            val image = File(dir, "prism-image.gguf").apply { writeBytes(ByteArray(32)) }
+            PrismSettings.setLocalImageModelPath(image.absolutePath)
             PrismSettings.setLocalInterpolationModelPath("/tmp/prism-flow.onnx")
             PrismSettings.setLocalAudioGenModelPath("/tmp/prism-score.gguf")
             PrismSettings.setLocalAudioModelPath("")
@@ -182,6 +185,40 @@ class VideoCraftDialogueTest {
             PrismSettings.setLocalInterpolationModelPath(oldFlow)
             PrismSettings.setLocalAudioGenModelPath(oldAudioGen)
             PrismSettings.setLocalAudioModelPath(oldSpeech)
+        }
+    }
+
+    @Test
+    fun aVideoComponentFileIsNotAVideoModel() {
+        val old = PrismSettings.getLocalVideoModelPath()
+        try {
+            val component = File(dir, "t5xxl-Q2_K.gguf").apply { writeBytes(ByteArray(32)) }
+            PrismSettings.setLocalVideoModelPath(component.absolutePath)
+
+            assertFalse(PrismSettings.hasVideoModelForVideo())
+            assertTrue(
+                PrismSettings.videoModelProblem()?.contains("not a runnable video model") == true,
+                PrismSettings.videoModelProblem().orEmpty(),
+            )
+        } finally {
+            PrismSettings.setLocalVideoModelPath(old)
+        }
+    }
+
+    @Test
+    fun anImageFolderWithoutArtifactsIsNotRunnable() {
+        val old = PrismSettings.getLocalImageModelPath()
+        try {
+            val folder = File(dir, "dataset").apply { mkdirs() }
+            PrismSettings.setLocalImageModelPath(folder.absolutePath)
+
+            assertFalse(PrismSettings.hasImageGeneratorForVideo())
+            assertTrue(
+                PrismSettings.imageModelProblem()?.contains("not a runnable image model") == true,
+                PrismSettings.imageModelProblem().orEmpty(),
+            )
+        } finally {
+            PrismSettings.setLocalImageModelPath(old)
         }
     }
 

@@ -40,6 +40,15 @@ class DrawerPageView(
     /** Opens the long-press menu. Null means this drawer has no menu and keeps drag long-press. */
     var onShowAppMenu: ((DrawerAppEntry, View) -> Unit)? = null
 
+    /**
+     * Opens a page from the drawer.
+     *
+     * The launcher page normally casts its context to [LauncherActivity]. A drawer hosted in its
+     * own window has no launcher context, so the host supplies this instead; leaving it null keeps
+     * the page behaviour exactly as it was.
+     */
+    var onOpenPage: ((PrismPageEntry, Int) -> Unit)? = null
+
     private val adapter = DrawerAppsAdapter(
         { component -> launch(component) },
         { allowDragToDesktop() },
@@ -56,7 +65,9 @@ class DrawerPageView(
         },
         onOpenWebResult = { result -> openWebResult(result.url) },
         onOpenPage = { entry, slot ->
-            (context as? LauncherActivity)?.openDrawerPage(entry, slot)
+            val host = onOpenPage
+            if (host != null) host(entry, slot)
+            else (context as? LauncherActivity)?.openDrawerPage(entry, slot)
         },
     )
 

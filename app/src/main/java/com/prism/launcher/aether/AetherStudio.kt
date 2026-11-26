@@ -41,6 +41,7 @@ object AetherStudio {
 
     private fun buildBrain(ctx: Context): AetherConnectome {
         AetherLog.info(AetherLog.Area.BRAIN, "Building Aether's connectome (${AetherConfig.geometry.signature()})")
+        AetherStore.prepareForNewBrain(busy)
         val b = try {
             AetherConnectome(geometry = AetherConfig.geometry)
         } catch (e: OutOfMemoryError) {
@@ -55,6 +56,13 @@ object AetherStudio {
             AetherLog.warn(AetherLog.Area.BRAIN, "A connectome file exists but was rejected -- wrong version/geometry. Erase it and retrain.")
         } else {
             AetherLog.info(AetherLog.Area.BRAIN, "No connectome on disk -- starting from infancy")
+        }
+        if (!connectomeLoaded) {
+            // A new Aether wires itself from its genome (Phase 0) instead of starting hand-wired.
+            // Its growth is recorded for the connectome tab, which plays it back (AetherGrowthRenderer).
+            AetherGrowthTelemetry.recording = true
+            val wiring = b.beBorn(java.io.File(file.parentFile, "development_${AetherConfig.geometry.signature()}.seed"))
+            AetherLog.success(AetherLog.Area.BRAIN, "Grew a brain from the genome: ${wiring.synapseCount()} synapses (seed ${wiring.seed}, lineage ${wiring.lineage})")
         }
         // Apply whatever the background receiver already had staged by the time this brain was
         // built -- mirrors main.py's bounded pre-generation wait, except here the receiver has
@@ -100,6 +108,37 @@ object AetherStudio {
      * process.
      */
     fun hasTrainedWeights(): Boolean = AetherConfig.weightsFile(AetherConfig.geometry).exists()
+
+    /**
+     * Phase 11: a night's sleep for her brain -- staged by her own clock and REM switch, its spindle-coupled replay
+     * consolidating the day's memories into the neocortical store, its slow waves renormalising the day's potentiation,
+     * REM easing her fear memories -- then saved. Only a brain that has been trained sleeps: an untrained one has no
+     * day to consolidate, and saving it would write a file where none was. Returns (done, a sentence about the night).
+     */
+    fun sleepNight(ctx: Context): Pair<Boolean, String> {
+        if (!hasTrainedWeights()) return false to "No trained brain to sleep yet."
+        val b = brain(ctx)
+        val chem = b.chem ?: return false to "Her brain has no chemistry (built before Phase 10): no night to sleep."
+        if (!chem.sleepSystem) return false to "Her brain was built before Phase 11: its night is the chemistry's only."
+        busy = true
+        try {
+            // Her clock keeps model time (training and conversations advance it); the phone's night is at a real
+            // hour. She lives the day up to now, so her clock is at tonight's phase -- REM is gated by it.
+            val now = java.time.LocalTime.now()
+            chem.clock?.liveUntil(now.hour + now.minute / 60.0)
+            b.sleep(AetherWiring.decimal(AetherTuning.nucSleepH))
+            val night = b.lastNight
+            b.save(AetherConfig.weightsFile(b.geometry))
+            val mins = night?.minutes.orEmpty()
+            val total = mins.filterKeys { it != "wake" }.values.sum().coerceAtLeast(1.0)
+            fun pct(k: String) = Math.round(100.0 * (mins[k] ?: 0.0) / total)
+            return true to "She slept: N3 ${pct("N3")}%, REM ${pct("REM")}% of the night; " +
+                "${night?.replayed ?: 0} memories replayed into the neocortex, the day's learning renormalised " +
+                "${Math.round(100.0 * (night?.downscaled ?: 0.0))}%."
+        } finally {
+            busy = false
+        }
+    }
 
     fun reload(ctx: Context) {
         synchronized(this) { brainInstance = null; connectomeLoaded = false }
@@ -439,7 +478,12 @@ object AetherStudio {
                 if (modelPath.isEmpty()) {
                     AetherLog.warn(AetherLog.Area.TRAIN, "AnnBaseline: enabled but Sam has no active local text model -- ignoring it.")
                 } else {
-                    val captions = AetherTrainer.loadDataset(AetherConfig.datasetDir()).map { it.label }
+                    // A view, not a copy: the dataset's text items are made as they are read.
+                    val items = AetherTrainer.loadDataset(AetherConfig.datasetDir())
+                    val captions = object : AbstractList<String>() {
+                        override val size: Int get() = items.size
+                        override fun get(index: Int): String = items[index].label
+                    }
                     val result = AetherAnnBaseline.runCalibration(
                         modelPath, captions,
                         // Soft-target distillation is automatic -- see AetherAnnBaseline.runCalibration's

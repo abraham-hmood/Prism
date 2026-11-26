@@ -6,6 +6,8 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import com.prism.launcher.models.DownloadVariants
+import com.prism.launcher.models.ModelDownloads
 import com.prism.launcher.nora.IosUi
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -109,7 +111,7 @@ object QuantPickerDialog {
             dialog.dismiss()
         }
 
-        fun startDownload(quant: HuggingFaceRepo.Quant) {
+        fun startDownload(quant: HuggingFaceRepo.Quant, quantizeLevel: String? = null) {
             quantList.removeAllViews()
             progress.visibility = android.view.View.VISIBLE
             progress.isIndeterminate = true
@@ -229,6 +231,28 @@ object QuantPickerDialog {
 
                     if (target.exists()) target.delete()
                     check(part.renameTo(target)) { "could not finalise ${target.name}" }
+
+                    // A LEVEL THE REPOSITORY DOES NOT PUBLISH IS APPLIED HERE, after the download,
+                    // layer by layer. The result replaces the downloaded file in place, so the
+                    // model path set below is still the file Prism will load.
+                    if (quantizeLevel != null) {
+                        activity.runOnUiThread {
+                            progress.isIndeterminate = false
+                            progress.progress = 0
+                            status.text = "Quantising ${quant.label} to $quantizeLevel…"
+                        }
+                        val error = ModelDownloads.quantizeFile(target, quantizeLevel) { layer ->
+                            activity.runOnUiThread {
+                                progress.progress = layer.percent
+                                status.text = buildString {
+                                    append(quant.label).append(" → ").append(quantizeLevel)
+                                    if (layer.text.isNotBlank()) append(" · ").append(layer.text)
+                                    if (layer.label.isNotBlank()) append(" · ").append(layer.label)
+                                }
+                            }
+                        }
+                        if (error != null) error("Quantisation failed: $error")
+                    }
                     true
                 }.getOrElse { failure ->
                     runCatching { if (part.exists()) part.delete() }
@@ -267,9 +291,38 @@ object QuantPickerDialog {
                         "Could not read $repoId. Check the connection and try again."
                     quants.isEmpty() -> status.text = "$repoId has no single-file GGUF builds."
                     else -> {
-                        status.text = "${quants.size} quantisations available — smallest first."
-                        for (quant in quants) {
-                            quantList.addView(rowFor(activity, quant) { startDownload(quant) })
+                        // EVERY LEVEL IS OFFERED. A level the repository publishes is downloaded as
+                        // that build; one it does not publish is downloaded from the highest-fidelity
+                        // build and quantised on this device. No quantization downloads that build
+                        // untouched.
+                        val published = quants.map { it.label }
+                        val base = quants.maxByOrNull { it.sizeBytes } ?: quants.first()
+                        val levels = DownloadVariants.choices(published)
+                        status.text = "${quants.size} published build(s) — twelve levels, published or on-device."
+                        for (level in levels) {
+                            val match = quants.firstOrNull { it.label.equals(level, ignoreCase = true) }
+                            when {
+                                level == DownloadVariants.NONE -> quantList.addView(
+                                    rowFor(
+                                        activity,
+                                        DownloadVariants.displayName(level),
+                                        "Download ${base.fileName} untouched",
+                                    ) { startDownload(base) }
+                                )
+                                match != null -> quantList.addView(
+                                    rowFor(activity, level, "Published build · ${match.sizeLabel} · ${match.fileName}") {
+                                        startDownload(match)
+                                    }
+                                )
+                                DownloadVariants.isOnDeviceLevel(level) -> quantList.addView(
+                                    rowFor(
+                                        activity,
+                                        level,
+                                        "Not published — quantised on this device, layer by layer",
+                                    ) { startDownload(base, level) }
+                                )
+                                else -> Unit
+                            }
                         }
                     }
                 }
@@ -279,7 +332,8 @@ object QuantPickerDialog {
 
     private fun rowFor(
         activity: Activity,
-        quant: HuggingFaceRepo.Quant,
+        title: String,
+        detail: String,
         onClick: () -> Unit,
     ): LinearLayout = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
@@ -292,12 +346,12 @@ object QuantPickerDialog {
         ).apply { topMargin = IosUi.dp(activity, 8f) }
 
         addView(TextView(activity).apply {
-            text = quant.label
+            text = title
             textSize = 16f
             setTextColor(IosUi.label(activity))
         })
-        addView(TextView(activity).apply {
-            text = quant.sizeLabel + "  ·  " + quant.fileName
+        if (detail.isNotBlank()) addView(TextView(activity).apply {
+            text = detail
             textSize = 11f
             setTextColor(IosUi.secondaryLabel(activity))
         })

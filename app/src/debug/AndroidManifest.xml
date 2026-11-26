@@ -58,6 +58,13 @@
             android:noHistory="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
+        <!--
+            Backs up, swaps and restores the lock wallpaper, so the depth effect can be tested on
+            several photos and the user's own put back byte for byte. Debug only.
+        -->
+        <receiver
+            android:name=".debug.LockWallpaperProbe"
+            android:exported="true" />
     </application>
 
 </manifest>

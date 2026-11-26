@@ -36,11 +36,26 @@ class SensoryTokenizer(val visualDim: Int = 49152, val auditoryDim: Int = 300) {
         return seq
     }
 
-    fun processAudio(waveform: FloatArray, timeSteps: Int): SpikeSequence {
+    fun processAudio(waveform: FloatArray, timeSteps: Int, sampleRate: Int = AetherTuning.speechSampleRate, right: FloatArray? = null): SpikeSequence {
+        if (AetherTuning.sensorySystems) {
+            // Phase 8: the ears. The waveform (a second one is the right ear) goes through the cochleae, the
+            // auditory nerve and the brainstem; the IC's tonotopic rate code, one frame per step, arrives on
+            // the articulatory band's lines (the band A1's core replaces in the brain).
+            val bs = brainstems.getOrPut(sampleRate) { AetherAuditory.Brainstem(sampleRate.toDouble()) }
+            val left = DoubleArray(waveform.size) { waveform[it].toDouble() }
+            val lines = AetherAuditory.hear(bs, left, right?.let { r -> DoubleArray(r.size) { r[it].toDouble() } } ?: left)
+            val seq = SpikeSequence(timeSteps, auditoryDim, 1, 1)
+            val low = AetherTuning.articBandLow
+            for (t in 0 until minOf(timeSteps, lines.size)) for (k in lines[t].indices) if (low + k < auditoryDim) seq[t].data[low + k] = lines[t][k]
+            return seq
+        }
         val frame = SpatialFrame(auditoryDim, 1, 1)
         for (i in 0 until minOf(waveform.size, auditoryDim)) frame.data[i] = waveform[i]
         return SpikeSequence.constant(timeSteps, frame)
     }
+
+    /** The brainstems (both cochleae and their nuclei), one per sample rate heard. */
+    private val brainstems = HashMap<Int, AetherAuditory.Brainstem>()
 
     /** Same body as [processImage] -- see class doc. [renderedPixels] are raw 0..255 values, same contract as [processImage]. */
     fun processTextVisually(renderedPixels: FloatArray, timeSteps: Int): SpikeSequence = processImage(renderedPixels, timeSteps)

@@ -32,6 +32,7 @@ add_library(llama
             llama-memory-recurrent.cpp
             llama-mmap.cpp
             llama-model-loader.cpp
+            llama-littlebit.cpp
             llama-model-saver.cpp
             llama-model.cpp
             llama-quant.cpp

@@ -68,6 +68,9 @@ object DalvikInterpreter {
      * Throwable` does, so the type and the message are both available -- and printing them turned
      * six identical warnings into six specific ones.
      */
+    /** Thrown when a runtime passes its instruction [DexRuntime.budget]. */
+    class BudgetExceeded(val budget: Long) : RuntimeException("Stopped after $budget instructions")
+
     class DalvikThrow(val value: Any?) : RuntimeException(describe(value)) {
 
         /**
@@ -247,6 +250,12 @@ object DalvikInterpreter {
         var executed: Long = 0L
             internal set
 
+        /**
+         * The most instructions this runtime may execute before [BudgetExceeded] stops it. Unlimited
+         * for a virtualized app; MalScan's sandbox sets one so a sample that spins forever ends.
+         */
+        @Volatile var budget: Long = Long.MAX_VALUE
+
         init {
             // First definition wins, which is multidex's own rule: `classes.dex` takes precedence
             // over `classes2.dex` for a duplicated class.
@@ -352,7 +361,7 @@ object DalvikInterpreter {
         fun aa(index: Int): Int = (u(index) shr 8) and 0xFF
 
         while (pc < code16.size) {
-            runtime.executed++
+            if (++runtime.executed > runtime.budget) throw BudgetExceeded(runtime.budget)
             val unit = u(pc)
             val opcode = unit and 0xFF
             // Captured for the diagnostic below: by the time an index error is caught, `pc` may

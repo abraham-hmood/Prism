@@ -43,6 +43,8 @@ object WidgetPlacement {
         val cellIndex: Int,
         val spanX: Int,
         val spanY: Int,
+        /** The widget this placement replaces, or null for a fresh placement. */
+        val replaceId: Int? = null,
     )
 
     @Volatile
@@ -106,6 +108,42 @@ object WidgetPlacement {
     }
 
     /**
+     * Replaces [oldAppWidgetId] with [provider], in the old widget's cells.
+     *
+     * The old id is not released until the new widget is bound and configured. That ordering is
+     * deliberate: cancelling the system bind dialog or a provider's configuration screen has to
+     * leave the original widget untouched, not delete it and then discover there is nothing to put
+     * in its place. [commit] releases the old id only after the new grid has been written.
+     */
+    fun replace(
+        activity: Activity,
+        oldAppWidgetId: Int,
+        provider: AppWidgetProviderInfo,
+        pageIndex: Int,
+        cellIndex: Int,
+        spanX: Int,
+        spanY: Int,
+        onPlaced: () -> Unit,
+    ): Boolean {
+        val appWidgetId = PrismWidgetHost.allocateId(activity)
+        pending = Pending(appWidgetId, pageIndex, cellIndex, spanX, spanY, replaceId = oldAppWidgetId)
+        if (PrismWidgetHost.bindAllowed(activity, appWidgetId, provider)) {
+            continueAfterBind(activity, onPlaced)
+        } else {
+            runCatching {
+                activity.startActivityForResult(
+                    PrismWidgetHost.bindIntent(appWidgetId, provider), REQUEST_BIND
+                )
+            }.onFailure {
+                PrismLogger.logWarning(TAG, "replacement bind request failed: ${it.message}")
+                abandon(activity)
+                Toast.makeText(activity, "This device would not allow the widget to be replaced", Toast.LENGTH_SHORT).show()
+            }
+        }
+        return true
+    }
+
+    /**
      * Where a widget of this size can actually go, starting from where it was dropped.
      *
      * The drop cell first, because that is what the user pointed at. Then any cell that fits, so a
@@ -128,7 +166,7 @@ object WidgetPlacement {
                 return true
             }
             REQUEST_CONFIGURE -> {
-                if (resultCode == Activity.RESULT_OK) commit(onPlaced) else abandon(activity)
+                if (resultCode == Activity.RESULT_OK) commit(activity, onPlaced) else abandon(activity)
                 return true
             }
         }
@@ -149,33 +187,45 @@ object WidgetPlacement {
                     // A configuration activity that will not start is not a reason to lose the
                     // widget: most work fine with their defaults.
                     PrismLogger.logWarning(TAG, "configure activity failed: ${it.message}")
-                    commit(onPlaced)
+                    commit(activity, onPlaced)
                 }
         } else {
-            commit(onPlaced)
+            commit(activity, onPlaced)
         }
     }
 
-    private fun commit(onPlaced: () -> Unit) {
+    private fun commit(activity: Activity, onPlaced: () -> Unit) {
         val current = pending ?: return
         pending = null
 
         val store = DesktopShortcutStore(current.pageIndex)
         val grid = store.readGrid(DesktopShortcutStore.GRID_SIZE).toMutableList()
-        // Checked again: the user may have filled the cell while a configuration screen was open.
-        if (!DesktopShortcutStore.fits(grid, current.cellIndex, current.spanX, current.spanY)) {
-            val index = firstFitting(grid, current.cellIndex, current.spanX, current.spanY)
-            if (index < 0) return
-            DesktopShortcutStore.placeWidget(
-                grid, index, DesktopItem.Widget(current.appWidgetId, current.spanX, current.spanY)
-            )
-        } else {
-            DesktopShortcutStore.placeWidget(
-                grid, current.cellIndex,
-                DesktopItem.Widget(current.appWidgetId, current.spanX, current.spanY),
-            )
+        // THE OLD WIDGET LEAVES THE GRID FIRST, but its id is only released after the new widget
+        // has actually been written. A replacement whose provider is refused must not consume the
+        // old widget, so every failure path below returns without writing the grid or releasing it.
+        current.replaceId?.let { oldId ->
+            val oldIndex = grid.indexOfFirst {
+                (it as? DesktopItem.Widget)?.appWidgetId == oldId
+            }
+            if (oldIndex >= 0) DesktopShortcutStore.clearWidget(grid, oldIndex)
         }
+        // Checked again: the user may have filled the cell while a configuration screen was open.
+        val index = if (DesktopShortcutStore.fits(grid, current.cellIndex, current.spanX, current.spanY)) {
+            current.cellIndex
+        } else {
+            firstFitting(grid, current.cellIndex, current.spanX, current.spanY)
+        }
+        if (index < 0) {
+            PrismWidgetHost.releaseId(activity, current.appWidgetId)
+            return
+        }
+        DesktopShortcutStore.placeWidget(
+            grid, index, DesktopItem.Widget(current.appWidgetId, current.spanX, current.spanY)
+        )
         store.writeGrid(grid)
+        current.replaceId?.let { oldId ->
+            PrismWidgetHost.releaseId(activity, oldId)
+        }
         onPlaced()
     }
 

@@ -4,6 +4,8 @@ import com.prism.core.PrismPlatform
 import com.prism.core.json.JSONArray
 import com.prism.core.json.JSONObject
 import com.prism.launcher.PrismSettings
+import com.prism.launcher.models.DownloadVariants
+import com.prism.launcher.models.ModelDownloads
 import com.prism.launcher.speech.KokoroInstall
 import com.prism.launcher.speech.KokoroVoices
 import com.prism.launcher.speech.PcmSpeech
@@ -114,6 +116,19 @@ object SpeechEngineStore {
     fun setSelectedVariant(engine: SpeechEngineCatalog.Engine, variant: SpeechEngineCatalog.Variant) =
         prefs().edit().putString("${engine.id}.variant", variant.id).apply()
 
+    /** The level to apply after downloading, or [DownloadVariants.NONE] to leave the build as published. */
+    fun quantLevel(engine: SpeechEngineCatalog.Engine): String =
+        prefs().getString("${engine.id}.quant", DownloadVariants.NONE) ?: DownloadVariants.NONE
+
+    fun setQuantLevel(engine: SpeechEngineCatalog.Engine, level: String) =
+        prefs().edit().putString("${engine.id}.quant", level).apply()
+
+    /** The on-device level for [variant], or null when the build already is the chosen level. */
+    fun onDeviceLevel(engine: SpeechEngineCatalog.Engine, variant: SpeechEngineCatalog.Variant): String? {
+        val level = quantLevel(engine)
+        return level.takeIf { it != DownloadVariants.NONE && !it.equals(variant.quant, ignoreCase = true) }
+    }
+
     /**
      * The voice [speaker] has on [engine]: chosen on that engine's page, else -- for Nora, Aether and
      * the others, whose voices are chosen on their own screens -- the voice chosen there, else the
@@ -215,7 +230,22 @@ object SpeechEngineStore {
     // ── Downloading ─────────────────────────────────────────────────────
 
     /** A download in progress, observable by any page. */
-    data class Download(val engineId: String, val variantId: String, val done: Long, val total: Long, val file: String, val error: String? = null, val finished: Boolean = false)
+    data class Download(
+        val engineId: String,
+        val variantId: String,
+        val done: Long,
+        val total: Long,
+        val file: String,
+        val error: String? = null,
+        val finished: Boolean = false,
+        val layerIndex: Int = 0,
+        val layerCount: Int = 0,
+        val layerLabel: String = "",
+        val layerPercent: Int = 0,
+    ) {
+        val layerText: String
+            get() = if (layerCount <= 0) "" else "Layer ${layerIndex.coerceAtLeast(1)}/$layerCount · $layerPercent%"
+    }
 
     private val downloads = ConcurrentHashMap<String, Download>()
     private val cancelled = ConcurrentHashMap.newKeySet<String>()
@@ -231,13 +261,17 @@ object SpeechEngineStore {
      * Downloads [variant] of [engine] on a background thread, replacing any other variant of it
      * once the new one is complete. Progress is reported through [download] and the listeners.
      */
-    fun startDownload(engine: SpeechEngineCatalog.Engine, variant: SpeechEngineCatalog.Variant) {
+    fun startDownload(
+        engine: SpeechEngineCatalog.Engine,
+        variant: SpeechEngineCatalog.Variant,
+        onDeviceLevel: String? = null,
+    ) {
         if (downloads[engine.id]?.let { !it.finished } == true) return
         cancelled -= engine.id
         downloads[engine.id] = Download(engine.id, variant.id, 0, variant.approxBytes, "Listing files…")
         changed()
         Thread({
-            val error = runCatching { fetchAll(engine, variant) }.getOrElse { it.message ?: it.javaClass.simpleName }
+            val error = runCatching { fetchAll(engine, variant, onDeviceLevel) }.getOrElse { it.message ?: it.javaClass.simpleName }
             downloads[engine.id] = (downloads[engine.id] ?: Download(engine.id, variant.id, 0, 0, "")).copy(error = error, finished = true)
             if (error == null) {
                 engine.variants.filter { it.id != variant.id }.forEach { dir(engine, it).deleteRecursively() }
@@ -252,7 +286,11 @@ object SpeechEngineStore {
 
     private data class Remote(val url: String, val path: String, val size: Long)
 
-    private fun fetchAll(engine: SpeechEngineCatalog.Engine, variant: SpeechEngineCatalog.Variant): String? {
+    private fun fetchAll(
+        engine: SpeechEngineCatalog.Engine,
+        variant: SpeechEngineCatalog.Variant,
+        onDeviceLevel: String?,
+    ): String? {
         if (engine.englishPhonemes) KokoroInstall.ensureLexicon()?.let { return it }
         val files = variant.sources.flatMap { resolve(it) }
         if (files.isEmpty()) return "Nothing to download was found for ${variant.label}."
@@ -263,13 +301,29 @@ object SpeechEngineStore {
         for (file in files) {
             if (engine.id in cancelled) return "Cancelled."
             val out = File(target, file.path)
-            if (out.isFile && file.size > 0 && out.length() == file.size) { done += file.size; continue }
-            val error = fetch(file.url, out, file.size) { copied ->
-                downloads[engine.id] = Download(engine.id, variant.id, done + copied, total, file.path.substringAfterLast('/'))
-                changed()
-                engine.id !in cancelled
+            val alreadyComplete = out.isFile && file.size > 0 && out.length() == file.size
+            if (!alreadyComplete) {
+                val error = fetch(file.url, out, file.size) { copied ->
+                    downloads[engine.id] = Download(engine.id, variant.id, done + copied, total, file.path.substringAfterLast('/'))
+                    changed()
+                    engine.id !in cancelled
+                }
+                if (error != null) return error
             }
-            if (error != null) return error
+            if (onDeviceLevel != null && out.isFile) {
+                if (engine.id in cancelled) return "Cancelled."
+                val quantError = ModelDownloads.quantizeFile(out, onDeviceLevel) { layer ->
+                    downloads[engine.id] = Download(
+                        engine.id, variant.id, done, total, out.name,
+                        layerIndex = layer.layerIndex,
+                        layerCount = layer.layerCount,
+                        layerLabel = layer.label,
+                        layerPercent = layer.layerPercent,
+                    )
+                    changed()
+                }
+                if (quantError != null) return quantError
+            }
             done += out.length()
         }
         File(target, MARKER).writeText(JSONObject().put("variant", variant.id).put("at", System.currentTimeMillis()).toString())

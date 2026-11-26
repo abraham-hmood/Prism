@@ -94,6 +94,11 @@ class ImageCraftPageView(private val context: Context) : FrameLayout(context) {
         background = rounded(palette.raised.toInt(), 12f)
         setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
     }
+    private val widthField = numberField(PrismSettings.getImageCraftSize().width)
+    private val heightField = numberField(PrismSettings.getImageCraftSize().height)
+    private val stepsField = numberField(
+        PrismSettings.getImageCraftSteps().takeIf { it > 0 } ?: ImageCraft.defaultSteps(),
+    )
     private val action = pill("Draw", accent = true)
     private val secondary = pill("Stop")
     private val enhance = TextView(context).apply {
@@ -159,6 +164,39 @@ class ImageCraftPageView(private val context: Context) : FrameLayout(context) {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 dp(360f),
             ),
+        )
+
+        // WIDTH, HEIGHT AND STEPS SIT UNDER THE PICTURE, immediately before the field and Draw.
+        // The size and the step budget are properties of the render, not of the prompt, so putting
+        // them beside the text would imply they rewrite it; here they read as what the next Draw
+        // will use. The steps default is the lower of the checkpoint's supported schedule and the
+        // selected inference mode, and is recomputed whenever this page is built.
+        val shapeRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.BOTTOM
+        }
+        shapeRow.addView(
+            fieldWithLabel("Width", widthField),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        shapeRow.addView(
+            fieldWithLabel("Height", heightField),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                leftMargin = dp(8f)
+            },
+        )
+        shapeRow.addView(
+            fieldWithLabel("Steps", stepsField),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                leftMargin = dp(8f)
+            },
+        )
+        column.addView(
+            shapeRow,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(10f) },
         )
 
         column.addView(progress)
@@ -261,10 +299,23 @@ class ImageCraftPageView(private val context: Context) : FrameLayout(context) {
             return
         }
         gateView.visibility = View.GONE
+        val width = widthField.text.toString().trim().toIntOrNull()
+        val height = heightField.text.toString().trim().toIntOrNull()
+        val steps = stepsField.text.toString().trim().toIntOrNull()
+        if (width == null || height == null || width !in 64..4096 || height !in 64..4096) {
+            stage.text = "Width and height must be whole numbers from 64 to 4096."
+            return
+        }
+        if (steps == null || steps !in 1..60) {
+            stage.text = "Render steps must be a whole number from 1 to 60."
+            return
+        }
+        PrismSettings.setImageCraftSize(com.prism.launcher.messaging.ImageSize(width, height))
+        PrismSettings.setImageCraftSteps(steps)
         // THE SERVICE OWNS THE RUN, not this page: it is what keeps the process alive and the
         // notification on screen when the page is swiped away, and it is the single entry point so a
         // run cannot be started twice from two places.
-        ImageCraftService.start(context, text)
+        ImageCraftService.start(context, text, width, height, steps)
     }
 
     /**
@@ -359,6 +410,33 @@ class ImageCraftPageView(private val context: Context) : FrameLayout(context) {
             placeholder.visibility = View.VISIBLE
         }
     }
+
+    private fun numberField(value: Int): EditText = EditText(context).apply {
+        setText(value.toString())
+        textSize = 16f
+        setTextColor(palette.text.toInt())
+        setHintTextColor(palette.faint.toInt())
+        inputType = InputType.TYPE_CLASS_NUMBER
+        setSingleLine()
+        gravity = Gravity.CENTER
+        background = rounded(palette.raised.toInt(), 10f)
+        setPadding(dp(8f), dp(9f), dp(8f), dp(9f))
+    }
+
+    private fun fieldWithLabel(label: String, field: EditText): LinearLayout =
+        LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(TextView(context).apply {
+                text = label
+                textSize = 12f
+                setTextColor(palette.muted.toInt())
+                setPadding(dp(2f), 0, 0, dp(4f))
+            })
+            addView(field, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ))
+        }
 
     /** A rounded pill button in the active palette, the same shape the other pages use. */
     private fun pill(text: String, accent: Boolean = false): TextView = TextView(context).apply {

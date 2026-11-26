@@ -660,25 +660,49 @@ static struct gguf_context * gguf_init_from_reader(const struct gguf_reader & gr
         {
             uint32_t n_dims = 0;
             ok = ok && gr.read(n_dims);
-            if (n_dims > GGML_MAX_DIMS) {
-                GGML_LOG_ERROR("%s: tensor '%s' has invalid number of dimensions: %" PRIu32 " > %" PRIu32 "\n",
-                    __func__, info.t.name, n_dims, GGML_MAX_DIMS);
+
+            // A VIDEO TRANSFORMER CAN GENUINELY HAVE A 5-D TENSOR. Wan 2.1's patch embedding is
+            // 5-D, and ggml has four axes. Refusing the file here is what made every Wan DiT come
+            // back from the quantiser as "the quantiser returned error 1" -- the error was raised
+            // while reading the tensor index, before a single weight was touched.
+            //
+            // FOLD THE EXTRA (OUTERMOST) AXES INTO THE LAST ONE, exactly as stable-diffusion.cpp's
+            // own GGUF reader already does (`model_io/gguf_reader_ext.h`), which is why the video
+            // model itself loads. The element count and the byte layout are unchanged: the data is
+            // still one contiguous run, so a requantised copy keeps the same tensor semantics for
+            // the loader that reads it back.
+            const uint32_t stored_dims = n_dims;
+            if (n_dims > 8) {
+                GGML_LOG_ERROR("%s: tensor '%s' has implausible number of dimensions: %" PRIu32 "\n",
+                    __func__, info.t.name, n_dims);
                 ok = false;
                 break;
             }
-            for (uint32_t j = 0; ok && j < GGML_MAX_DIMS; ++j) {
+            for (uint32_t j = 0; j < GGML_MAX_DIMS; ++j) {
                 info.t.ne[j] = 1;
-                if (j < n_dims) {
-                    ok = ok && gr.read(info.t.ne[j]);
+            }
+            for (uint32_t j = 0; ok && j < stored_dims; ++j) {
+                int64_t dim = 1;
+                ok = ok && gr.read(dim);
+                if (!ok) {
+                    break;
                 }
 
                 // check that all ne are non-negative
-                if (info.t.ne[j] < 0) {
+                if (dim < 0) {
                     GGML_LOG_ERROR("%s: tensor '%s' dimension %" PRIu32 " has invalid number of elements: %" PRIi64 " < 0\n",
-                        __func__, info.t.name, j, info.t.ne[j]);
+                        __func__, info.t.name, j, dim);
                     ok = false;
                     break;
                 }
+                if (j < GGML_MAX_DIMS) {
+                    info.t.ne[j] = dim;
+                } else {
+                    info.t.ne[GGML_MAX_DIMS - 1] *= dim;
+                }
+            }
+            if (!ok) {
+                break;
             }
 
             // check that the total number of elements is representable

@@ -36,6 +36,7 @@ object PrismDialogs {
             // have a Window, and others only before they are attached. Doing both is cheap and the
             // walk is idempotent.
             runCatching { ThemeSkin.apply(dialog) }
+            runCatching { com.prism.launcher.PrismDirection.apply(dialog) }
             return dialog
         }
 
@@ -43,6 +44,7 @@ object PrismDialogs {
             val dialog = super.show()
             // AFTER show(), which is when the dialog has a Window for ThemeSkin to colour.
             runCatching { ThemeSkin.apply(dialog) }
+            runCatching { com.prism.launcher.PrismDirection.apply(dialog) }
             return dialog
         }
     }

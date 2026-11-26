@@ -277,6 +277,8 @@ object AetherConversation {
             val heard = buildHeard(text)
 
             brain.resetState()
+            // Phase 10: someone is talking to her -- social contact (oxytocin).
+            brain.social(1f)
             val evidence = brain.runForEvidence(heard, timeSteps)
             val reply = decodeReply(evidence, lexicon)
 

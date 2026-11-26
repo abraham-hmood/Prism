@@ -1,3 +1,4 @@
+import java.util.zip.ZipFile
 import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 import java.net.URI
@@ -197,6 +198,71 @@ android {
             )
         }
     }
+
+    /**
+     * ── TWO FORMS, ONE SOURCE TREE: `phone` AND `vr` ──────────────────────────────────────────
+     *
+     * A headset runs Android, so Prism VR is this app plus a spatial layer rather than a second
+     * application. The flavor is the seam: `vr` gets its own manifest (app/src/vr/AndroidManifest.xml)
+     * and its own source set (app/src/vr/java, app/src/vr/cpp), while everything in app/src/main and
+     * all of :core is compiled once and shared. Nothing is copied.
+     *
+     * THE `phone` FLAVOR IS DELIBERATELY EMPTY. It is today's app, byte for byte, and it exists so the
+     * phone build keeps a name that can be diffed against what shipped: a flavor with no sources, no
+     * manifest and no build settings produces the same APK as the single-variant build did. Anything
+     * that has to differ between the two belongs in the `vr` side, not in a conditional here.
+     *
+     * The task names change with it -- assembleDebug now builds both forms, and the per-variant
+     * tasks are assemblePhoneDebug / assembleVrDebug -- which is why the APK guards further down this
+     * file match their tasks by pattern instead of by exact name.
+     */
+    flavorDimensions += "form"
+
+    productFlavors {
+        create("phone") {
+            dimension = "form"
+        }
+
+        create("vr") {
+            dimension = "form"
+            versionNameSuffix = "-vr"
+
+            /**
+             * WHETHER PRISM IS AN IMMERSIVE OPENXR APP YET, AND THE DEFAULT IS NO.
+             *
+             * The immersive categories (`org.khronos.openxr.intent.category.IMMERSIVE_HMD`,
+             * `com.oculus.intent.category.VR`) live on an activity alias in the VR manifest, and this
+             * placeholder enables it. It stays off until Phase 2's session loop exists, because Horizon
+             * OS treats ANY activity that declares the VR category as immersive rather than as a 2D
+             * panel -- its own manifest documentation says so -- and Phase 1's whole point is the
+             * existing launcher appearing as a standard panel. Turning the alias on before there is a
+             * renderer to hand the headset would give a black screen instead of a panel.
+             *
+             *     ./gradlew assembleVrDebug -Pprism.vr.immersive=true
+             */
+            val immersive = providers.gradleProperty("prism.vr.immersive")
+                .map { it.equals("true", ignoreCase = true) }
+                .getOrElse(false)
+            manifestPlaceholders["prismVrImmersive"] = immersive.toString()
+
+            /**
+             * PHASE 2's RUNTIME IS BUILT FOR THIS FLAVOR ONLY.
+             *
+             * `prism_xr.cpp` is compiled into a `prism_xr` shared library by src/main/cpp/CMakeLists.txt,
+             * and that target is off unless this argument turns it on -- so the `phone` build compiles
+             * no XR code and ships no XR library, which is what keeps its APK the app that already ships.
+             *
+             * It is arm64-only inside CMake: every standalone headset is arm64, and an XR renderer for
+             * x86 is a renderer for an emulator that cannot present a session anyway.
+             */
+            externalNativeBuild {
+                cmake {
+                    arguments += "-DPRISM_XR=ON"
+                }
+            }
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -273,6 +339,16 @@ android {
 
 dependencies {
     implementation(project(":core"))
+
+    // OpenXR's Khronos loader, for the vr flavor only.
+    //
+    // The loader is not a runtime: it finds whichever runtime the headset installed (through the broker
+    // providers declared in app/src/vr/AndroidManifest.xml) and forwards the calls. Its .so is what
+    // prism_xr.cpp dlopen's by absolute path at startup -- see the note at the top of that file for why
+    // it is opened at runtime instead of linked.
+    //
+    // `vrImplementation` is the flavor's own configuration, so this is in exactly one APK.
+    "vrImplementation"("org.khronos.openxr:openxr_loader_for_android:1.1.65")
 
     // Hidden-API access, for app virtualization only.
     //
@@ -366,6 +442,12 @@ dependencies {
     // browser signs each web app on the phone, and Android 11+ refuses an APK without a v2
     // signature -- which is a binary format worth not reimplementing. Pinned to the AGP version.
     implementation("com.android.tools.build:apksig:8.7.2")
+
+    // Shizuku: MalScan's Mobile Verification Toolkit checks run the same shell commands MVT runs over
+    // adb, with the phone acting as its own adb host. Shizuku is the user-installed bridge that grants
+    // that shell; nothing here works until the user installs it and approves Prism in it.
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
 
     // Plain JVM tests, for the logic in this module that has no Android in it. WineInstaller
     // parses tar archives and Debian version strings, and both are the kind of thing that is
@@ -695,11 +777,21 @@ fun publishGithubRelease(project: Project, version: String, tag: String, dryRun:
         return target
     }
 
-    val apkDirectory = project.layout.buildDirectory.dir("outputs/apk/release").get().asFile
-    val apk = apkDirectory.listFiles { file -> file.isFile && file.extension.equals("apk", true) }
-        ?.maxByOrNull { it.length() }
+    // FLAVORED OUTPUT. A release APK now lands in outputs/apk/<flavor>/release/, so the old single
+    // path holds nothing. The phone APK is what this release publishes (the VR build travels through
+    // Prism's own update channel, phase 40), and it is only preferred when it is actually present.
+    val apkRoot = project.layout.buildDirectory.dir("outputs/apk").get().asFile
+    val releaseApks = if (apkRoot.isDirectory) {
+        apkRoot.walkTopDown()
+            .filter { it.isFile && it.extension.equals("apk", true) && it.parentFile.name == "release" }
+            .toList()
+    } else {
+        emptyList()
+    }
+    val apk = releaseApks.firstOrNull { it.parentFile.parentFile.name == "phone" }
+        ?: releaseApks.maxByOrNull { it.length() }
         ?: throw GradleException(
-            "No release APK in $apkDirectory. :app:assembleRelease produced nothing to publish."
+            "No release APK under $apkRoot. :app:assembleRelease produced nothing to publish."
         )
     val apkName = "Prism-$version.apk"
     val assets = mutableListOf(stage(apk, apkName))
@@ -849,4 +941,28 @@ fun publishGithubRelease(project: Project, version: String, tag: String, dryRun:
     logger.lifecycle(
         "Published $tag" + (htmlUrl?.let { ": $it" } ?: "") + " — ${assets.size} asset(s)."
     )
+}
+
+/**
+ * AN APK WITHOUT THE GGUF BRIDGE STILL BUILDS AND INSTALLS. MEASURED: a stale incremental native-lib merge once
+ * produced a debug APK whose arm64 folder held only TensorFlow Lite's library, and the phone reported "the native
+ * encoder is not available" and turned local chat off. The packaged APK is checked here so that state fails the
+ * build instead of reaching a phone; deleting build/intermediates/merged_native_libs fixes it.
+ */
+// Matched by pattern, not by name: with the `form` flavors the packaging tasks are
+// packagePhoneDebug / packageVrDebug / packagePhoneRelease / packageVrRelease, so an exact-name
+// match silently stops running the check the moment flavors exist.
+tasks.matching { it.name.matches(Regex("package[A-Za-z]*(Debug|Release)")) }.configureEach {
+    doLast {
+        outputs.files.asFileTree.matching { include("*.apk") }.forEach { apk ->
+            ZipFile(apk).use { zip: ZipFile ->
+                val abis = zip.entries().asSequence().map { it.name }
+                    .filter { it.startsWith("lib/") && it.endsWith(".so") }.map { it.split('/')[1] }.toSet()
+                if ("arm64-v8a" in abis && zip.getEntry("lib/arm64-v8a/libgguf_bridge.so") == null) {
+                    throw GradleException("${apk.name} has no lib/arm64-v8a/libgguf_bridge.so: the native-lib merge is stale. " +
+                        "Delete app/build/intermediates/merged_native_libs and stripped_native_libs, then rebuild.")
+                }
+            }
+        }
+    }
 }

@@ -172,3 +172,29 @@ position, normal, uv, four bone indices as bytes, four weights as bytes); then
 - **The framing constants in `AetherModelView` depend on the pose.** Her bind silhouette is
   +/-0.724 wide; posed with her arms down it is +/-0.228. A crop tuned for the bind pose clipped her
   elbows. Re-tune `FRAME_HALF_*_FRACTION` if the idle's pose ever changes materially.
+
+## The scan (current Aether)
+
+Aether is now an AI-generated scan rather than the Character Creator rig: a single fused mesh with one
+painted texture, no skeleton and no eyelids. Two scans exist -- `Aether/` (her in the gown) and
+`AetherBodySuit/` (a skin-tight bodysuit, which is what ships, because clothes need a body to fit).
+
+```
+blender -b --factory-startup --python art/blender/export_scan.py -- \
+    <scan>/lod_basic_shaded.fbx <scan>/shaded.png art/scan/aether_bodysuit_landmarks.json \
+    app/src/main/assets/3dmodels/aether_scan --lod 2 [--preview <dir>]
+```
+
+- **Landmarks are measured, not detected.** `art/scan/*_landmarks.json` holds front-view (x, z) points
+  read off orthographic renders; the script ray-casts them for depth. Re-measure them for a new scan
+  and check the `--preview` renders (green dots, body-part colours, mask colours) before shipping.
+- **Body parts** come from nearest-segment classification against the landmark skeleton, so clothing
+  can be cut by rule. **The body profile** (cross-section per height) keeps only the contiguous run
+  around the body's middle in each slice; without that, arms resting against the waist made it
+  measure as wide as the hands, and every skirt flared from the waist.
+- **The mask texture** is R hair, G skin, B lips, A brows, dilated across UV seams before blurring.
+- **Everything else is runtime.** Clothes (`GarmentBuilder`), hairstyles (`HairBuilder`), makeup and
+  hair colour (the body shader), breathing and blinking (`AetherScanShaders.ANIMATE`, timed to match
+  the old rig's idle) are built on the phone from this one scan.
+- `AetherWardrobeTest` writes OBJs of every kind of garment and hairstyle to `core/build/aether-preview`;
+  render them on `body.obj` / `body_folded.obj` to check fit by eye.

@@ -20,6 +20,15 @@ data class ThemeNode(
 ) {
     fun attr(name: String): String? = attrs[name]
 
+    /** This node's finish, when it has said what it is made of. */
+    val material: String? get() = ThemeXml.materialOf(this)
+
+    /** This node's requested thickness in millimetres. */
+    val depthMm: Float? get() = ThemeXml.depthMm(this)
+
+    /** The sound this node makes when pressed. */
+    val pressSound: String? get() = ThemeXml.pressOf(this)
+
     fun attr(name: String, fallback: String): String = attrs[name] ?: fallback
 
     fun copy(deep: Boolean = true): ThemeNode = ThemeNode(
@@ -83,6 +92,27 @@ object ThemeXml {
     fun remove(parent: ThemeNode, child: ThemeNode): Boolean = parent.children.remove(child)
 
     fun styleName(node: ThemeNode): String = node.tag.lowercase()
+
+    /**
+     * The attributes that describe what a primitive is PHYSICALLY made of.
+     *
+     * They live on the same primitives as the rest of the layout because they describe the same
+     * thing: a card is a card, and this one is 1.2 mm of card stock with a pressed edge. A phone
+     * renders the card and ignores the description, which is the whole point of keeping it in the
+     * attribute set rather than in a second file that would have to be kept in step with this one.
+     */
+    val materialAttrs = listOf("material", "depth", "press")
+
+    /** `material="felt"`; null when the primitive is not describing itself. */
+    fun materialOf(node: ThemeNode): String? =
+        node.attr("material")?.let { VrFinishes.normalizeFinish(it) }
+
+    /** `depth="1.2"` in millimetres; null when absent or not a positive number. */
+    fun depthMm(node: ThemeNode): Float? =
+        node.attr("depth")?.trim()?.toFloatOrNull()?.takeIf { it > 0f }
+
+    /** `press="felt-thud"`, the sound this primitive makes when it is pressed. */
+    fun pressOf(node: ThemeNode): String? = node.attr("press")?.trim()?.takeIf { it.isNotEmpty() }
 
     private fun fromElement(element: Element): ThemeNode {
         val attrs = LinkedHashMap<String, String>()

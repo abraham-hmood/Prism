@@ -70,7 +70,7 @@ class CreateAccessPointActivity : PrismBaseActivity() {
 
         // Network Type
         mainContainer.addView(TextView(this).apply { text = "Network Type"; textSize = 14f })
-        networkTypeSpinner = Spinner(this).apply {
+        networkTypeSpinner = com.prism.launcher.PrismSpinner(this).apply {
             adapter = ArrayAdapter(
                 this@CreateAccessPointActivity,
                 android.R.layout.simple_spinner_item,
@@ -85,7 +85,7 @@ class CreateAccessPointActivity : PrismBaseActivity() {
 
         // Auth Type
         mainContainer.addView(TextView(this).apply { text = "Authentication"; textSize = 14f })
-        authTypeSpinner = Spinner(this).apply {
+        authTypeSpinner = com.prism.launcher.PrismSpinner(this).apply {
             adapter = ArrayAdapter(
                 this@CreateAccessPointActivity,
                 android.R.layout.simple_spinner_item,

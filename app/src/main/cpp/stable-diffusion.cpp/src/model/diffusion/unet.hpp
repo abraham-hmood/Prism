@@ -33,6 +33,9 @@ struct UNetConfig {
     int adm_in_channels                    = 2816;  // only for VERSION_SDXL/SVD
     bool enable_animatediff                = false;
     bool animatediff_has_mid_block         = false;
+    // The temporal positional encoder is checkpoint-specific: AnimateDiff v1 ships 24 positions,
+    // while v2/v3 ship 32. Building every module at 32 made v1 fail metadata validation.
+    int animatediff_max_frames             = 32;
 
     static UNetConfig detect_from_weights(const String2TensorStorage& tensor_storage_map,
                                           const std::string& prefix,
@@ -90,6 +93,12 @@ struct UNetConfig {
 
         if (find_weight("motion_module.down_blocks.0.motion_modules.0.temporal_transformer.proj_in.weight") != nullptr) {
             config.enable_animatediff = true;
+            if (const TensorStorage* pos = find_weight(
+                    "motion_module.down_blocks.0.motion_modules.0.temporal_transformer.transformer_blocks.0.attention_blocks.0.pos_encoder.pe")) {
+                if (pos->n_dims >= 2 && pos->ne[1] > 0) {
+                    config.animatediff_max_frames = static_cast<int>(pos->ne[1]);
+                }
+            }
             if (find_weight("motion_module.mid_block.motion_modules.0.temporal_transformer.proj_in.weight") != nullptr) {
                 config.animatediff_has_mid_block = true;
             }
@@ -487,6 +496,7 @@ public:
 
         if (this->config.enable_animatediff) {
             AnimateDiff::MotionModuleConfig mm_cfg;
+            mm_cfg.max_frames       = this->config.animatediff_max_frames;
             mm_cfg.enable_mid_block = this->config.animatediff_has_mid_block;
             blocks["motion_module"] = std::make_shared<AnimateDiff::AnimateDiffModel>(mm_cfg);
         }

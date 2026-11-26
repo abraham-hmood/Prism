@@ -3,7 +3,9 @@ package com.prism.launcher.agentic
 import com.prism.core.MeshUtils
 import com.prism.core.PrismPlatform
 import com.prism.core.json.JSONObject
+import com.prism.launcher.AppDatabase
 import com.prism.launcher.PrismSettings
+import com.prism.launcher.circuits.CircuitAgentTools
 import com.prism.launcher.history.PrismHistory
 import com.prism.launcher.mouse.MouseGlow
 import com.prism.launcher.theme.PrismThemeSpec
@@ -12,11 +14,13 @@ import com.prism.launcher.theme.ThemeDensity
 import com.prism.launcher.theme.ThemeModeSpec
 import com.prism.launcher.theme.ThemePalette
 import com.prism.launcher.theme.ThemeShape
+import com.prism.launcher.theme.ThemeKotlin
 import com.prism.launcher.theme.ThemeTypography
 import com.prism.launcher.theme.ThemeXml
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.UUID
 
 /**
  * Prism-native tools that aren't user-imported -- they call into the launcher's own existing
@@ -57,6 +61,10 @@ object AgenticBuiltinTools {
     const val ID_UPDATE_THEME = "update_theme"
     const val ID_SELECT_THEME = "select_theme"
     const val ID_SET_THEME_LAYOUT = "set_theme_layout"
+    const val ID_LIST_LAYOUTS = "list_layouts"
+    const val ID_CHANGE_LAYOUT_XML = "change_layout_xml"
+    const val ID_CHANGE_LAYOUT_KOTLIN = "change_layout_kotlin"
+    const val ID_MAKE_AGENTIC_TOOL = "make_agentic_tool"
 
     private const val MAX_RESULT_CHARS = 4000
     private const val MAX_LISTED_ENTRIES = 200
@@ -311,6 +319,38 @@ object AgenticBuiltinTools {
             executor = ToolExecutorConfig.Builtin(ID_SET_THEME_LAYOUT),
         ),
         ToolDefinition(
+            name = ID_LIST_LAYOUTS,
+            description = "Lists every layout Prism can theme, with the chosen theme's appearance and node count for each. Use this before $ID_CHANGE_LAYOUT_XML or $ID_CHANGE_LAYOUT_KOTLIN so a layout name is never guessed. Layout names are stable portable screen recipes, not Android resource files.",
+            parametersSchema = JSONObject(
+                """{"type":"object","properties":{"theme":{"type":"string","description":"Theme id or name. Defaults to the active theme."},"mode":{"type":"string","description":"light or dark appearance. Default light."}}}"""
+            ),
+            executor = ToolExecutorConfig.Builtin(ID_LIST_LAYOUTS),
+        ),
+        ToolDefinition(
+            name = ID_CHANGE_LAYOUT_XML,
+            description = "Creates or replaces one of a theme's layouts from XML, for the light appearance, the dark appearance, or both. The root must be <layout>; malformed XML is refused and nothing is saved. Editing a built-in theme produces a user copy. Use $ID_LIST_LAYOUTS for valid names.",
+            parametersSchema = JSONObject(
+                """{"type":"object","properties":{"theme":{"type":"string","description":"Theme id or name. Defaults to the active theme."},"layout":{"type":"string","description":"Layout name, e.g. launcher.desktop"},"xml":{"type":"string","description":"A complete <layout name=\"...\">...</layout> document"},"mode":{"type":"string","description":"light, dark or both. Default both."},"select":{"type":"boolean","description":"Apply the theme after saving. Default true."}},"required":["layout","xml"]}"""
+            ),
+            executor = ToolExecutorConfig.Builtin(ID_CHANGE_LAYOUT_XML),
+        ),
+        ToolDefinition(
+            name = ID_CHANGE_LAYOUT_KOTLIN,
+            description = "Creates or replaces one of a theme's layouts from the Kotlin ThemeNode(...) code shown in the theme CODE tab. The code is parsed into the same tree the renderers consume, then saved as a layout; malformed Kotlin is refused and nothing is saved. Use $ID_LIST_LAYOUTS for valid names and $ID_CHANGE_LAYOUT_XML if you have XML instead.",
+            parametersSchema = JSONObject(
+                """{"type":"object","properties":{"theme":{"type":"string","description":"Theme id or name. Defaults to the active theme."},"layout":{"type":"string","description":"Layout name, e.g. launcher.desktop"},"code":{"type":"string","description":"A ThemeNode(\"layout\", attrs = linkedMapOf(\"name\" to \"...\"), children = mutableListOf(...)) expression"},"mode":{"type":"string","description":"light, dark or both. Default both."},"select":{"type":"boolean","description":"Apply the theme after saving. Default true."}},"required":["layout","code"]}"""
+            ),
+            executor = ToolExecutorConfig.Builtin(ID_CHANGE_LAYOUT_KOTLIN),
+        ),
+        ToolDefinition(
+            name = ID_MAKE_AGENTIC_TOOL,
+            description = "Creates a new HTTP-backed agentic tool with a JSON argument schema. The tool is stored enabled, appears in the Agentic Tools page, and is offered to the model on the next turn. Use {parameterName} placeholders in the URL, headers or body to pass model arguments. Returns the new tool id; unique names and an http/https URL are required.",
+            parametersSchema = JSONObject(
+                """{"type":"object","properties":{"name":{"type":"string","description":"Tool name the model calls, e.g. get_weather. Letters, digits, underscore and hyphen only."},"description":{"type":"string","description":"What the tool does and when the model should call it"},"url":{"type":"string","description":"http:// or https:// endpoint. May contain {parameterName} placeholders."},"method":{"type":"string","description":"GET, POST, PUT, PATCH or DELETE. Default GET."},"parameters":{"type":"object","description":"JSON Schema object describing the arguments"},"headers":{"type":"object","description":"Optional HTTP headers; values may contain placeholders"},"body":{"type":"string","description":"Optional request body template for POST/PUT/PATCH"},"enabled":{"type":"boolean","description":"Enable the tool immediately. Default true."}},"required":["name","description","url"]}"""
+            ),
+            executor = ToolExecutorConfig.Builtin(ID_MAKE_AGENTIC_TOOL),
+        ),
+        ToolDefinition(
             name = ID_PERSONAL_HISTORY,
             description =
                 "Searches what the user of this device has personally read, watched, said and " +
@@ -323,6 +363,155 @@ object AgenticBuiltinTools {
                 """{"type":"object","properties":{"query":{"type":"string","description":"Words to look for. May be empty to list everything in a time range."},"kind":{"type":"string","description":"Restrict to one kind: page, video, message, file, search, or app. Omit for all kinds."},"since":{"type":"string","description":"Earliest time to include, as an ISO date (2026-08-01) or a relative phrase like '7 days', '3 months', 'yesterday'."},"until":{"type":"string","description":"Latest time to include, same formats as since."},"limit":{"type":"integer","description":"How many results to return. Default 15, maximum 50."}},"required":["query"]}"""
             ),
             executor = ToolExecutorConfig.Builtin(ID_PERSONAL_HISTORY),
+        ),
+        // --- Circuits: edit the same session the Circuits page is showing. ---
+        ToolDefinition(
+            name = CircuitAgentTools.MAKE_CIRCUIT,
+            description = "Builds a complete breadboard circuit and adds it to the user/AI circuit library. Parts are placed at board coordinates; wires join holes, pins or the four power rails. Wire endpoints are objects: {kind:'hole',column,row}, {kind:'pin',component,pin} using the part key or placed id, or {kind:'rail',side:'left'|'right',rail:'vcc'|'gnd',row}. Returns the new circuit id, part and wire counts, and whether it is powered.",
+            parametersSchema = JSONObject(
+                """{"type":"object","properties":{"name":{"type":"string","description":"Circuit name shown in the user/AI library"},"description":{"type":"string","description":"One sentence describing what the circuit does"},"parts":{"type":"array","items":{"type":"object","properties":{"key":{"type":"string","description":"Optional short name used by wires, e.g. 'psu'"},"type":{"type":"string","description":"Component type id or name, e.g. 'Bench Power Supplies' or 'Microcontrollers'"},"part":{"type":"string","description":"Part name or zero-based index within the type. Default 0."},"column":{"type":"integer"},"row":{"type":"integer"}},"required":["type"]}},"wires":{"type":"array","items":{"type":"object","properties":{"from":{"type":"object"},"to":{"type":"object"},"color":{"type":"string","description":"Optional #RRGGBB colour"}},"required":["from","to"]}}},"required":["name"]}"""
+            ),
+            executor = ToolExecutorConfig.Builtin(CircuitAgentTools.MAKE_CIRCUIT),
+        ),
+        ToolDefinition(
+            name = CircuitAgentTools.ADD_COMPONENT,
+            description = "Places one component on the active circuit and returns its placed id. The type is matched by id, exact name or search text, so 'regulator', 'Battery Holders' and 'TFT OLED Displays' all work. The part can be a name or index. The new part starts unpowered until a source is wired to it.",
+            parametersSchema = JSONObject(
+                """{"type":"object","properties":{"circuit":{"type":"string","description":"Optional saved or example circuit to load first; defaults to the active circuit"},"type":{"type":"string","description":"Component type id, name or search text"},"part":{"type":"string","description":"Part name or zero-based index. Default 0."},"column":{"type":"integer","description":"Board column. Default 0."},"row":{"type":"integer","description":"Board row. Default 0."},"id":{"type":"string","description":"Optional stable placed id"}},"required":["type"]}"""
+            ),
+            executor = ToolExecutorConfig.Builtin(CircuitAgentTools.ADD_COMPONENT),
+        ),
+        ToolDefinition(
+            name = CircuitAgentTools.LIST_COMPONENTS,
+            description = "Lists every component on a circuit with its placed id, part, type, board hole and powered state, followed by the circuit's wire and power summary. Use this before moving or removing a part.",
+            parametersSchema = JSONObject(
+                """{"type":"object","properties":{"circuit":{"type":"string","description":"Circuit id or name. Defaults to the active circuit."}}}"""
+            ),
+            executor = ToolExecutorConfig.Builtin(CircuitAgentTools.LIST_COMPONENTS),
+        ),
+        ToolDefinition(
+            name = CircuitAgentTools.ADD_WIRES,
+            description = "Adds several wires at once. Each wire needs from and to endpoint objects: {kind:'hole',column,row}, {kind:'pin',component,pin} where component is a placed id or part name, or {kind:'rail',side:'left'|'right',rail:'vcc'|'gnd',row}. Returns how many were added and which were skipped.",
+            parametersSchema = JSONObject(
+                """{"type":"object","properties":{"circuit":{"type":"string","description":"Optional circuit to edit; defaults to the active circuit"},"wires":{"type":"array","items":{"type":"object","properties":{"from":{"type":"object"},"to":{"type":"object"},"color":{"type":"string"}},"required":["from","to"]}}},"required":["wires"]}"""
+            ),
+            executor = ToolExecutorConfig.Builtin(CircuitAgentTools.ADD_WIRES),
+        ),
+        ToolDefinition(
+            name = CircuitAgentTools.REMOVE_COMPONENT,
+            description = "Removes a placed component by id, part name or type name, together with every wire attached to its pins. Returns the remaining component and wire counts.",
+            parametersSchema = JSONObject(
+                """{"type":"object","properties":{"circuit":{"type":"string"},"component":{"type":"string","description":"Placed id, part name or type name"}},"required":["component"]}"""
+            ),
+            executor = ToolExecutorConfig.Builtin(CircuitAgentTools.REMOVE_COMPONENT),
+        ),
+        ToolDefinition(
+            name = CircuitAgentTools.MOVE_COMPONENT,
+            description = "Moves a placed component to another breadboard hole. Wires attached to its pins follow automatically because they store pin identities, not pixels.",
+            parametersSchema = JSONObject(
+                """{"type":"object","properties":{"circuit":{"type":"string"},"component":{"type":"string"},"column":{"type":"integer"},"row":{"type":"integer"}},"required":["component","column","row"]}"""
+            ),
+            executor = ToolExecutorConfig.Builtin(CircuitAgentTools.MOVE_COMPONENT),
+        ),
+        ToolDefinition(
+            name = CircuitAgentTools.CONNECT_PINS,
+            description = "Connects one component pin to another pin with a wire, including two pins on the same component. Pin names accept either the printed label ('A', 'VCC', 'LD+') or the internal id. Returns the total wire count.",
+            parametersSchema = JSONObject(
+                """{"type":"object","properties":{"circuit":{"type":"string"},"component_a":{"type":"string","description":"Placed id or part name of the first component"},"pin_a":{"type":"string","description":"Pin label or id on the first component"},"component_b":{"type":"string"},"pin_b":{"type":"string"},"color":{"type":"string"}},"required":["component_a","pin_a","component_b","pin_b"]}"""
+            ),
+            executor = ToolExecutorConfig.Builtin(CircuitAgentTools.CONNECT_PINS),
+        ),
+        ToolDefinition(
+            name = CircuitAgentTools.CONNECT_RAIL,
+            description = "Connects a component pin to one of the four infinite power rails: left VCC, left GND, right VCC or right GND. This is how a part is given power. Returns the resulting wire count.",
+            parametersSchema = JSONObject(
+                """{"type":"object","properties":{"circuit":{"type":"string"},"component":{"type":"string"},"pin":{"type":"string"},"rail":{"type":"string","description":"vcc or gnd"},"side":{"type":"string","description":"left or right"},"color":{"type":"string"}},"required":["component","pin","rail"]}"""
+            ),
+            executor = ToolExecutorConfig.Builtin(CircuitAgentTools.CONNECT_RAIL),
+        ),
+        ToolDefinition(
+            name = CircuitAgentTools.REMOVE_WIRE,
+            description = "Removes a wire by its id (for example 'w3') or by its zero-based index. Returns the endpoints that were disconnected and the remaining wire count.",
+            parametersSchema = JSONObject(
+                """{"type":"object","properties":{"circuit":{"type":"string"},"wire":{"type":"string"},"index":{"type":"integer"}}}"""
+            ),
+            executor = ToolExecutorConfig.Builtin(CircuitAgentTools.REMOVE_WIRE),
+        ),
+        ToolDefinition(
+            name = CircuitAgentTools.DESCRIBE_CIRCUIT,
+            description = "Returns a readable description of a circuit: every component with its hole and powered state, every wire with both endpoints, and the power summary. Use this to reason about a circuit before changing it.",
+            parametersSchema = JSONObject(
+                """{"type":"object","properties":{"circuit":{"type":"string"}}}"""
+            ),
+            executor = ToolExecutorConfig.Builtin(CircuitAgentTools.DESCRIBE_CIRCUIT),
+        ),
+        ToolDefinition(
+            name = CircuitAgentTools.CHECK_POWER,
+            description = "Reports whether a circuit is powered: source count, connected sources, supply voltage, energised rails, and which components are powered or unpowered. A source only powers a circuit when two of its pins are on different nets.",
+            parametersSchema = JSONObject(
+                """{"type":"object","properties":{"circuit":{"type":"string"}}}"""
+            ),
+            executor = ToolExecutorConfig.Builtin(CircuitAgentTools.CHECK_POWER),
+        ),
+        ToolDefinition(
+            name = CircuitAgentTools.SET_METER_PROBES,
+            description = "Places the multimeter's VCC and GND probes on two breadboard holes and returns the voltage reading. The meter needs both probes before it reads anything.",
+            parametersSchema = JSONObject(
+                """{"type":"object","properties":{"circuit":{"type":"string"},"vcc_column":{"type":"integer"},"vcc_row":{"type":"integer"},"gnd_column":{"type":"integer"},"gnd_row":{"type":"integer"}},"required":["vcc_column","vcc_row","gnd_column","gnd_row"]}"""
+            ),
+            executor = ToolExecutorConfig.Builtin(CircuitAgentTools.SET_METER_PROBES),
+        ),
+        ToolDefinition(
+            name = CircuitAgentTools.LIST_CIRCUITS,
+            description = "Lists the ten built-in example circuits and every user/AI circuit in the library, with ids, part counts and authors. Use the id or name with load_circuit.",
+            parametersSchema = JSONObject("""{"type":"object","properties":{}}"""),
+            executor = ToolExecutorConfig.Builtin(CircuitAgentTools.LIST_CIRCUITS),
+        ),
+        ToolDefinition(
+            name = CircuitAgentTools.LOAD_CIRCUIT,
+            description = "Opens an example or saved circuit as the active circuit, so the Circuits page and later tool calls work on it. Returns its part and wire counts and power state.",
+            parametersSchema = JSONObject(
+                """{"type":"object","properties":{"circuit":{"type":"string","description":"Circuit id or name"}},"required":["circuit"]}"""
+            ),
+            executor = ToolExecutorConfig.Builtin(CircuitAgentTools.LOAD_CIRCUIT),
+        ),
+        ToolDefinition(
+            name = CircuitAgentTools.SAVE_CIRCUIT,
+            description = "Saves the active circuit into the user/AI library under a name, creating it or replacing the existing circuit with that name. Returns the saved id and counts.",
+            parametersSchema = JSONObject(
+                """{"type":"object","properties":{"circuit":{"type":"string"},"name":{"type":"string"},"description":{"type":"string"},"author":{"type":"string","description":"You or AI; defaults to AI"}}}"""
+            ),
+            executor = ToolExecutorConfig.Builtin(CircuitAgentTools.SAVE_CIRCUIT),
+        ),
+        ToolDefinition(
+            name = CircuitAgentTools.DELETE_CIRCUIT,
+            description = "Deletes a user/AI circuit from the library. Built-in examples cannot be deleted. Returns the deleted circuit's name and id.",
+            parametersSchema = JSONObject(
+                """{"type":"object","properties":{"circuit":{"type":"string","description":"Circuit id or name"}},"required":["circuit"]}"""
+            ),
+            executor = ToolExecutorConfig.Builtin(CircuitAgentTools.DELETE_CIRCUIT),
+        ),
+        ToolDefinition(
+            name = CircuitAgentTools.LIST_EXAMPLE_CIRCUITS,
+            description = "Lists the ten built-in example circuits with their ids, difficulty and a one-sentence description, including the Blu-ray OPU laser driver. Use load_circuit to open one.",
+            parametersSchema = JSONObject("""{"type":"object","properties":{}}"""),
+            executor = ToolExecutorConfig.Builtin(CircuitAgentTools.LIST_EXAMPLE_CIRCUITS),
+        ),
+        ToolDefinition(
+            name = CircuitAgentTools.EXPORT_CIRCUIT,
+            description = "Exports a circuit as JSON: name, power state, supply voltage, every component with its type, part, hole and powered state, and every wire with structured hole, pin or rail endpoints. Useful for saving or sharing a design.",
+            parametersSchema = JSONObject(
+                """{"type":"object","properties":{"circuit":{"type":"string"}}}"""
+            ),
+            executor = ToolExecutorConfig.Builtin(CircuitAgentTools.EXPORT_CIRCUIT),
+        ),
+        ToolDefinition(
+            name = CircuitAgentTools.SEARCH_COMPONENTS,
+            description = "Searches the component catalogue and returns matching type ids, names, categories and sample parts. Includes the extra families: power sources, Blu-ray and infrared optical pickups, LEDs, 8-bit displays, TFT LCD, TFT OLED, AMOLED and SUPERAMOLED displays.",
+            parametersSchema = JSONObject(
+                """{"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer","description":"Maximum results. Default 12, maximum 40."}},"required":["query"]}"""
+            ),
+            executor = ToolExecutorConfig.Builtin(CircuitAgentTools.SEARCH_COMPONENTS),
         )
     )
 
@@ -422,8 +611,13 @@ object AgenticBuiltinTools {
             ID_UPDATE_THEME -> updateTheme(args)
             ID_SELECT_THEME -> selectTheme(args.optString("theme", ""))
             ID_SET_THEME_LAYOUT -> setThemeLayout(args)
+            ID_LIST_LAYOUTS -> listLayouts(args)
+            ID_CHANGE_LAYOUT_XML -> setThemeLayout(args)
+            ID_CHANGE_LAYOUT_KOTLIN -> changeLayoutKotlin(args)
+            ID_MAKE_AGENTIC_TOOL -> makeAgenticTool(args)
             ID_PERSONAL_HISTORY -> searchPersonalHistory(args)
-            else -> "Error: unknown built-in tool '$id'"
+            else -> if (id in CircuitAgentTools.ALL_IDS) CircuitAgentTools.execute(id, args)
+            else "Error: unknown built-in tool '$id'"
         }
     }
 
@@ -1167,6 +1361,124 @@ object AgenticBuiltinTools {
         return "Set the $layout layout for $applied in ${saved.name} (${saved.id})" +
             (if (select) " and applied it" else "") +
             "." + copy
+    }
+
+    private fun listLayouts(args: JSONObject): String {
+        val query = args.optString("theme", "").trim()
+        val theme = if (query.isEmpty()) PrismThemes.active() else findTheme(query)
+            ?: return "Error: no theme called '$query'. Available: " + themeNames() + "."
+        val dark = args.optString("mode", "light").trim().equals("dark", ignoreCase = true)
+        val mode = if (dark) theme.dark else theme.light
+        val appearance = if (dark) "dark" else "light"
+        val names = PrismThemes.layoutNames()
+        val out = StringBuilder()
+        out.append("App layouts (").append(names.size).append(") for ")
+            .append(theme.name).append(" (").append(theme.id).append("), ")
+            .append(appearance).append(" appearance:\n")
+        names.forEach { name ->
+            val custom = mode.layouts[name]
+            val xml = custom ?: PrismThemes.defaultLayout(name, mode)
+            val nodes = ThemeXml.parse(xml).mapCatching { ThemeKotlin.size(it) }.getOrNull()
+            out.append("- ").append(name)
+                .append(if (custom != null) " — themed" else " — default recipe")
+            if (nodes != null) out.append(", ").append(nodes).append(" nodes")
+            out.append('\n')
+        }
+        return out.toString().trim()
+    }
+
+    /**
+     * The Kotlin-code counterpart to [setThemeLayout].
+     *
+     * A theme layout is stored as XML because both renderers consume that form, but the creator's
+     * CODE tab shows the same tree as a `ThemeNode(...)` expression. Accepting that expression and
+     * converting it here means "change the Kotlin layout" actually changes the layout that will
+     * be rendered, rather than editing a display string that nothing reads back.
+     */
+    private fun changeLayoutKotlin(args: JSONObject): String {
+        val layout = args.optString("layout", "").trim()
+        if (layout.isEmpty()) return "Error: layout is required."
+        val code = args.optString("code").ifBlank { args.optString("kotlin") }.trim()
+        if (code.isEmpty()) return "Error: code is required."
+        val root = ThemeKotlin.parse(code).getOrElse {
+            return "Error: that layout is not valid Kotlin ThemeNode code: ${it.message}"
+        }
+        if (!root.tag.equals("layout", ignoreCase = true)) {
+            return "Error: the root ThemeNode must be \"layout\", not \"${root.tag}\"."
+        }
+        val forwarded = JSONObject()
+            .put("theme", args.optString("theme", ""))
+            .put("layout", layout)
+            .put("xml", ThemeXml.toXml(root))
+            .put("mode", args.optString("mode", "both"))
+            .put("select", args.optBoolean("select", true))
+        val result = setThemeLayout(forwarded)
+        return if (result.startsWith("Error")) result else "$result (from Kotlin ThemeNode code)"
+    }
+
+    /**
+     * Adds a user tool to the same Room table the Agentic Tools page and [AgenticEngine] read.
+     *
+     * The tool is enabled on creation so a model can use it on the next turn, without a restart or
+     * an edit in the page. Names are checked against the built-in catalogue and existing imports:
+     * two tools with the same function name are ambiguous to every backend, and the later one
+     * would silently win.
+     */
+    private suspend fun makeAgenticTool(args: JSONObject): String {
+        val name = args.optString("name", "").trim()
+        if (name.isEmpty()) return "Error: name is required."
+        if (!Regex("[A-Za-z0-9_-]{1,64}").matches(name)) {
+            return "Error: name must be 1-64 letters, digits, underscores or hyphens."
+        }
+        if (AgenticBuiltinTools.ALL.any { it.name == name }) {
+            return "Error: '$name' is a built-in tool. Choose a different name."
+        }
+        val description = args.optString("description", "").trim()
+        if (description.isEmpty()) return "Error: description is required so the model knows when to call it."
+        val urlText = args.optString("url", "").trim()
+        val url = runCatching { URL(urlText) }.getOrNull()
+        if (url == null || url.protocol !in setOf("http", "https") || url.host.isBlank()) {
+            return "Error: url must be a complete http:// or https:// endpoint."
+        }
+        val method = args.optString("method", "GET").trim().uppercase().ifEmpty { "GET" }
+        if (method !in setOf("GET", "POST", "PUT", "PATCH", "DELETE")) {
+            return "Error: method must be GET, POST, PUT, PATCH or DELETE."
+        }
+        val parameters = when (val raw = args.opt("parameters")) {
+            null -> JSONObject("""{"type":"object","properties":{}}""")
+            is JSONObject -> raw
+            is String -> runCatching { JSONObject(raw) }.getOrElse {
+                return "Error: parameters must be a JSON Schema object: ${it.message}"
+            }
+            else -> return "Error: parameters must be a JSON Schema object."
+        }
+        val headers = when (val raw = args.opt("headers")) {
+            null -> JSONObject()
+            is JSONObject -> raw
+            is String -> runCatching { JSONObject(raw) }.getOrElse {
+                return "Error: headers must be a JSON object: ${it.message}"
+            }
+            else -> return "Error: headers must be a JSON object."
+        }
+        val dao = AppDatabase.get().agenticDao()
+        if (dao.getAllTools().any { it.name == name }) {
+            return "Error: a tool named '$name' already exists. Choose a different name or edit it on the Agentic Tools page."
+        }
+        val entity = AgenticToolEntity(
+            id = UUID.randomUUID().toString(),
+            name = name,
+            description = description,
+            parametersJson = parameters.toString(),
+            httpMethod = method,
+            httpUrl = urlText,
+            httpHeadersJson = headers.toString(),
+            httpBodyTemplate = args.optString("body", ""),
+            enabled = args.optBoolean("enabled", true),
+        )
+        dao.upsertTool(entity)
+        return "Created agentic tool '$name' ($method $urlText), id ${entity.id}. It is " +
+            (if (entity.enabled) "enabled and will be offered to the model on the next turn" else "saved disabled") +
+            ". It appears on the Agentic Tools page and in search."
     }
 
     private fun themeNames(): String = PrismThemes.all().joinToString(", ") { it.name }

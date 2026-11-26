@@ -224,7 +224,7 @@ class NebulaSocialPageView @JvmOverloads constructor(
 
     /** Two entries, because there are two sections. A menu is the same control the rest of Prism uses. */
     private fun openSectionMenu(anchor: View) {
-        val menu = android.widget.PopupMenu(context, anchor)
+        val menu = android.widget.PopupMenu(com.prism.launcher.PrismDirection.wrap(context), anchor)
         menu.menu.add("Nebula")
         menu.menu.add("Lyke").isEnabled = lykeAvailable()
         menu.setOnMenuItemClickListener { item ->
