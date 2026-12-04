@@ -201,6 +201,16 @@ class PrismApp : Application(), ComponentCallbacks2 {
         super.onCreate()
         instance = this
 
+        // Body tracking listens for a trusted device's request from the moment the process starts,
+        // not only while its page is open. The page is a view of the session, and a request that
+        // arrives while the user is elsewhere still has to be answered and shown when they arrive.
+        runCatching { com.prism.launcher.body.BodyMesh.install() }
+        com.prism.launcher.body.LocalDeviceName.value = runCatching {
+            com.prism.launcher.trusted.TrustedDevices.all()
+                .firstOrNull { it.fingerprint == com.prism.launcher.trusted.TrustedDevices.localFingerprint() }
+                ?.name
+        }.getOrNull() ?: "Prism device"
+
         // THE MALSCAN SANDBOX RUNS NOTHING OF PRISM'S. That process is an isolatedProcess: a fresh
         // UID with no permissions, no network and no access to Prism's files, which is the point of
         // it. Every line below touches files, sockets or system services, and would either fail there

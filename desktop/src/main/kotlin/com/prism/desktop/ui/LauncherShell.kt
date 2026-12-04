@@ -380,6 +380,8 @@ internal fun SlotPage(slot: SlotAssignment, index: Int) {
         )
         is SlotAssignment.Circuits ->
             PageBody(PageId.CIRCUITS, launcherMode = true, onLauncherModeChange = {})
+        is SlotAssignment.BodyTracker ->
+            PageBody(PageId.BODY_TRACKER, launcherMode = true, onLauncherModeChange = {})
         is SlotAssignment.Custom -> UnsupportedSlot(
             "Plugin page",
             "Android loads these from installed APKs. On the desktop a plugin page has to come " +
@@ -649,6 +651,7 @@ internal fun slotLabel(slot: SlotAssignment): String = when (slot) {
     is SlotAssignment.TaskManager -> "Task Manager"
     is SlotAssignment.Wallpaper -> "Wallpapers"
     is SlotAssignment.Circuits -> "Circuits"
+    is SlotAssignment.BodyTracker -> "Body tracker"
     is SlotAssignment.Custom -> "Plugin"
 }
 
@@ -698,5 +701,6 @@ private fun slotIcon(slot: SlotAssignment): ImageVector = when (slot) {
     is SlotAssignment.EmailServer -> Icons.Filled.Dns
     is SlotAssignment.EmailClient -> Icons.Filled.Mail
     is SlotAssignment.Circuits -> Icons.Filled.Memory
+    is SlotAssignment.BodyTracker -> Icons.Filled.Accessibility
     is SlotAssignment.Custom -> Icons.Filled.Extension
 }

@@ -12,6 +12,7 @@ import android.view.HapticFeedbackConstants
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.CheckBox
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -31,6 +32,7 @@ import com.prism.launcher.messaging.LocalImageService
 import com.prism.launcher.messaging.ModelLoadProgressDialog
 import com.prism.launcher.messaging.OllamaDiscoveryService
 import com.prism.launcher.messaging.OllamaGgufDownloads
+import com.prism.launcher.models.TestTimeTraining
 import com.prism.launcher.nora.IosUi
 import com.prism.launcher.theme.PrismDialogs
 import kotlinx.coroutines.CoroutineScope
@@ -52,6 +54,15 @@ private data class ModelMenuSpec(
     val title: String,
     val subtitle: String,
     val actions: List<ModelMenuAction>,
+    /** An optional switch that stays in the sheet instead of dismissing it. */
+    val check: ModelMenuCheck? = null,
+)
+
+private data class ModelMenuCheck(
+    val label: String,
+    val detail: String,
+    val checked: Boolean,
+    val onToggle: (Boolean) -> Boolean,
 )
 
 /**
@@ -966,23 +977,40 @@ class ModelsPageView @JvmOverloads constructor(
         }
     }
 
-    private fun modelMenu(model: PrismSettings.ImportedModel): ModelMenuSpec = ModelMenuSpec(
-        title = model.displayName,
-        subtitle = "Local model · set it active or manage its storage",
-        actions = listOf(
-            ModelMenuAction("Quantize", "Set active and open the Quant section", IosUi.accent(context)) {
-                setActive(model, preload = false)
-                showSection(Section.QUANT)
-            },
-            ModelMenuAction("Compress", "Set active and open Compress & MoE", IosUi.accent(context)) {
-                setActive(model, preload = false)
-                showSection(Section.COMPRESSION)
-            },
-            ModelMenuAction("Delete", "Erase this model from device storage", IosUi.destructive(context)) {
-                deleteModel(model)
-            },
-        ),
-    )
+    private fun modelMenu(model: PrismSettings.ImportedModel): ModelMenuSpec {
+        // Only a local GGUF text model has the frozen baseline the adapter can sit on. Image and
+        // audio checkpoints use their own pipelines and no sampler to bias.
+        val supportsTtt = model.type == PrismSettings.MODEL_TYPE_TEXT &&
+            GgufInferenceService.isGgufFile(model.path)
+        val status = if (supportsTtt) TestTimeTraining.status(model.path) else null
+        val check = status?.let {
+            ModelMenuCheck(
+                label = "Test Time Training",
+                detail = if (it.enabled) it.note
+                else "Freeze this model and learn with a low-rank LoRA adapter",
+                checked = it.enabled,
+                onToggle = { on -> TestTimeTraining.setEnabled(model.path, on) },
+            )
+        }
+        return ModelMenuSpec(
+            title = model.displayName,
+            subtitle = "Local model · set it active, train it at test time, or manage its storage",
+            actions = listOf(
+                ModelMenuAction("Quantize", "Set active and open the Quant section", IosUi.accent(context)) {
+                    setActive(model, preload = false)
+                    showSection(Section.QUANT)
+                },
+                ModelMenuAction("Compress", "Set active and open Compress & MoE", IosUi.accent(context)) {
+                    setActive(model, preload = false)
+                    showSection(Section.COMPRESSION)
+                },
+                ModelMenuAction("Delete", "Erase this model from device storage", IosUi.destructive(context)) {
+                    deleteModel(model)
+                },
+            ),
+            check = check,
+        )
+    }
 
     private fun catalogMenu(entry: com.prism.launcher.models.InstalledModels.Entry): ModelMenuSpec {
         val actions = mutableListOf<ModelMenuAction>()
@@ -1039,7 +1067,7 @@ class ModelsPageView @JvmOverloads constructor(
 
     /** A row menu anchored to its card. Unlike a dialog, it leaves the rest of the list visible. */
     private fun showActionSheet(anchor: View, spec: ModelMenuSpec) {
-        if (spec.actions.isEmpty()) return
+        if (spec.actions.isEmpty() && spec.check == null) return
         anchor.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         val theme = IosUi.mode(context)
         val density = resources.displayMetrics.density
@@ -1074,6 +1102,73 @@ class ModelsPageView @JvmOverloads constructor(
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         })
+
+        // THE CHECK STAYS IN THE SHEET. Every action below closes it, which is right for an
+        // action and wrong for a switch: turning TTT on and having the menu vanish gives no
+        // chance to read what changed or to turn it back off.
+        spec.check?.let { check ->
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setPadding(dp(13), dp(9), dp(13), dp(9))
+                background = GradientDrawable().apply {
+                    setColor(IosUi.fill(context))
+                    cornerRadius = dp(10).toFloat()
+                }
+                isClickable = true
+                isFocusable = true
+            }
+            val box = CheckBox(context).apply {
+                isChecked = check.checked
+                isClickable = false
+                isFocusable = false
+                buttonTintList = ColorStateList.valueOf(IosUi.accent(context))
+            }
+            row.addView(box, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = dp(8) })
+            val column = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+            column.addView(TextView(context).apply {
+                text = check.label
+                textSize = 14.5f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(IosUi.label(context))
+            })
+            val detailView = TextView(context).apply {
+                text = check.detail
+                textSize = 10.5f
+                setTextColor(IosUi.tertiaryLabel(context))
+                setPadding(0, dp(2), 0, 0)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            column.addView(detailView)
+            row.addView(column, LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f,
+            ))
+            row.setOnClickListener {
+                val next = !box.isChecked
+                if (check.onToggle(next)) {
+                    box.isChecked = next
+                    detailView.text = if (next) {
+                        "On \u00b7 every exchange updates the frozen-base adapter"
+                    } else {
+                        "Freeze this model and learn with a low-rank LoRA adapter"
+                    }
+                } else {
+                    Toast.makeText(
+                        context,
+                        "This model file is missing or cannot be used as a baseline",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+            card.addView(row, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(6) })
+        }
 
         spec.actions.forEach { action ->
             val row = LinearLayout(context).apply {
@@ -1112,7 +1207,9 @@ class ModelsPageView @JvmOverloads constructor(
 
         dialog = PrismDialogs.Builder(context)
             .setView(card)
-            .setNegativeButton("Cancel", null)
+            // "CANCEL" WOULD LIE HERE. The checkbox's change is already saved, so the button only
+            // closes the sheet; calling it Cancel would imply the switch had been discarded.
+            .setNegativeButton(if (spec.check != null) "Done" else "Cancel", null)
             .create()
         dialog?.show()
     }

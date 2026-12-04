@@ -659,9 +659,22 @@ struct PointerState {
     bool valid = false;
     float origin[3] = {0.0f, 0.0f, 0.0f};
     float direction[3] = {0.0f, 0.0f, -1.0f};
+    // The full aim orientation, for body tracking: a controller strapped to a calf is used for the
+    // shin's direction, which the ray alone cannot give once the controller is not pointing forward.
+    float orientation[4] = {0.0f, 0.0f, 0.0f, 1.0f};
 };
 std::mutex gPointerMutex;
 PointerState gAim[2];
+
+// The headset pose, in the same space the panels live in. Body tracking needs it as an anchor:
+// the torso hangs below it, and every joint the controllers do not touch is placed relative to it.
+struct PoseState {
+    bool valid = false;
+    float position[3] = {0.0f, 0.0f, 0.0f};
+    float orientation[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+};
+std::mutex gHeadMutex;
+PoseState gHead;
 // ── Hands (Phase 4: poke, and palm-up as back) ──────────────────────────────────────────────────
 //
 // One fingertip ray and one pinch distance per hand. A poke is the fingertip ray at a panel; a pinch
@@ -1633,6 +1646,10 @@ void pollInput(Runtime *rt, XrTime time, JNIEnv *jni) {
             gAim[hand].origin[0] = p.x;
             gAim[hand].origin[1] = p.y;
             gAim[hand].origin[2] = p.z;
+            gAim[hand].orientation[0] = q.x;
+            gAim[hand].orientation[1] = q.y;
+            gAim[hand].orientation[2] = q.z;
+            gAim[hand].orientation[3] = q.w;
             // The direction a controller is aimed along is its own -z, rotated by its orientation.
             gAim[hand].direction[0] = -2.0f * (q.x * q.z + q.w * q.y);
             gAim[hand].direction[1] = -2.0f * (q.y * q.z - q.w * q.x);
@@ -2273,6 +2290,30 @@ static void runRuntime(Runtime *rt) {
 
             if (XR_SUCCEEDED(locatedResult) && located == rt->viewCount && (orientationValid || positionValid)) {
                 rendered = true;
+                // The head, for body tracking. The midpoint of the eyes is the head's centre and
+                // the first view's orientation is its attitude, which is exactly the anchor a
+                // skeleton solver wants. Written under its own mutex so a reader never sees half
+                // of one frame and half of the next.
+                if (rt->viewCount >= 1) {
+                    const XrPosef &centre = views[0].pose;
+                    float hx = centre.position.x;
+                    float hy = centre.position.y;
+                    float hz = centre.position.z;
+                    if (rt->viewCount >= 2) {
+                        hx = (hx + views[1].pose.position.x) * 0.5f;
+                        hy = (hy + views[1].pose.position.y) * 0.5f;
+                        hz = (hz + views[1].pose.position.z) * 0.5f;
+                    }
+                    std::lock_guard<std::mutex> lock(gHeadMutex);
+                    gHead.valid = true;
+                    gHead.position[0] = hx;
+                    gHead.position[1] = hy;
+                    gHead.position[2] = hz;
+                    gHead.orientation[0] = centre.orientation.x;
+                    gHead.orientation[1] = centre.orientation.y;
+                    gHead.orientation[2] = centre.orientation.z;
+                    gHead.orientation[3] = centre.orientation.w;
+                }
                 for (uint32_t eye = 0; eye < rt->viewCount; ++eye) {
                     const XrView &view = views[eye];
                     const Mat4 projection = projectionFromFov(view.fov, 0.05f, 1200.0f);
@@ -2530,6 +2571,45 @@ Java_com_prism_launcher_vr_VrWorld_nativePointer(JNIEnv *env, jclass, jint hand,
     const float values[6] = {state.origin[0], state.origin[1], state.origin[2],
                              state.direction[0], state.direction[1], state.direction[2]};
     env->SetFloatArrayRegion(out, 0, 6, values);
+    return JNI_TRUE;
+}
+
+/**
+ * The headset pose, for body tracking.
+ *
+ * [out] is seven floats: the head's centre (the midpoint of the eyes) and its orientation as a
+ * quaternion in x, y, z, w order. False until a frame has been located, which is also every frame
+ * before the runtime has tracking.
+ */
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_prism_launcher_vr_VrWorld_nativeHeadPose(JNIEnv *env, jclass, jfloatArray out) {
+    if (out == nullptr || env->GetArrayLength(out) < 7) return JNI_FALSE;
+    std::lock_guard<std::mutex> lock(gHeadMutex);
+    if (!gHead.valid) return JNI_FALSE;
+    const float values[7] = {gHead.position[0], gHead.position[1], gHead.position[2],
+                             gHead.orientation[0], gHead.orientation[1], gHead.orientation[2],
+                             gHead.orientation[3]};
+    env->SetFloatArrayRegion(out, 0, 7, values);
+    return JNI_TRUE;
+}
+
+/**
+ * A controller's full pose, for body tracking.
+ *
+ * [out] is seven floats like [Java_com_prism_launcher_vr_VrWorld_nativeHeadPose]: position then
+ * quaternion. The position is the aim origin, a few centimetres along the handle from the grip,
+ * which is close enough for a knee and exactly where a strapped controller sits.
+ */
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_prism_launcher_vr_VrWorld_nativeControllerPose(JNIEnv *env, jclass, jint hand, jfloatArray out) {
+    if (hand < 0 || hand > 1 || out == nullptr || env->GetArrayLength(out) < 7) return JNI_FALSE;
+    std::lock_guard<std::mutex> lock(gPointerMutex);
+    const PointerState &state = gAim[hand];
+    if (!state.valid) return JNI_FALSE;
+    const float values[7] = {state.origin[0], state.origin[1], state.origin[2],
+                             state.orientation[0], state.orientation[1], state.orientation[2],
+                             state.orientation[3]};
+    env->SetFloatArrayRegion(out, 0, 7, values);
     return JNI_TRUE;
 }
 

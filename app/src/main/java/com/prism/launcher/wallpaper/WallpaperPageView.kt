@@ -527,11 +527,23 @@ class WallpaperPageView(context: Context) : LinearLayout(context) {
                     val safe = if (bitmap.config == Bitmap.Config.HARDWARE) {
                         bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: bitmap
                     } else bitmap
-                    val manager = WallpaperManager.getInstance(context)
-                    val system = WallpaperManager.FLAG_SYSTEM
-                    val lock = WallpaperManager.FLAG_LOCK
-                    if (target == 1 || target == 3) manager.setBitmap(safe, null, true, system)
-                    if (target == 2 || target == 3) manager.setBitmap(safe, null, true, lock)
+                    // Prism stores the image itself, because a headset has no wallpaper service
+                    // to store it in: WallpaperManager there can neither save nor return one, and
+                    // that is why the current-wallpaper cards and the room were blank.
+                    val home = if (target == 1 || target == 3) {
+                        PrismWallpaper.save(context, PrismWallpaper.HOME, safe)
+                    } else true
+                    val lock = if (target == 2 || target == 3) {
+                        PrismWallpaper.save(context, PrismWallpaper.LOCK, safe)
+                    } else true
+                    if (!home || !lock) error("Prism could not store the image")
+                    // Offered to the system as well, on the devices that have a wallpaper service.
+                    if (target == 1 || target == 3) {
+                        PrismWallpaper.offerToSystem(context, PrismWallpaper.HOME, safe)
+                    }
+                    if (target == 2 || target == 3) {
+                        PrismWallpaper.offerToSystem(context, PrismWallpaper.LOCK, safe)
+                    }
                     if (safe !== bitmap) safe.recycle()
                 }.onSuccess {
                     // A new lock wallpaper: find its foreground objects now, so the first lock
@@ -549,7 +561,17 @@ class WallpaperPageView(context: Context) : LinearLayout(context) {
         }.apply { isDaemon = true }.start()
     }
 
-    private fun currentWallpaper(lock: Boolean, preview: Boolean = false): Bitmap? = runCatching {
+    private fun currentWallpaper(lock: Boolean, preview: Boolean = false): Bitmap? {
+        PrismWallpaper.current(
+            context,
+            if (lock) PrismWallpaper.LOCK else PrismWallpaper.HOME,
+            if (preview) 640 else 4096,
+        )?.let { return it }
+        return systemWallpaper(lock, preview)
+    }
+
+    /** The device's own wallpaper service. A headset does not have one. */
+    private fun systemWallpaper(lock: Boolean, preview: Boolean = false): Bitmap? = runCatching {
         val manager = WallpaperManager.getInstance(context)
         val file = if (lock && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             manager.getWallpaperFile(WallpaperManager.FLAG_LOCK)

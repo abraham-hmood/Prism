@@ -648,6 +648,17 @@ object PrismMeshService {
                 com.prism.launcher.trusted.TrustedDevices.onPresence(peerIp, payload)
             }
 
+            // Body tracking. A request carries the sender's fingerprint and is decided by identity,
+            // because the address a packet arrives from is not always the one the trust record holds;
+            // frames are twenty a second of a sub-kilobyte skeleton, so they are decoded inline rather
+            // than on a thread per packet.
+            com.prism.launcher.body.BodyMesh.OP_REQUEST,
+            com.prism.launcher.body.BodyMesh.OP_REPLY,
+            com.prism.launcher.body.BodyMesh.OP_FRAME,
+            com.prism.launcher.body.BodyMesh.OP_STOP -> {
+                com.prism.launcher.body.BodyMesh.onPacket(peerIp, command, payload)
+            }
+
             // MalScan: signed positive hits from other devices, and requests for everything held.
             // Both verify signatures or build a reply, so both leave the dispatch thread.
             com.prism.launcher.malscan.MalScanMesh.OPCODE_REPORT -> {

@@ -190,7 +190,7 @@
             android:launchMode="singleTask"
             android:resizeableActivity="false"
             android:screenOrientation="landscape"
-            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+            android:theme="@style/Theme.Prism.Vr">
             <!--
                 MAIN plus the two immersive categories is what marks a VR application, and it is
                 the only filter here: no LAUNCHER category, so this does not add a second tile beside

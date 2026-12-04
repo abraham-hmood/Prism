@@ -91,6 +91,9 @@ class VrWriter(
     /** True once the free-floating placement was applied to the renderer. */
     private var freePlaced = false
 
+    /** The theme revision the keys were last repainted for. */
+    private var themeRevision = -1
+
     /** The bubble was pressed: show the keyboard (or put it away if it is already up). */
     fun toggle() {
         if (revealed) {
@@ -158,6 +161,13 @@ class VrWriter(
     }
 
     private fun tick() {
+        // A theme switch reaches an open keyboard the way it reaches a page: repaint it in the theme
+        // the user just picked, rather than waiting for the panel to be rebuilt.
+        val revision = com.prism.launcher.theme.PrismThemes.revision
+        if (keyboard != null && revision != themeRevision) {
+            themeRevision = revision
+            keyboard?.postInvalidateOnAnimation()
+        }
         // A stereoscopic display owns the frame; a keyboard floating over it would be in the way of
         // the thing the user is looking at.
         if (VrRemoteScreen.active) {

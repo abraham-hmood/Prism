@@ -406,6 +406,7 @@ private fun PageContent(
         PageId.BLOCKLIST -> BlocklistPage()
         PageId.AGENTIC -> AgenticToolsPage()
         PageId.MODELS -> ModelsPage()
+        PageId.BODY_TRACKER -> BodyTrackerPage()
         PageId.IMAGE_GEN -> ImageGenPage()
         PageId.SAM -> ConversationPage()
         PageId.MESSAGES_PAGE -> MessagesPage(
@@ -526,6 +527,7 @@ private fun railSlot(page: PageId): SlotAssignment = when (page) {
     PageId.ASSETCRAFT -> SlotAssignment.AssetCraft
     PageId.GAMECRAFT -> SlotAssignment.GameCraft
     PageId.MESHCRAFT -> SlotAssignment.MeshCraft
+    PageId.BODY_TRACKER -> SlotAssignment.BodyTracker
     PageId.VIRTUALIZATION -> SlotAssignment.VirtualizationOs
     else -> SlotAssignment.Default
 }
@@ -549,6 +551,7 @@ enum class PageId(
     BLOCKLIST("Blocked domains", Icons.Filled.Block),
     AGENTIC("Agentic Tools", Icons.Filled.Build),
     MODELS("Models", Icons.Filled.Inventory2),
+    BODY_TRACKER("Body tracker", Icons.Filled.Accessibility),
     IMAGE_GEN("Image generation", Icons.Filled.Brush),
     SAM("Sam", Icons.AutoMirrored.Filled.Chat),
     MESSAGES_PAGE("Messages", Icons.Filled.Forum),

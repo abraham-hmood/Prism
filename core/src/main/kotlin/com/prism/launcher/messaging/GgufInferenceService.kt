@@ -2,6 +2,7 @@ package com.prism.launcher.messaging
 
 import com.prism.core.PrismPlatform
 import com.prism.launcher.PrismSettings
+import com.prism.launcher.models.TestTimeTraining
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -263,6 +264,12 @@ object GgufInferenceService {
     private external fun nativeGenerate(handle: Long, userText: String, maxTokens: Int, temperature: Float, minP: Float, mode: Int): String
     private external fun nativeGenerateStreaming(handle: Long, userText: String, maxTokens: Int, temperature: Float, minP: Float, callback: TokenCallback, mode: Int): String
 
+    /** The test time training adapter's token biases, applied to the sampler for the next call. */
+    private external fun nativeSetLogitBias(handle: Long, tokens: IntArray, biases: FloatArray)
+
+    /** Model token ids for one word, so an adapter can target this model's own vocabulary. */
+    private external fun nativeTokenize(handle: Long, text: String): IntArray?
+
     /**
      * Generation with a GBNF grammar masking the sampler.
      *
@@ -462,7 +469,9 @@ object GgufInferenceService {
         return try {
             // The text-side prompt techniques (long prompts only; the instruction is never rewritten).
             val text = com.prism.launcher.prompt.PromptCompressor.compress(userText, promptTechniques(modelPath))
+            applyTestTimeTraining(modelPath, userText)
             val result = nativeGenerate(handle, text, 512, 0.7f, 0.05f, mode.nativeId)
+            learnTestTimeTraining(modelPath, userText)
             val stripped = stripThinkTags(result)
             if (stripped.isBlank()) "The model returned an empty response." else stripped
         } catch (e: Exception) {
@@ -500,6 +509,11 @@ object GgufInferenceService {
             PrismPlatform.log.warn("GgufInferenceService", "Cannot generate JSON: $loadError")
             return null
         }
+
+        // STRUCTURED OUTPUT IS NOT A CONVERSATION. A grammar-bound call shares the loaded context
+        // with chat, and a bias learned for prose would leak into a planner's JSON. Clear it here;
+        // the next chat turn installs its own.
+        runCatching { nativeSetLogitBias(handle, IntArray(0), FloatArray(0)) }
 
         inFlight.incrementAndGet()
         return try {
@@ -587,9 +601,11 @@ object GgufInferenceService {
             }
             // The text-side prompt techniques (long prompts only; the instruction is never rewritten).
             val text = com.prism.launcher.prompt.PromptCompressor.compress(userText, promptTechniques(modelPath))
+            applyTestTimeTraining(modelPath, userText)
             val result = nativeGenerateStreaming(
                 handle, text, maxTokens, 0.7f, 0.05f, callback, mode.nativeId,
             )
+            learnTestTimeTraining(modelPath, userText)
             splitter.flush()
             val elapsed = System.currentTimeMillis() - startedAt
             if (elapsed > 0 && tokens > 0) {
@@ -615,6 +631,63 @@ object GgufInferenceService {
             // fix simply not working, with nothing pointing at the cause.
             inFlight.decrementAndGet()
         }
+    }
+
+    /**
+     * Hands the adapter's low rank output bias to the sampler before a turn.
+     *
+     * A MODEL WITHOUT THE FLAG STILL CLEARS THE MAP. The loaded context outlives a single turn, so
+     * leaving the previous turn's biases in place after the user turns test time training off would
+     * keep steering a model whose menu now says it is not being steered.
+     */
+    private fun applyTestTimeTraining(modelPath: String, prompt: String) {
+        if (handle == 0L) return
+        if (!TestTimeTraining.isEnabled(modelPath)) {
+            runCatching { nativeSetLogitBias(handle, IntArray(0), FloatArray(0)) }
+            return
+        }
+        // A LEARNING FEATURE MUST NOT BE ABLE TO BREAK A REPLY. A missing adapter directory or a
+        // half-written file is a reason to generate without the bias, not to fail the turn.
+        val adapted = runCatching {
+            TestTimeTraining.bias(modelPath, prompt) { word ->
+                tokenizeForTestTimeTraining(word)
+            }
+        }.getOrNull() ?: return
+        val (tokens, biases) = adapted
+        runCatching { nativeSetLogitBias(handle, tokens, biases) }
+            .onFailure {
+                PrismPlatform.log.warn(
+                    "GgufInferenceService",
+                    "Could not apply the test time training adapter: ${it.message}",
+                )
+            }
+    }
+
+    /**
+     * Records what this exchange taught the adapter.
+     *
+     * AFTER the reply, not before: the update is what the NEXT turn benefits from, and a tokenizer
+     * call while the sampler is still finishing would compete with decode for the same lock.
+     */
+    private fun learnTestTimeTraining(modelPath: String, prompt: String) {
+        if (handle == 0L || !TestTimeTraining.isEnabled(modelPath)) return
+        runCatching {
+            TestTimeTraining.learn(modelPath, prompt) { word ->
+                tokenizeForTestTimeTraining(word)
+            }
+        }.onFailure {
+            PrismPlatform.log.warn(
+                "GgufInferenceService",
+                "Could not update the test time training adapter: ${it.message}",
+            )
+        }
+    }
+
+    private fun tokenizeForTestTimeTraining(word: String): IntArray {
+        if (handle == 0L) return IntArray(0)
+        // WITH A LEADING SPACE. A model emits most words after one, and SentencePiece encodes
+        // " word" and "word" as different tokens; biasing the bare form would never fire mid reply.
+        return runCatching { nativeTokenize(handle, " $word") ?: IntArray(0) }.getOrDefault(IntArray(0))
     }
 
     /** Which tier (see this file's RAM-shortfall handling) the currently-loaded model actually

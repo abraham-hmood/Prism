@@ -12,6 +12,7 @@
 #include <cstring>
 #include <malloc.h>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #include <chrono>
 #include <functional>
@@ -59,6 +60,15 @@ struct GgufContext {
     llama_model* model = nullptr;
     llama_context* ctx = nullptr;
     llama_sampler* sampler = nullptr;
+
+    /**
+     * Test time training's low rank output bias.
+     *
+     * Rebuilt by the Kotlin side before each generation from the model's frozen base and the
+     * adapter learned from prior exchanges. Empty means the model runs exactly as shipped.
+     */
+    std::unordered_map<llama_token, float> logit_bias;
+
     std::vector<llama_chat_message> messages;
     std::vector<char> formatted;
     int prev_len = 0;
@@ -234,7 +244,8 @@ void free_messages(std::vector<llama_chat_message>& messages) {
 // small, heavily-quantized models.
 llama_sampler* build_sampler_chain(float minP, float temperature,
                                    const llama_vocab* vocab = nullptr,
-                                   const char* grammar = nullptr) {
+                                   const char* grammar = nullptr,
+                                   const std::unordered_map<llama_token, float>* logit_bias = nullptr) {
     llama_sampler* sampler = llama_sampler_chain_init(llama_sampler_chain_default_params());
     // GRAMMAR FIRST, over the whole vocabulary. After top-k it only ever saw the 40 likeliest
     // tokens, and a reasoning model (DeepSeek R1 distills) puts "<think>" prose there, not "{": every
@@ -243,6 +254,19 @@ llama_sampler* build_sampler_chain(float minP, float temperature,
     if (grammar != nullptr && *grammar != '\0' && vocab != nullptr) {
         llama_sampler* g = llama_sampler_init_grammar(vocab, grammar, "root");
         if (g != nullptr) llama_sampler_chain_add(sampler, g);
+    }
+    // TTT'S LOW RANK BIAS, before top-k: a token the adapter lifted has to be able to enter the
+    // candidate set at all. Empty for every model that has not opted in, which leaves the chain
+    // byte for byte what it was.
+    if (logit_bias != nullptr && !logit_bias->empty() && vocab != nullptr) {
+        std::vector<llama_logit_bias> pairs;
+        pairs.reserve(logit_bias->size());
+        for (const auto& entry : *logit_bias) {
+            pairs.push_back({entry.first, entry.second});
+        }
+        llama_sampler* b = llama_sampler_init_logit_bias(
+                llama_vocab_n_tokens(vocab), static_cast<int32_t>(pairs.size()), pairs.data());
+        if (b != nullptr) llama_sampler_chain_add(sampler, b);
     }
     llama_sampler_chain_add(sampler, llama_sampler_init_penalties(64, 1.1f, 0.0f, 0.0f));
     llama_sampler_chain_add(sampler, llama_sampler_init_top_k(40));
@@ -779,11 +803,17 @@ std::string run_generation(JNIEnv* env, GgufContext* gguf, const std::string& us
     // grammar entirely, so grammar-bound calls stay on the sequential path.
     if (grammar != nullptr && *grammar != '\0') mode = IM_NORMAL;
 
+    // THE ADAPTER BIAS IS ALSO A SAMPLER, NOT A VERIFIER. Speculative and block-parallel modes
+    // accept a draft token when a greedy check agrees, without consulting the biased chain, so
+    // test time training would silently stop applying in those modes. Sequential decoding is the
+    // one path where every token the adapter lifts actually reaches the output.
+    if (!gguf->logit_bias.empty()) mode = IM_NORMAL;
+
     // Rebuild the sampler chain per call so temperature/min-p can vary per request.
     if (gguf->sampler) {
         llama_sampler_free(gguf->sampler);
     }
-    gguf->sampler = build_sampler_chain(minP, temperature, vocab, grammar);
+    gguf->sampler = build_sampler_chain(minP, temperature, vocab, grammar, &gguf->logit_bias);
 
     const char* tmpl = llama_model_chat_template(gguf->model, /* name */ nullptr);
 
@@ -1930,6 +1960,54 @@ Java_com_prism_launcher_messaging_GgufInferenceService_nativeGenerate(
             env, gguf, userText, maxTokens, temperature, minP,
             nullptr, nullptr, nullptr, mode);
     return env->NewStringUTF(response.c_str());
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_prism_launcher_messaging_GgufInferenceService_nativeSetLogitBias(
+        JNIEnv* env, jobject /* thiz */, jlong handle, jintArray tokens, jfloatArray biases) {
+    auto* gguf = reinterpret_cast<GgufContext*>(handle);
+    if (!gguf) return;
+    gguf->logit_bias.clear();
+    if (tokens == nullptr || biases == nullptr) return;
+    const jsize count = env->GetArrayLength(tokens);
+    if (count <= 0 || env->GetArrayLength(biases) != count) return;
+
+    jint* ids = env->GetIntArrayElements(tokens, nullptr);
+    jfloat* values = env->GetFloatArrayElements(biases, nullptr);
+    if (ids != nullptr && values != nullptr) {
+        for (jsize i = 0; i < count; ++i) {
+            if (ids[i] >= 0) gguf->logit_bias[static_cast<llama_token>(ids[i])] = values[i];
+        }
+    }
+    if (ids != nullptr) env->ReleaseIntArrayElements(tokens, ids, JNI_ABORT);
+    if (values != nullptr) env->ReleaseFloatArrayElements(biases, values, JNI_ABORT);
+}
+
+/** Token ids for one word, so the adapter never guesses at a vocabulary it cannot read. */
+extern "C" JNIEXPORT jintArray JNICALL
+Java_com_prism_launcher_messaging_GgufInferenceService_nativeTokenize(
+        JNIEnv* env, jobject /* thiz */, jlong handle, jstring text) {
+    auto* gguf = reinterpret_cast<GgufContext*>(handle);
+    if (!gguf || !gguf->model || text == nullptr) return env->NewIntArray(0);
+
+    const char* chars = env->GetStringUTFChars(text, nullptr);
+    if (chars == nullptr) return env->NewIntArray(0);
+    const int length = static_cast<int>(std::strlen(chars));
+    const llama_vocab* vocab = llama_model_get_vocab(gguf->model);
+
+    const int needed = -llama_tokenize(vocab, chars, length, nullptr, 0, false, false);
+    if (needed <= 0) {
+        env->ReleaseStringUTFChars(text, chars);
+        return env->NewIntArray(0);
+    }
+    std::vector<llama_token> ids(needed);
+    const int written = llama_tokenize(vocab, chars, length, ids.data(), needed, false, false);
+    env->ReleaseStringUTFChars(text, chars);
+    if (written <= 0) return env->NewIntArray(0);
+
+    jintArray out = env->NewIntArray(written);
+    env->SetIntArrayRegion(out, 0, written, reinterpret_cast<const jint*>(ids.data()));
+    return out;
 }
 
 extern "C" JNIEXPORT jstring JNICALL

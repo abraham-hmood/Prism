@@ -114,6 +114,35 @@ class ModelStoreTypingTest {
         assertEquals(PrismSettings.MODEL_TYPE_TEXT, ModelRegistry.inferType(file))
     }
 
+    /**
+     * A GGUF shaped like a clip transformer: `general.architecture` names the video family.
+     *
+     * This is the real layout of the LTX transformer that was registered as TEXT -- the header
+     * carries the architecture, and its tensor names carry none of the diffusion markers an SD
+     * checkpoint has, so the old rule filed it as a language model.
+     */
+    private fun videoGguf(name: String): File = File(scratchDir(), name).apply {
+        val key = "general.architecture".toByteArray()
+        val value = "ltxv".toByteArray()
+        writeBytes(
+            "GGUF".toByteArray() +
+                ByteArray(4) { 3 } + // version 3
+                ByteArray(16) + // tensor count and metadata count, which this scan does not read
+                ByteArray(8) { i -> ((key.size.toLong() shr (8 * i)) and 0xFF).toByte() } + key +
+                ByteArray(4) { i -> (if (i == 0) 8 else 0).toByte() } + // value type: string
+                ByteArray(8) { i -> ((value.size.toLong() shr (8 * i)) and 0xFF).toByte() } + value +
+                "transformer_blocks.0.attn1.to_q.weight".toByteArray(),
+        )
+    }
+
+    @Test
+    fun `a clip transformer is a video model, not text`() {
+        val file = videoGguf("ltx-video-2b-v0.9.1-Q2_K.gguf")
+
+        assertEquals(ModelFormat.GgufFamily.VIDEO, ModelFormat.ggufFamily(file))
+        assertEquals(PrismSettings.MODEL_TYPE_VIDEO, ModelRegistry.inferType(file))
+    }
+
     @Test
     fun `a safetensors checkpoint is recognised by its header and filed as an image model`() {
         val file = safetensors("sd_turbo.safetensors")

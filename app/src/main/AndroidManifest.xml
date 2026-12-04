@@ -436,6 +436,31 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Keeps the user's clipboard sharing to their own paired devices immediate; shown continuously in a notification the user turns on and can stop at any time." />
         </service>
+
+        <!-- STAY ON FOREVER (Settings → Other). A foreground service because a wake lock only
+             survives while its process does: without one Android reclaims the launcher and the
+             device sleeps while the switch still says otherwise. The receiver below is what
+             starts it again after a reboot, which is the half of the promise the switch name
+             makes and a service alone cannot keep. -->
+        <service
+            android:name=".power.StayAwakeService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Holds the device and its screen awake for as long as the user's stay-on switch is enabled; shown continuously in a notification the user can turn off at any time." />
+        </service>
+        <!-- Not exported: BOOT_COMPLETED and MY_PACKAGE_REPLACED are system broadcasts, which a
+             non-exported receiver still receives, and nothing else should be able to start the
+             hold. -->
+        <receiver
+            android:name=".power.StayAwakeBootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
         <activity
             android:name=".ModelStoreActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|navigation|uiMode|density"

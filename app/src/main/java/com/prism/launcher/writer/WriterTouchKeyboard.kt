@@ -7,6 +7,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.view.MotionEvent
 import android.view.View
+import com.prism.launcher.PrismSettings
 import com.prism.launcher.nora.IosUi
 import com.prism.launcher.theme.PrismThemes
 import com.prism.launcher.theme.ThemeModeSpec
@@ -92,7 +93,24 @@ class WriterTouchKeyboard(context: Context) : View(context) {
 
     private var shift = false
 
-    private val mode: ThemeModeSpec get() = PrismThemes.modeFor(IosUi.isDark(context))
+    /**
+     * Whether the keys take the dark half of the theme.
+     *
+     * "Keyboard Theme" is the same decision here as in the system IME's action row, so the panel in
+     * the room and the keyboard Prism Writer serves to other apps cannot disagree about it.
+     */
+    private fun darkKeys(): Boolean = when (PrismSettings.getWriterTheme()) {
+        PrismSettings.WRITER_THEME_DARK -> true
+        PrismSettings.WRITER_THEME_LIGHT -> false
+        else -> IosUi.isDark(context)
+    }
+
+    /**
+     * The palette the keys are drawn with: the theme the user selected in Themes, in the half of it
+     * the Keyboard Theme setting asks for. The panel in the room and the system IME read the same
+     * theme, so the keyboard does not change character between them.
+     */
+    private val mode: ThemeModeSpec get() = PrismThemes.modeFor(darkKeys())
 
     private val trayPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val keyPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -116,6 +134,21 @@ class WriterTouchKeyboard(context: Context) : View(context) {
     init {
         isClickable = true
         isFocusable = false
+    }
+
+    /** Dropped on detach, so an IME that outlives many sessions does not keep the view alive. */
+    private var unwatchTheme: (() -> Unit)? = null
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        unwatchTheme?.invoke()
+        unwatchTheme = PrismThemes.observe { postInvalidateOnAnimation() }
+    }
+
+    override fun onDetachedFromWindow() {
+        unwatchTheme?.invoke()
+        unwatchTheme = null
+        super.onDetachedFromWindow()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {

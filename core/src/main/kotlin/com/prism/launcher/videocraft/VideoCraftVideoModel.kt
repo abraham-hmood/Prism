@@ -3,6 +3,7 @@ package com.prism.launcher.videocraft
 import com.prism.core.PrismImage
 import com.prism.core.PrismPlatform
 import com.prism.launcher.PrismSettings
+import com.prism.launcher.diffusion.StableDiffusion
 import com.prism.launcher.modelcraft.PixelTrainer
 import java.io.File
 import kotlin.math.floor
@@ -236,8 +237,93 @@ class LocalVideoCraftVideoModel(private val path: String) : VideoCraftVideoModel
 }
 
 /**
- * A cloud video model.
+ * A clip model the user supplied themselves, run as the folder of parts it is.
  *
+ * ## What this replaces
+ *
+ * The router used to answer a local path with [LocalVideoCraftVideoModel] only, which opens
+ * `PixelTrainer` artifacts -- so a transformer the user downloaded, and the VAE and T5 beside it,
+ * were refused before the native loader ever saw them. Prism's own downloads are arranged under the
+ * same fixed role names ([com.prism.launcher.video.VideoModels]), which is why one arrangement of
+ * files opens both: this hands the native call `role=path` entries and nothing else.
+ *
+ * ## The defaults are the common denominator
+ *
+ * Nothing here knows which family the transformer belongs to, so it asks for what every family in
+ * the bundled engine can answer: 33 frames (Wan's 4k+1 take, inside LTX's 8k+1), the film's own
+ * frame rate, and the project's step and guidance values rather than a guessed distilled setting.
+ * A model that reads fewer steps simply reads fewer.
+ */
+class ImportedVideoCraftVideoModel(private val path: String) : VideoCraftVideoModel {
+
+    private val bundle = com.prism.launcher.video.VideoBundle.of(path)
+
+    override fun label(): String =
+        "local clip model (${bundle?.transformer?.name ?: File(path).name})"
+
+    override fun available(): Boolean =
+        bundle != null &&
+            com.prism.launcher.video.VideoBundle.problem(bundle) == null &&
+            StableDiffusion.isAvailable()
+
+    /**
+     * The longest take every family here is tuned for.
+     *
+     * AnimateDiff's motion module was trained on 16 frames; Wan and LTX draw 4k+1 takes. Asking a
+     * motion module for 33 at once is how a clip comes back warped rather than drawn.
+     */
+    override fun maxFrames(): Int = if (bundle?.roles?.containsKey("motion") == true) 16 else 33
+
+    override fun cancel() = StableDiffusion.cancel()
+
+    override fun clip(request: VideoCraftVideoRequest, emit: (PrismImage) -> Unit): Int {
+        val parts = bundle ?: return 0
+        if (com.prism.launcher.video.VideoBundle.problem(parts) != null) return 0
+        val asked = request.frameCount.coerceIn(1, maxFrames())
+        // Wan and LTX both sample 4k+1 frames and round down; AnimateDiff takes the count as given.
+        val frames = if (parts.roles.containsKey("motion")) asked else ((asked - 1) / 4) * 4 + 1
+        val outWidth = request.width.takeIf { it > 0 } ?: MAX_SIDE
+        val outHeight = request.height.takeIf { it > 0 } ?: MAX_SIDE
+        val w = outWidth.coerceIn(64, MAX_SIDE)
+        val h = outHeight.coerceIn(64, MAX_SIDE)
+        val steps = (request.steps.takeIf { it > 0 } ?: DEFAULT_STEPS).coerceIn(1, 100)
+        // ONLY AN IMAGE-TO-VIDEO BUNDLE IS HANDED THE PREVIOUS SHOT. A `clip_vision` encoder is
+        // what an i2v family needs to read a starting picture; giving a text-to-video transformer
+        // an init image would ask it for conditioning it was never trained on.
+        val init = if (parts.roles.containsKey("clip_vision")) request.previous else null
+        var last: PrismImage? = null
+        var made = StableDiffusion.renderVideoStreaming(
+            parts.components(), request.prompt, NEGATIVE, w, h, frames,
+            request.fps.coerceIn(1, 60), steps, request.guidance.toFloat().coerceIn(0.5f, 20f),
+            0f, 0, request.seed, init, onStep = request.onStep,
+        ) { frame ->
+            val image = if (frame.width == outWidth && frame.height == outHeight) frame
+            else frame.scaledTo(outWidth, outHeight)
+            last = image
+            emit(image)
+        }
+        // The 4k+1 rounding leaves up to three frames of the planned take; hold the last real one
+        // rather than inventing pixels for them.
+        last?.let { tail ->
+            while (made < request.frameCount) {
+                emit(tail)
+                made++
+            }
+        }
+        return made
+    }
+
+    companion object {
+        /** The ceiling a clip is rendered at, so a huge project does not ask for an impossible canvas. */
+        private const val MAX_SIDE = 1280
+        private const val DEFAULT_STEPS = 25
+        private const val NEGATIVE = "worst quality, low quality, blurry, distorted, artifacts"
+    }
+}
+
+/**
+ * A cloud video model.
+
  * ## The contract
  *
  * `POST {baseUrl}/video/generate` with `{model, prompt, width, height, frames, fps, guidance}`, answering
@@ -400,10 +486,12 @@ object VideoCraftVideoRouter {
             path.startsWith(com.prism.launcher.video.VideoModels.PREFIX) ->
                 com.prism.launcher.video.VideoModels.find(path)?.let { com.prism.launcher.video.DiffusionVideoCraftVideoModel(it) }
             path.isEmpty() || path == PrismSettings.CLOUD_MODEL_SENTINEL || path.startsWith("cloud:") -> null
-            // A ModelCraft clip artifact is a folder; a component file or any other path is not a
-            // video model. Returning a Local model for every non-empty path made t5xxl.gguf look
-            // selected while it could never draw.
+            // A ModelCraft clip artifact is a folder, and an imported clip model is a folder of
+            // role files (or one transformer with its parts beside it). Returning a Local model for
+            // every non-empty path made t5xxl.gguf look selected while it could never draw, so each
+            // candidate has to say that it can open its own files.
             else -> LocalVideoCraftVideoModel(path).takeIf { it.available() }
+                ?: ImportedVideoCraftVideoModel(path).takeIf { it.available() }
         }
         if (local != null && local.available()) return local
         // An unusable local choice does not suppress a cloud endpoint the user configured.

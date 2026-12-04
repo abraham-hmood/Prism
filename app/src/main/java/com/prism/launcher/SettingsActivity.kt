@@ -1522,15 +1522,15 @@ class SettingsActivity : PrismBaseActivity() {
     private var pendingImportType: String = PrismSettings.MODEL_TYPE_TEXT
 
     /**
-     * Whether Prism Writer is live by either route.
+     * Whether Prism Writer is live where the user can actually type.
      *
-     * On a phone that is the system IME and nothing else. On a headset both count: the IME is what
-     * the system raises, and the Writer bubble is what a Prism page can actually use, so the switch
-     * is on when either one is.
+     * On a phone that is the system IME and nothing else. On a headset it is the Writer panel in
+     * the room -- the same keyboard, raised over the page being typed on, because no system IME can
+     * appear there -- so the switch reads that flag and nothing else.
      */
     private fun writerEnabled(): Boolean =
-        com.prism.launcher.writer.WriterIme.isActive(this) ||
-            (com.prism.launcher.writer.WriterIme.onHeadset(this) && com.prism.launcher.PrismSettings.getWriterBubble())
+        if (com.prism.launcher.writer.WriterIme.onHeadset(this)) com.prism.launcher.PrismSettings.getWriterBubble()
+        else com.prism.launcher.writer.WriterIme.isActive(this)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -3619,6 +3619,12 @@ class SettingsActivity : PrismBaseActivity() {
                 PrismSettings.getVrHighContrast(),
                 { PrismSettings.setVrHighContrast(it); refresh() },
             ),
+            SettingItem.Toggle(
+                "Room shell",
+                "The launcher as a pinboard, app shelf, hotseat tray and Kinetic Halo around the workshop",
+                PrismSettings.getVrRoomShell(),
+                { PrismSettings.setVrRoomShell(it); refresh() },
+            ),
             SettingItem.Nav(
                 "Set up my room",
                 if (PrismSettings.getVrRoomAnchor().isBlank()) "Choose the desk or the wall Prism's windows belong to"
@@ -3672,26 +3678,26 @@ class SettingsActivity : PrismBaseActivity() {
                 },
             ),
             SettingItem.Header("Prism Writer (Keyboard)"),
-            // The switch IS the feature: on makes Prism Writer the active keyboard, off puts the
-            // previous one back. Both go through the headset's own PDB shell (`ime enable` / `ime
-            // set`), with a privileged secure-settings write for a system install and the system
-            // picker as the honest last resort. See WriterIme.
+            // The switch IS the feature. On a headset it turns the in-room Writer panel (and its
+            // bubble) on and off, which is the keyboard a Prism page can be typed on; on a phone it
+            // makes Prism Writer the system IME, through PDB (`ime enable` / `ime set`) with a
+            // privileged secure-settings write and the system picker as the last resort. See WriterIme.
             SettingItem.Toggle(
                 if (writerEnabled()) "Disable Prism Writer" else "Enable Prism Writer",
                 if (com.prism.launcher.writer.WriterIme.onHeadset(this))
-                    "PDB's the headset into itself: `ime enable` then `ime set` make Prism Writer the " +
-                        "keyboard everywhere, bubble or no bubble. The Writer bubble is switched on too."
+                    "Prism Writer's own keyboard comes into the room: every fingertip the headset tracks types, " +
+                        "a controller's ray types too, and it wears the Prism theme you chose."
                 else com.prism.launcher.writer.WriterIme.summary(this),
                 writerEnabled(),
                 { enable ->
-                    // The switch spawns a shell (`ime enable`/`ime set`) and may wait for it, so it
-                    // runs off the UI thread; the row is rebuilt when the answer is known.
+                    // On a phone the switch spawns a shell (`ime enable`/`ime set`) and may wait, so it
+                    // runs off the UI thread; the row is rebuilt when the answer is known. On a headset it answers at once.
                     Thread({
-                        // THE SAME TWO COMMANDS ON BOTH, because the headset does not need the
-                        // bubble any more: PDB runs the `ime enable` / `ime set` pair locally, and
-                        // the IME that comes up is Prism Writer's own multi-touch key surface. The
-                        // bubble is still turned on by `enable` (and off by `disable`), so both
-                        // routes exist; neither depends on the other.
+                        // The headset branch of WriterIme answers immediately by turning the panel
+                        // on, so nothing below runs there: PDB runs the `ime enable` / `ime set` pair
+                        // on the phone, and the IME that comes up is Prism Writer's own multi-touch
+                        // key surface.
+
                         val done = if (enable) {
                             com.prism.launcher.writer.WriterIme.enable(this)
                         } else {
@@ -3701,7 +3707,7 @@ class SettingsActivity : PrismBaseActivity() {
                             Toast.makeText(
                                 this,
                                 if (done) {
-                                    if (enable) "Prism Writer is now your keyboard" else "Prism Writer is off"
+                                    if (enable) (if (com.prism.launcher.writer.WriterIme.onHeadset(this)) "Prism Writer is in the room" else "Prism Writer is now your keyboard") else "Prism Writer is off"
                                 } else {
                                     // Neither PDB nor a secure-settings write moved it, which on a
                                     // sideload means the `ime` command was refused this app's uid.
@@ -4427,6 +4433,29 @@ class SettingsActivity : PrismBaseActivity() {
             // Deliberately outside every group in GROUPS, so it lands under "Other": a display is
             // a local-network feature, not a launcher preference or a privacy switch.
             SettingItem.Header("Display"),
+            // STAY ON FOREVER. The service below is what actually holds the wake lock; Android
+            // starts it again from StayAwakeBootReceiver after a reboot, which is what makes the
+            // switch outlive a restart instead of ending at the first one.
+            SettingItem.Toggle(
+                "Stay on forever",
+                "Keep this device awake, with its screen lit, until you turn this off. The background service starts again by itself when the device is rebooted.",
+                PrismSettings.getStayAwake(),
+                { enabled ->
+                    com.prism.launcher.power.StayAwake.setEnabled(this, enabled)
+                    refresh()
+                }
+            ),
+            // WHERE THE EMULATED SUIT GOES. The body tracker already reaches a receiver on this
+            // machine and on the network with nothing configured; this is for one that is
+            // neither, or that listens on a port of its own. A row here names an address and a
+            // protocol, not an app, so anything on the other end works.
+            SettingItem.TextInput(
+                "Suit receivers",
+                "Extra apps to send the tracked body to. One host:port per entry, separated by commas. Start an entry with slime://, vmc:// or vrchat:// to pick the protocol; a bare host:port is VMC. Leave empty for just this machine and the network.",
+                PrismSettings.getSuitReceivers(),
+                { PrismSettings.setSuitReceivers(it) },
+                canBeEmpty = true,
+            ),
             // The one interface-wide choice in this section: how much of the screen a page may
             // use. Same stored value the desktop reads, so a phone and a PC agree about it.
             SettingItem.Toggle(
@@ -4768,7 +4797,7 @@ class SettingsActivity : PrismBaseActivity() {
                     item.subtitle,
                     onPositive = {
                         val newValue = input.text.toString().trim()
-                        if (newValue.isNotEmpty()) {
+                        if (newValue.isNotEmpty() || item.canBeEmpty) {
                             item.value = newValue
                             item.onChanged(newValue)
                             this@SettingsActivity.refresh()
@@ -5631,7 +5660,7 @@ sealed class SettingItem(open val isEnabled: Boolean = true) {
     data class Header(val title: String) : SettingItem(true)
     data class Toggle(val title: String, val subtitle: String, var value: Boolean, val onChanged: (Boolean) -> Unit, override val isEnabled: Boolean = true) : SettingItem(isEnabled)
     data class Picker(val title: String, val subtitle: String, val options: List<String>, var currentSelection: Int, val onChanged: (Int) -> Unit, override val isEnabled: Boolean = true) : SettingItem(isEnabled)
-    data class TextInput(val title: String, val subtitle: String, var value: String, val onChanged: (String) -> Unit, override val isEnabled: Boolean = true, val isSingleLine: Boolean = false, val isEncoded: Boolean = false) : SettingItem(isEnabled)
+    data class TextInput(val title: String, val subtitle: String, var value: String, val onChanged: (String) -> Unit, override val isEnabled: Boolean = true, val isSingleLine: Boolean = false, val isEncoded: Boolean = false, val canBeEmpty: Boolean = false) : SettingItem(isEnabled)
     data class Nav(val title: String, val subtitle: String, val onClick: () -> Unit, override val isEnabled: Boolean = true) : SettingItem(isEnabled)
 
     /**

@@ -53,6 +53,7 @@ sealed interface PagePickChoice {
     data object Vpn : PagePickChoice
     data object Wallpaper : PagePickChoice
     data object Circuits : PagePickChoice
+    data object BodyTracker : PagePickChoice
 }
 
 class PositionPickerAdapter(
@@ -229,6 +230,14 @@ class VerticalPageOptionsAdapter(
         add(Option("VPN", "Route through the fastest devices in a country, paid in PrismCoin", PagePickChoice.Vpn))
         add(Option("Wallpapers", "Gallery, lock-screen widgets, and wallpapers sold on your meshnet", PagePickChoice.Wallpaper))
         add(Option("Circuits", "Endless breadboard, component catalogue, meter, and programmable parts", PagePickChoice.Circuits))
+        add(
+            Option(
+                "Body tracker",
+                "A trusted device's camera or VR controllers tracking a whole body over your meshnet, " +
+                    "shared as a suit to any app",
+                PagePickChoice.BodyTracker,
+            ),
+        )
         for (p in plugins) add(Option(p.label, p.packageName, PagePickChoice.PluginPage(p)))
     }
 

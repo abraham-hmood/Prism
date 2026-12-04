@@ -197,6 +197,7 @@ class MainDesktopPagerAdapter(
         SlotAssignment.TaskManager -> "Task Manager"
         SlotAssignment.Wallpaper -> "Wallpapers"
         SlotAssignment.Circuits -> "Circuits"
+        SlotAssignment.BodyTracker -> "Body tracker"
     }
 
     override fun onViewRecycled(holder: PageHolder) {
@@ -345,6 +346,7 @@ class MainDesktopPagerAdapter(
             SlotAssignment.TaskManager -> com.prism.launcher.taskmanager.TaskManagerPageView(activity)
             SlotAssignment.Wallpaper -> com.prism.launcher.wallpaper.WallpaperPageView(activity)
             SlotAssignment.Circuits -> com.prism.launcher.circuits.CircuitPageView(activity)
+            SlotAssignment.BodyTracker -> com.prism.launcher.body.BodyTrackerPageView(activity)
 
             SlotAssignment.ModelStore -> ModelStorePageView(activity)
 

@@ -141,6 +141,9 @@ object ModelRegistry {
             return PrismSettings.MODEL_TYPE_IMAGE
         }
         return when (ModelFormat.ggufFamily(file)) {
+            // A CLIP MODEL IS ITS OWN FAMILY. Filing it as text (the old fallback) or image makes
+            // the store's tag and the engine that can actually open it disagree.
+            ModelFormat.GgufFamily.VIDEO -> PrismSettings.MODEL_TYPE_VIDEO
             ModelFormat.GgufFamily.DIFFUSION -> PrismSettings.MODEL_TYPE_IMAGE
             else -> PrismSettings.MODEL_TYPE_TEXT
         }
@@ -218,20 +221,31 @@ object ModelRegistry {
         // entry and means an existing install fixes itself on the next visit to the Models page
         // instead of needing a delete and a re-download.
         var retyped = 0
-        recorded.filter { it.type == PrismSettings.MODEL_TYPE_TEXT }.forEach { entry ->
-            val file = File(entry.path)
-            if (!file.isFile) return@forEach
-            if (file.extension.lowercase() != "gguf") return@forEach
-            if (ModelFormat.ggufFamily(file) != ModelFormat.GgufFamily.DIFFUSION) return@forEach
-            PrismSettings.addImportedModel(entry.copy(type = PrismSettings.MODEL_TYPE_IMAGE))
-            retyped++
-        }
+        recorded
+            .filter { it.type == PrismSettings.MODEL_TYPE_TEXT || it.type == PrismSettings.MODEL_TYPE_IMAGE }
+            .forEach { entry ->
+                val file = File(entry.path)
+                if (!file.isFile) return@forEach
+                if (file.extension.lowercase() != "gguf") return@forEach
+                val family = ModelFormat.ggufFamily(file)
+                val wanted = when {
+                    // A clip transformer filed under Text or Image is wrong in the direction that
+                    // breaks a feature: VideoCraft's family looks empty while the list offers a
+                    // model it cannot draw with.
+                    family == ModelFormat.GgufFamily.VIDEO -> PrismSettings.MODEL_TYPE_VIDEO
+                    family == ModelFormat.GgufFamily.DIFFUSION &&
+                        entry.type == PrismSettings.MODEL_TYPE_TEXT -> PrismSettings.MODEL_TYPE_IMAGE
+                    else -> return@forEach
+                }
+                PrismSettings.addImportedModel(entry.copy(type = wanted))
+                retyped++
+            }
 
         if (added > 0 || missing.isNotEmpty() || retyped > 0) {
             PrismPlatform.log.info(
                 TAG,
                 "Reconciled models: " + added + " added, " + missing.size + " dropped as missing, " +
-                    retyped + " re-tagged as image models",
+                    retyped + " re-tagged into the family their weights name",
             )
         }
         return added to missing.size

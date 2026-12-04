@@ -152,6 +152,17 @@ object PrismSettings {
     fun setVrHoldToSelect(value: Boolean) =
         prefs().edit().putBoolean("vr_hold_to_select", value).apply()
 
+    /**
+     * Phase 11: the Room is the launcher's home in a headset.
+     *
+     * On by default because the stage is supposed to be a place, not an arc of windows; a user who
+     * wants the old row of pages can turn it off and gets exactly the previous behaviour.
+     */
+    fun getVrRoomShell(): Boolean = prefs().getBoolean("vr_room_shell", true)
+
+    fun setVrRoomShell(value: Boolean) =
+        prefs().edit().putBoolean("vr_room_shell", value).apply()
+
     // ── VR: what the headset is allowed to do in the background ─────────────
 
     /**
@@ -1422,6 +1433,34 @@ object PrismSettings {
 
     fun setWindowedPages(value: Boolean) =
         prefs().edit().putBoolean(KEY_WINDOWED_PAGES, value).apply()
+
+    /**
+     * Keep this device awake, with its screen lit, until the switch is turned off.
+     *
+     * ONE STORED DECISION FOR EVERY BUILD. The phone and the headset act on it with a foreground
+     * service that Android starts again at boot (see `StayAwakeService`); a computer acts on it with
+     * `DesktopStayAwake`, which is also what launches Prism at login while the switch is on. Keeping
+     * the value here rather than in each build means a profile carried to another device, or a
+     * trusted pairing, means the same thing on the far side.
+     */
+    fun getStayAwake(): Boolean = prefs().getBoolean("stay_awake", false)
+
+    fun setStayAwake(value: Boolean) = prefs().edit().putBoolean("stay_awake", value).apply()
+
+    /**
+     * Extra programs to stream the tracked body to, one entry per line or comma separated.
+     *
+     * THE SUIT IS NOT TAILORED TO ANY APP. It is emulated through protocols other tools already
+     * read -- SlimeVR, VMC and VRChat's OSC trackers -- and those go to loopback and to every
+     * broadcast address by default, which covers a receiver on this machine or on the same
+     * network. This is for everything outside that: a program on another port, a SlimeVR server
+     * on another machine, an app on a network that drops broadcast. An entry is `host:port`,
+     * optionally prefixed with `slime://`, `vmc://` or `vrchat://`; a bare entry is VMC.
+     */
+    fun getSuitReceivers(): String = prefs().getString("suit_receivers", "") ?: ""
+
+    fun setSuitReceivers(value: String) =
+        prefs().edit().putString("suit_receivers", value.trim()).apply()
 
     /**
      * Augmented reality for all of Prism: the home screen becomes the room, with each page on a
@@ -2868,21 +2907,48 @@ object PrismSettings {
         }
         if (videoModelPathIsRunnable(path)) return null
         if (cloud != null) return null
+        // A BUNDLE THAT IS MERELY INCOMPLETE SAYS WHICH PART IS MISSING. "Not a runnable video
+        // model" was true of every hand-supplied model, including a complete one, and named
+        // nothing the user could act on.
+        com.prism.launcher.video.VideoBundle.problem(path)?.let { why ->
+            // THE FAMILY MATTERS TOO. Adding a VAE and an encoder makes a folder complete, but
+            // the bundled engine only implements Wan, HunyuanVideo, LingBot, AnimateDiff and the
+            // LTX-2 family -- a transformer from another family is refused by the loader itself,
+            // so saying so here saves downloading parts that cannot help.
+            return "The selected video model (${File(path).name}) $why " +
+                "Prism's video engine draws with Wan, HunyuanVideo, LingBot, AnimateDiff and " +
+                "LTX-2 models; a transformer from an earlier or different family will not load."
+        }
         return "The selected video model (${File(path).name}) is not a runnable video model. " +
-            "Choose a downloaded video model or a ModelCraft clip model."
+            "Choose a downloaded video model, a ModelCraft clip model, or a folder holding a clip " +
+            "transformer with its VAE and text encoder."
     }
 
-    /** True when [path] names a video model this build can actually run. */
+    /**
+     * True when [path] names a video model this build can actually run.
+     *
+     * THREE SHAPES, NOT ONE. Prism's own downloads (`video:<id>`) and ModelCraft artifacts were the
+     * only accepted forms, so the importer's promise that a video model may be a GGUF file or a
+     * safetensors folder could never be kept: every imported clip model was refused by the gate and
+     * by the router alike. A bundle the native loader can open -- transformer plus VAE and text
+     * encoder -- is now a video model like any other.
+     */
     fun videoModelPathIsRunnable(path: String): Boolean {
+        if (path.isEmpty()) return false
         if (path.startsWith(com.prism.launcher.video.VideoModels.PREFIX)) {
             val model = com.prism.launcher.video.VideoModels.find(path) ?: return false
             return com.prism.launcher.video.VideoModels.isInstalled(model)
         }
         val folder = File(path)
         val task = com.prism.launcher.modelcraft.PixelTrainer.Task.VIDEO
-        return folder.isDirectory &&
+        if (folder.isDirectory &&
             File(folder, task.metadataFile).isFile &&
             File(folder, task.weightsFile).isFile
+        ) {
+            return true
+        }
+        val bundle = com.prism.launcher.video.VideoBundle.of(path) ?: return false
+        return com.prism.launcher.video.VideoBundle.problem(bundle) == null
     }
 
     /**
@@ -3845,6 +3911,26 @@ object PrismSettings {
     }
 
     /**
+     * Models flagged for test time training.
+     *
+     * A SET OF PATHS RATHER THAN A FIELD ON ImportedModel, because the flag is a property of the
+     * local file and has to survive a model being removed from the list and imported again. The
+     * adapter itself lives beside the data directory, so this is only the switch.
+     */
+    fun getTestTimeTrainingModels(): Set<String> =
+        prefs().getStringSet(KEY_TEST_TIME_TRAINING, emptySet())?.toSet().orEmpty()
+
+    fun isTestTimeTraining(path: String): Boolean =
+        getTestTimeTrainingModels().any { it.equals(path, ignoreCase = true) }
+
+    fun setTestTimeTraining(path: String, enabled: Boolean) {
+        val next = getTestTimeTrainingModels().toMutableSet()
+        next.removeAll { it.equals(path, ignoreCase = true) }
+        if (enabled) next.add(java.io.File(path).absolutePath)
+        prefs().edit().putStringSet(KEY_TEST_TIME_TRAINING, next).apply()
+    }
+
+    /**
      * Outputs of a multi-file quantisation that are PART of another model entry.
      *
      * They are deliberately not in [getImportedModels]: one source model produces one row, and the
@@ -4539,6 +4625,7 @@ object PrismSettings {
     private const val KEY_STREAMING_ENABLED    = "ai_streaming_enabled"
     private const val KEY_MAX_TOKENS           = "ai_max_tokens"
     private const val KEY_IMPORTED_MODELS      = "imported_models"
+    private const val KEY_TEST_TIME_TRAINING   = "test_time_training_models"
     private const val KEY_QUANT_COMPANIONS     = "quant_companions"
     private const val KEY_PRISM_SWAP_PAGE_ACTIVE = "prism_swap_page_active_buffers"
     private const val KEY_LOCAL_AUDIO_MODEL_PATH = "local_audio_model_path"

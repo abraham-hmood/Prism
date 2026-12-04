@@ -208,7 +208,12 @@ fun PrismSettingsPage() {
                     Card {
                         rows.forEachIndexed { index, pair ->
                             if (index > 0) Hairline()
-                            SettingRow(pair.second) { revision++ }
+                            SettingRow(pair.second) {
+                                revision++
+                                // A switch can be the stay-on hold, and a stored value alone does
+                                // not keep a machine awake. Idempotent; see DesktopStayAwake.
+                                com.prism.desktop.DesktopStayAwake.sync()
+                            }
                         }
                     }
                 }
@@ -446,7 +451,10 @@ fun PrismSettingsPage() {
                         Card {
                             pair.second.forEachIndexed { index, item ->
                                 if (index > 0) Hairline()
-                                SettingRow(item) { revision++ }
+                                SettingRow(item) {
+                                    revision++
+                                    com.prism.desktop.DesktopStayAwake.sync()
+                                }
                             }
                         }
                     }

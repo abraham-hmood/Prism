@@ -216,13 +216,17 @@ class PrismLockActivity : FragmentActivity() {
      * would lock the user out of their phone. A plain dark gradient is a fine fallback.
      */
     /** Which lock wallpaper is set: changes every time a wallpaper is applied. */
-    private fun lockWallpaperStamp(): Int? = runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            WallpaperManager.getInstance(this).getWallpaperId(WallpaperManager.FLAG_LOCK)
-        } else {
-            null
-        }
-    }.getOrNull()
+    private fun lockWallpaperStamp(): Int {
+        val system = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                WallpaperManager.getInstance(this).getWallpaperId(WallpaperManager.FLAG_LOCK)
+            } else {
+                0
+            }
+        }.getOrDefault(0)
+        // The revision is what changes on a headset, where there is no system wallpaper id.
+        return system * 31 + com.prism.launcher.wallpaper.PrismWallpaper.revision
+    }
 
     private fun addWallpaper(): Bitmap? {
         wallpaperStamp = lockWallpaperStamp()
@@ -234,7 +238,11 @@ class PrismLockActivity : FragmentActivity() {
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
         ))
 
-        val bitmap = runCatching {
+        val stored = com.prism.launcher.wallpaper.PrismWallpaper.current(
+            this,
+            com.prism.launcher.wallpaper.PrismWallpaper.LOCK,
+        )
+        val bitmap = stored ?: runCatching {
             val manager = WallpaperManager.getInstance(this)
             val lock = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 manager.getWallpaperFile(WallpaperManager.FLAG_LOCK)

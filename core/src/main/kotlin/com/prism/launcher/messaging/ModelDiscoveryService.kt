@@ -66,15 +66,27 @@ object ModelDiscoveryService {
                 "generative" -> "text-to-image"
                 "enhancement" -> "image-to-image"
                 "vision" -> "image-classification"
-                "audio" -> "text-to-speech"
+                // AUDIO IS GENERATION, NOT SPEECH. The store registers an Audio download as an
+                // audio-generation model, so searching text-to-speech under that tag filed voices
+                // as soundtrack models; speech has its own tag now.
+                "audio" -> "text-to-audio"
+                "music" -> "text-to-audio"
+                "speech" -> "text-to-speech"
+                "video" -> "text-to-video"
                 // HuggingFace has no frame-interpolation pipeline tag; the search term does the
                 // work, and the file filter below keeps only ONNX exports.
                 "interpolation" -> ""
                 else -> ""
             }
             // An empty box means "browse", but an unfiltered browse is useless for a category
-            // with no pipeline tag. Interpolation gets a standing term instead.
-            val term = if (query.isBlank() && category == "interpolation") "frame interpolation" else query
+            // with no pipeline tag. Those categories get a standing term instead.
+            val term = when {
+                query.isNotBlank() -> query
+                category == "interpolation" -> "frame interpolation"
+                category == "video" -> "text to video"
+                category == "music" -> "music generation"
+                else -> query
+            }
             
             val tagParam = if (pipelineTag.isNotEmpty()) "&pipeline_tag=$pipelineTag" else ""
             val searchUrl = "https://huggingface.co/api/models?search=$term$tagParam&limit=10"
@@ -155,7 +167,10 @@ object ModelDiscoveryService {
         override suspend fun search(query: String, category: String): List<DiscoveredModel> {
             val results = mutableListOf<DiscoveredModel>()
             val suffix = when (category) {
-                "audio" -> "text to speech onnx"
+                "audio" -> "audio generation onnx"
+                "music" -> "music generation onnx"
+                "speech" -> "text to speech onnx"
+                "video" -> "text to video gguf"
                 "interpolation" -> "frame interpolation onnx"
                 else -> "gguf"
             }

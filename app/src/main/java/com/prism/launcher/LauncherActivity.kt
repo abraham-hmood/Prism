@@ -1772,6 +1772,7 @@ class LauncherActivity : PrismBaseActivity() {
             PagePickChoice.Vpn -> SlotAssignment.Vpn
             PagePickChoice.Wallpaper -> SlotAssignment.Wallpaper
             PagePickChoice.Circuits -> SlotAssignment.Circuits
+            PagePickChoice.BodyTracker -> SlotAssignment.BodyTracker
             is PagePickChoice.PluginPage -> SlotAssignment.Custom(
                 choice.info.packageName,
                 choice.info.viewClassName,

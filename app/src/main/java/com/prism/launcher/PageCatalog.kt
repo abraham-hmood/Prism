@@ -76,6 +76,7 @@ object PageCatalog {
         PrismPageEntry(SlotAssignment.TaskManager, "Task Manager", "\u2699", 0xFF9A9AB0.toInt()),
         PrismPageEntry(SlotAssignment.Wallpaper, "Wallpapers", "\uD83D\uDDBC", 0xFF7C6CF0.toInt()),
         PrismPageEntry(SlotAssignment.Circuits, "Circuits", "⚡", 0xFF7CE2BB.toInt()),
+        PrismPageEntry(SlotAssignment.BodyTracker, "Body tracker", "🧍", 0xFF6FE3C4.toInt()),
     )
 
     /** The colour and glyph a plugin page gets. Distinct from every built-in mark. */

@@ -19,6 +19,8 @@ captures/
 .cloud-attachments/
 # Scratch output dir used for CLI verification builds when the IDE holds app/build locks
 build-verify/
+# Alternate Gradle build tree (intermediates, NINE/CMake and Python staging); generated output only.
+/app/build-alt/
 
 # IntelliJ's compiled output for the JVM modules. It was committed once as `core/bin/main`
 # and `desktop/bin/main`, a 216-file shadow source tree that was never compiled but polluted

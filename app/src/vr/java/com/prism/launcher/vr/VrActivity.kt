@@ -1,6 +1,7 @@
 package com.prism.launcher.vr
 
 import android.app.Activity
+import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
 import android.widget.Toast
@@ -77,6 +78,7 @@ class VrActivity : Activity() {
 
     private var watcher: Thread? = null
     private var panels: VrPanels? = null
+    private var roomShell: VrRoomShell? = null
     private var toolPanel: VrToolPanel? = null
     private var pointer: VrPointer? = null
     private var writer: VrWriter? = null
@@ -116,6 +118,7 @@ class VrActivity : Activity() {
         // city" was: the panels, and the room behind them.
         if (runningScene != SCENE_CITY) {
             VrWorld.nativePassthrough(com.prism.launcher.PrismSettings.getVrPassthrough())
+            roomShell?.tick()
         }
         // Phase 8: the anchor the runtime persisted is written down here, once it exists, and the
         // saved one is asked for again until the session can answer.
@@ -187,7 +190,9 @@ class VrActivity : Activity() {
         stageThemeKey = key
         if (first) return
         applyThemeRoom()
-        panels?.reopen()
+        // Phase 11: the Room's objects are pages too, and they bake their palette when built. A
+        // rebuild of the shell is the equivalent of the arc's reopen; the session and anchor stay.
+        if (roomShell != null) roomShell?.rebuild() else panels?.reopen()
         android.util.Log.i("PrismVR", "stage theme is now ${theme.name} (${theme.vr?.controls ?: "flat"} controls)")
     }
 
@@ -196,10 +201,14 @@ class VrActivity : Activity() {
         val spec = activeThemeVr()
         runCatching { VrWorld.nativeRoomMood(com.prism.launcher.theme.VrRoomMoods.mood(spec)) }
         // Phase 9's material, resolved here rather than in C++ so a theme edit or a new finish never
-        // needs a native rebuild: the finish fills in what the theme left out, and a theme with no
-        // `vr` block gets the neutral card stock it had before Phase 9.
+        // needs a native rebuild: the finish fills in what the theme left out. A theme with no `vr`
+        // block sends zero thickness, which is the renderer's "no slab rim" answer -- the flat slate
+        // it had before Phase 9, rather than a card-stock slab the theme never asked for.
         val surface = spec?.material(com.prism.launcher.theme.VR_ROLE_SURFACE)
-            ?: com.prism.launcher.theme.VrMaterial()
+        if (surface == null) {
+            runCatching { VrWorld.nativePanelMaterial(0f, 0.16f, 0.17f, 0.19f) }
+            return
+        }
         val finish = com.prism.launcher.theme.VrFinishes.of(surface.resolvedFinish)
         val mm = spec?.thickness?.get(com.prism.launcher.theme.VR_ROLE_SURFACE) ?: finish.thicknessMm
         val tint = surface.tint
@@ -211,6 +220,9 @@ class VrActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Phase 11's widget picker goes through the same host the phone uses; without listening,
+        // a placed widget draws once and then never receives an update.
+        runCatching { com.prism.launcher.widgets.PrismWidgetHost.startListening(this) }
 
         // A headset left on a desk drops the panel without this, and a dropped display mid-session
         // looks exactly like a renderer that stopped drawing.
@@ -269,11 +281,21 @@ class VrActivity : Activity() {
         // Phase 6: one arrangement per room, so the city does not inherit the room's windows.
         panels = VrPanels(this, if (scene == SCENE_CITY) "city" else "room")
 
-        // The pages themselves. Without this the arc is built but never filled: the renderer has no
-        // slots to draw, the pointer has nothing to hit, and the stage is a room with a floating
-        // keyboard in it. The list is the caller's (Settings can hand over its own), or the three
-        // defaults, and `open` publishes the array the pointer thread reads before it starts.
-        panels!!.open(slotsFromIntent())
+        // Phase 11: the Room is the launcher's home in the room scene. It is built from the real
+        // launcher pages (pinboard, drawer, halo, hotseat) rather than from a second copy of them.
+        // An explicit EXTRA_SLOTS is a caller asking for particular pages, so it keeps the arc.
+        val wantsRoom = scene != SCENE_CITY &&
+            intent?.hasExtra(EXTRA_SLOTS) != true &&
+            com.prism.launcher.PrismSettings.getVrRoomShell()
+        if (wantsRoom) {
+            roomShell = VrRoomShell(this, panels!!).also { it.open() }
+        } else {
+            // The pages themselves. Without this the arc is built but never filled: the renderer has
+            // no slots to draw, the pointer has nothing to hit, and the stage is a room with a
+            // floating keyboard in it. The list is the caller's, or the three defaults, and `open`
+            // publishes the array the pointer thread reads before it starts.
+            panels!!.open(slotsFromIntent())
+        }
 
         // Phase 4: the controllers operate the pages. Started with the stage and installed where the
         // controller's events land, so a press is a touch unless a stereoscopic display is in front
@@ -398,6 +420,19 @@ class VrActivity : Activity() {
         super.onPause()
     }
 
+    /**
+     * Phase 11: a widget bind or configure dialog finishes here.
+     *
+     * `WidgetPlacement` keeps the pending id and cell, so the board is refreshed only after the
+     * system has actually bound the provider.
+     */
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        com.prism.launcher.widgets.WidgetPlacement.onActivityResult(
+            this, requestCode, resultCode, data,
+        ) { roomShell?.refreshBoard() }
+    }
+
     override fun onDestroy() {
         stopping = true
         watcher?.interrupt()
@@ -411,8 +446,11 @@ class VrActivity : Activity() {
         pointer?.stop()
         pointer = null
         VrInput.stage = null
+        runCatching { com.prism.launcher.widgets.PrismWidgetHost.stopListening(this) }
         // Phase 6: the arrangement outlives the stage, so it is written before anything is torn down.
         panels?.remember()
+        roomShell?.close()
+        roomShell = null
         panels?.release()
         panels = null
         toolPanel?.close()

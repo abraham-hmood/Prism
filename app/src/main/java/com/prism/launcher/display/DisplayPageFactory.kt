@@ -156,6 +156,10 @@ object DisplayPageFactory {
             SlotAssignment.TaskManager -> com.prism.launcher.taskmanager.TaskManagerPageView(context)
             SlotAssignment.Wallpaper -> com.prism.launcher.wallpaper.WallpaperPageView(context)
             SlotAssignment.Circuits -> com.prism.launcher.circuits.CircuitPageView(context)
+            // The body tracker takes a plain Context as well: a headset panel and a television see
+            // the same trusted-device list, and a display can act as the viewer for a phone's
+            // camera without owning one.
+            SlotAssignment.BodyTracker -> com.prism.launcher.body.BodyTrackerPageView(context)
 
             // The social surface is the one page whose constructor requires the launcher itself.
             SlotAssignment.NebulaSocial ->

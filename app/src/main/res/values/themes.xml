@@ -26,6 +26,24 @@
         <item name="popupMenuStyle">@style/Prism.PopupMenu</item>
     </style>
 
+    <!--
+      The VR stage's own window. It must be a Material theme and not android:Theme.Black: the Room's
+      pages are the launcher's pages, and a page such as the app drawer inflates a MaterialCardView,
+      which throws "requires your app theme to be Theme.MaterialComponents" on a plain platform
+      theme, after the first frames, when the panels are built. Kept opaque black so the runtime's
+      own passthrough is never composited behind the stage by the window. (No double hyphens in
+      this comment: XML forbids them.)
+    -->
+    <style name="Theme.Prism.Vr" parent="Theme.PrismLauncher">
+        <item name="android:windowIsTranslucent">false</item>
+        <item name="android:windowShowWallpaper">false</item>
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:colorBackgroundCacheHint">@null</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowBlurBehindEnabled">false</item>
+    </style>
+
     <!-- A window that only exists to host a system dialog: the screen-capture consent prompt. -->
     <style name="Theme.Prism.Transparent" parent="Theme.PrismSettings">
         <item name="android:windowIsTranslucent">true</item>

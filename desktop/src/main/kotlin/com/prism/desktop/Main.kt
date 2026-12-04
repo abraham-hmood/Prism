@@ -192,6 +192,12 @@ fun main(args: Array<String>) {
         return
     }
 
+    // "STAY ON FOREVER" IS RE-ARMED BY WHOEVER STARTS. The switch also registers Prism at login,
+    // so after a reboot this is the line that takes the hold again without anybody opening
+    // Settings. Only the windowed run does it: a console command should not leave a login item or
+    // a wake hold behind.
+    if (guiRun) com.prism.desktop.DesktopStayAwake.sync()
+
     // THEMES. Same store and same JSON files as the phone build, rooted in this machine's data
     // directory. Installed before any UI reads a palette, and before a theme can be applied.
     com.prism.launcher.theme.PrismThemes.install(

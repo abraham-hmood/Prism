@@ -26,6 +26,14 @@ class DesktopGridAdapter(
     private val onShowMenu: ((DrawerAppEntry, View, () -> Boolean) -> Boolean)? = null,
     /** Opens a web shortcut's address in the Browser page. */
     private val onLaunchWeb: (String) -> Unit = {},
+    /**
+     * Phase 11: the Room takes the long-press drag itself.
+     *
+     * A panel is a `VirtualDisplay`, so Android's drag cannot follow a card out of it. Returning
+     * true means the host has started a Room carry; the page gets no system drag, and the pointer
+     * cancels its touch stream on the next poll. Null keeps every phone path exactly as it was.
+     */
+    private val onCarryRequested: ((Int, DesktopItem) -> Boolean)? = null,
 ) : RecyclerView.Adapter<DesktopGridAdapter.VH>() {
 
     private val packageManager: PackageManager = context.packageManager
@@ -220,7 +228,9 @@ class DesktopGridAdapter(
      * desktop without a menu) must produce exactly the same clip, shadow and source marker.
      */
     private fun startItemDrag(holder: VH, item: DesktopItem): Boolean {
-        dragSourceIndex = holder.bindingAdapterPosition
+        val index = holder.bindingAdapterPosition
+        if (onCarryRequested?.invoke(index, item) == true) return true
+        dragSourceIndex = index
         onDragStarted()
         val clip = ClipData.newPlainText("prism_desktop_item", item.serialize())
         val shadow = View.DragShadowBuilder(holder.binding.icon)

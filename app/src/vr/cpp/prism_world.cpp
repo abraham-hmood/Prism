@@ -1315,7 +1315,9 @@ void drawWorld(const float *vp, const float *eye) {
 // `depth` attribute always meant, and the thing a flat theme simply has less of.
 
 static std::mutex gMaterialMutex;
-static float gPanelThicknessM = 0.0015f;
+// Zero means "this theme described no material": the page keeps its neutral matte and no slab rim
+// is drawn at all. That is the flat-theme path (Phase 9), not a 0 mm sheet of card stock.
+static float gPanelThicknessM = 0.0f;
 static float gPanelTint[3] = {0.16f, 0.17f, 0.19f};
 
 /** Phase 9: the theme's surface role, in metres and linear RGB. Called when the theme changes. */
@@ -1337,6 +1339,7 @@ void setPanelMaterial(float thicknessM, float tintR, float tintG, float tintB) {
  * from the front, a real border from the side.
  */
 static void drawSlabRim(const Mat4 &matte, GLint uModel, GLint uSolid, GLint uTint) {
+    if (gPanelThicknessM <= 0.0f) return;
     const float depth = 0.02f + gPanelThicknessM;
     const float rx = matte.m[0], ry = matte.m[1], rz = matte.m[2];
     const float ux = matte.m[4], uy = matte.m[5], uz = matte.m[6];
@@ -1371,6 +1374,107 @@ static void drawSlabRim(const Mat4 &matte, GLint uModel, GLint uSolid, GLint uTi
                     gPanelTint[2] * face.shade);
         glUniformMatrix4fv(uModel, 1, GL_FALSE, box.m);
         glDrawArrays(GL_TRIANGLES, 0, 6);
+    }
+}
+
+/**
+ * Phase 11: an opaque box in a panel's own basis.
+ *
+ * The furniture is built around the same model matrix the object's page uses, so a moved pinboard
+ * takes its frame with it and a resized shelf takes its brackets. `sx`, `sy` and `sz` are fractions
+ * of the panel's width, height and a metre of depth; the tint is the theme's surface, shaded per
+ * face so a flat panel still has a near edge and a far edge.
+ */
+static void drawSolidFace(
+    const Mat4 &face, GLint uModel, GLint uSolid, GLint uTint, GLint uSt,
+    float r, float g, float b
+) {
+    static const float identity[16] = {
+        1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
+    };
+    glUniform1f(uSolid, 1.0f);
+    glUniform3f(uTint, r, g, b);
+    glUniformMatrix4fv(uModel, 1, GL_FALSE, face.m);
+    glUniformMatrix4fv(uSt, 1, GL_FALSE, identity);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+}
+
+static void drawSolidBox(
+    const Mat4 &base, float cx, float cy, float cz,
+    float sx, float sy, float sz, float r, float g, float b,
+    GLint uModel, GLint uSolid, GLint uTint, GLint uSt
+) {
+    const float ax[3] = {base.m[0], base.m[1], base.m[2]};
+    const float ay[3] = {base.m[4], base.m[5], base.m[6]};
+    const float az[3] = {base.m[8], base.m[9], base.m[10]};
+    const float tx = base.m[12] + ax[0] * cx + ay[0] * cy + az[0] * cz;
+    const float ty = base.m[13] + ax[1] * cx + ay[1] * cy + az[1] * cz;
+    const float tz = base.m[14] + ax[2] * cx + ay[2] * cy + az[2] * cz;
+
+    Mat4 face{};
+    // Front and back: the page's own width and height, offset along its normal.
+    for (int side = 0; side < 2; ++side) {
+        const float z = (side == 0 ? 0.5f : -0.5f) * sz;
+        face.m[0] = ax[0] * sx; face.m[1] = ax[1] * sx; face.m[2] = ax[2] * sx;
+        face.m[4] = ay[0] * sy; face.m[5] = ay[1] * sy; face.m[6] = ay[2] * sy;
+        face.m[12] = tx + az[0] * z; face.m[13] = ty + az[1] * z; face.m[14] = tz + az[2] * z;
+        face.m[15] = 1.0f;
+        const float shade = side == 0 ? 1.0f : 0.46f;
+        drawSolidFace(face, uModel, uSolid, uTint, uSt, r * shade, g * shade, b * shade);
+    }
+    // Top and bottom.
+    for (int side = 0; side < 2; ++side) {
+        const float y = (side == 0 ? 0.5f : -0.5f) * sy;
+        face = Mat4{};
+        face.m[0] = ax[0] * sx; face.m[1] = ax[1] * sx; face.m[2] = ax[2] * sx;
+        face.m[4] = az[0] * sz; face.m[5] = az[1] * sz; face.m[6] = az[2] * sz;
+        face.m[12] = tx + ay[0] * y; face.m[13] = ty + ay[1] * y; face.m[14] = tz + ay[2] * y;
+        face.m[15] = 1.0f;
+        const float shade = side == 0 ? 1.24f : 0.52f;
+        drawSolidFace(face, uModel, uSolid, uTint, uSt, r * shade, g * shade, b * shade);
+    }
+    // Left and right.
+    for (int side = 0; side < 2; ++side) {
+        const float x = (side == 0 ? 0.5f : -0.5f) * sx;
+        face = Mat4{};
+        face.m[0] = az[0] * sz; face.m[1] = az[1] * sz; face.m[2] = az[2] * sz;
+        face.m[4] = ay[0] * sy; face.m[5] = ay[1] * sy; face.m[6] = ay[2] * sy;
+        face.m[12] = tx + ax[0] * x; face.m[13] = ty + ax[1] * x; face.m[14] = tz + ax[2] * x;
+        face.m[15] = 1.0f;
+        const float shade = 0.78f;
+        drawSolidFace(face, uModel, uSolid, uTint, uSt, r * shade, g * shade, b * shade);
+    }
+}
+
+/** Phase 11: the physical things the Room's pages stand in. */
+static void drawRoomFurniture(const Mat4 &m, const char *kind, GLint uModel, GLint uSolid, GLint uTint, GLint uSt) {
+    const float woodR = 0.085f + gPanelTint[0] * 0.45f;
+    const float woodG = 0.075f + gPanelTint[1] * 0.45f;
+    const float woodB = 0.060f + gPanelTint[2] * 0.45f;
+    const std::string k(kind ? kind : "");
+    if (k == "room-pinboard") {
+        // A backing board, and a rail on each edge: the page is pinned to it, not floating on it.
+        drawSolidBox(m, 0, 0, -0.055f, 1.06f, 1.04f, 0.08f, woodR, woodG, woodB, uModel, uSolid, uTint, uSt);
+        drawSolidBox(m, 0, 0.515f, 0.015f, 1.08f, 0.030f, 0.06f, woodR * 1.25f, woodG * 1.25f, woodB * 1.25f, uModel, uSolid, uTint, uSt);
+        drawSolidBox(m, 0, -0.515f, 0.015f, 1.08f, 0.030f, 0.06f, woodR * 0.75f, woodG * 0.75f, woodB * 0.75f, uModel, uSolid, uTint, uSt);
+        drawSolidBox(m, -0.515f, 0, 0.015f, 0.030f, 1.04f, 0.06f, woodR, woodG, woodB, uModel, uSolid, uTint, uSt);
+        drawSolidBox(m, 0.515f, 0, 0.015f, 0.030f, 1.04f, 0.06f, woodR, woodG, woodB, uModel, uSolid, uTint, uSt);
+    } else if (k == "room-tray") {
+        drawSolidBox(m, 0, -0.54f, 0.02f, 1.05f, 0.035f, 0.20f, woodR, woodG, woodB, uModel, uSolid, uTint, uSt);
+        drawSolidBox(m, -0.46f, -1.85f, 0, 0.030f, 3.45f, 0.10f, woodR * 0.8f, woodG * 0.8f, woodB * 0.8f, uModel, uSolid, uTint, uSt);
+        drawSolidBox(m, 0.46f, -1.85f, 0, 0.030f, 3.45f, 0.10f, woodR * 0.8f, woodG * 0.8f, woodB * 0.8f, uModel, uSolid, uTint, uSt);
+    } else if (k == "room-shelf") {
+        drawSolidBox(m, 0, 0, -0.045f, 1.08f, 1.02f, 0.07f, woodR, woodG, woodB, uModel, uSolid, uTint, uSt);
+        drawSolidBox(m, -0.49f, 0, 0.02f, 0.030f, 1.02f, 0.07f, woodR * 1.15f, woodG * 1.15f, woodB * 1.15f, uModel, uSolid, uTint, uSt);
+        drawSolidBox(m, 0.49f, 0, 0.02f, 0.030f, 1.02f, 0.07f, woodR * 1.15f, woodG * 1.15f, woodB * 1.15f, uModel, uSolid, uTint, uSt);
+        drawSolidBox(m, 0, 0.49f, 0.02f, 1.02f, 0.030f, 0.07f, woodR * 1.2f, woodG * 1.2f, woodB * 1.2f, uModel, uSolid, uTint, uSt);
+    } else if (k == "room-bin") {
+        // The bin stands on the floor rather than hanging in the air.
+        drawSolidBox(m, 0, -1.16f, 0, 0.10f, 1.44f, 0.10f, woodR * 0.9f, woodG * 0.9f, woodB * 0.9f, uModel, uSolid, uTint, uSt);
+        drawSolidBox(m, 0, -1.88f, 0, 0.55f, 0.06f, 0.32f, woodR, woodG, woodB, uModel, uSolid, uTint, uSt);
+    } else if (k == "room-halo") {
+        drawSolidBox(m, 0, -0.60f, 0, 0.040f, 0.20f, 0.08f, woodR * 0.8f, woodG * 0.8f, woodB * 0.8f, uModel, uSolid, uTint, uSt);
+        drawSolidBox(m, 0, -0.86f, 0, 0.055f, 1.22f, 0.055f, woodR * 0.8f, woodG * 0.8f, woodB * 0.8f, uModel, uSolid, uTint, uSt);
     }
 }
 
@@ -1443,6 +1547,24 @@ void drawPanels(const float *vp, const float *eye) {
         glUniformMatrix4fv(uSt, 1, GL_FALSE, panel->stMatrix);
         glBindTexture(GL_TEXTURE_EXTERNAL_OES, panel->texture);
         glDrawArrays(GL_TRIANGLES, 0, 6);
+    }
+
+    // Phase 11: the furniture around the Room's pages. Drawn after the pages so its front rails
+    // pass in front of the matte, and with depth test still on so a moved object takes its frame
+    // with it and occludes correctly.
+    glDisable(GL_CULL_FACE);
+    const GLint fModel = glGetUniformLocation(gPanelProgram, "uModel");
+    const GLint fSolid = glGetUniformLocation(gPanelProgram, "uSolid");
+    const GLint fTint = glGetUniformLocation(gPanelProgram, "uTint");
+    const GLint fSt = glGetUniformLocation(gPanelProgram, "uSt");
+    for (int i = 0; i < total; ++i) {
+        Panel *panel = gPanels[i];
+        if (!panel->visible) continue;
+        const std::string key = panel->key;
+        if (key != "room-pinboard" && key != "room-tray" && key != "room-shelf" &&
+            key != "room-bin" && key != "room-halo") continue;
+        drawRoomFurniture(panelModel(panel, i, total), panel->key.c_str(),
+                          fModel, fSolid, fTint, fSt);
     }
     glBindTexture(GL_TEXTURE_EXTERNAL_OES, 0);
     glDisableVertexAttribArray(0);

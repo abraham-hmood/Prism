@@ -372,6 +372,32 @@ object SettingsCatalog {
     private fun display() = Section(
         "Display",
         listOf(
+            // THE STAY-ON SWITCH. Under Other, with the display settings, because it is about this
+            // device's own power state rather than about any one page. The phone and the headset
+            // hold it with a foreground service Android starts again at boot; a computer holds it
+            // while Prism runs, and the switch also puts Prism back at login so it survives a
+            // restart there too. Only the value is stored here: each host acts on it.
+            Switch(
+                "Stay on forever",
+                "Keep this device awake, with its screen lit, until you turn this off. The " +
+                    "background service starts again by itself when the device is rebooted.",
+                get = { PrismSettings.getStayAwake() },
+                set = { PrismSettings.setStayAwake(it) },
+            ),
+            // WHERE THE EMULATED SUIT GOES. The bridge already speaks to a receiver on this
+            // machine and on the network without any configuration; this is for one that is
+            // neither, or that listens on a port of its own. It is not an app-by-app list: a row
+            // here names an address and a protocol, and any program on the other end works.
+            Text(
+                "Suit receivers",
+                "Extra apps to send the tracked body to. One host:port per entry, separated by " +
+                    "commas or new lines. Start an entry with slime://, vmc:// or vrchat:// to pick " +
+                    "the protocol; a bare host:port is VMC. SlimeVR and broadcast addresses are " +
+                    "always included, so this can be left empty.",
+                get = { PrismSettings.getSuitReceivers() },
+                set = { PrismSettings.setSuitReceivers(it) },
+                multiline = true,
+            ),
             // The Other section's one interface-wide choice. It is a display question before it
             // is a launcher question -- how much of the screen a page is allowed to use -- and it
             // is the same switch on both builds.

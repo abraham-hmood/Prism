@@ -134,6 +134,15 @@ sealed class SlotAssignment {
     /** An endless breadboard with a component catalogue, meter, and programmable parts. */
     data object Circuits : SlotAssignment()
 
+    /**
+     * A trusted device's camera or VR controllers tracking a whole body, streamed over the mesh.
+     *
+     * A page of its own rather than a panel in Maps or Mouse: it needs a meshnet and a trusted
+     * device on it before it does anything, so offering it to a new user would be a page that only
+     * explains why it is empty.
+     */
+    data object BodyTracker : SlotAssignment()
+
     fun serialize(): String = when (this) {
         is Default -> "default"
         is Browser -> "browser"
@@ -180,6 +189,7 @@ sealed class SlotAssignment {
         is TaskManager -> "task_manager"
         is Wallpaper -> "wallpaper"
         is Circuits -> "circuits"
+        is BodyTracker -> "body_tracker"
         is Custom -> "custom|$packageName|$viewClassName"
     }
 
@@ -230,6 +240,7 @@ sealed class SlotAssignment {
             if (raw == "task_manager") return TaskManager
             if (raw == "wallpaper") return Wallpaper
             if (raw == "circuits") return Circuits
+            if (raw == "body_tracker") return BodyTracker
             val parts = raw.split("|")
             if (parts.size == 3 && parts[0] == "custom") {
                 return Custom(parts[1], parts[2])

@@ -115,6 +115,15 @@ object WriterIme {
      * the caller should tell the user that the picker was opened instead.
      */
     fun enable(context: Context): Boolean {
+        // A Prism page is a window on Prism's own VirtualDisplay, so Android's keyboard window can
+        // never appear over one. On a headset "enable Prism Writer" therefore means Prism Writer's
+        // own keyboard panel -- the same multi-finger key surface -- not the system IME. Selecting
+        // the IME here used to switch the flat keyboard on and leave the room with nothing to type on.
+        if (onHeadset(context)) {
+            PrismSettings.setWriterBubble(true)
+            PrismLogger.logInfo(TAG, "headset: the in-room Writer keyboard is on")
+            return true
+        }
         if (isActive(context)) return true
         // Whatever the system decides, the switch means "I want Prism Writer now", so the VR bubble
         // is turned on too. The two are independent: the IME is what the system raises, and the
@@ -190,6 +199,13 @@ object WriterIme {
      * no longer the active keyboard.
      */
     fun disable(context: Context): Boolean {
+        // On a headset the switch is the in-room keyboard and nothing else, so turning it off must
+        // not also rewrite which keyboard the system would use on the headset's flat display.
+        if (onHeadset(context)) {
+            PrismSettings.setWriterBubble(false)
+            PrismLogger.logInfo(TAG, "headset: the in-room Writer keyboard is off")
+            return true
+        }
         // Off means off everywhere: the bubble goes with the switch, whatever the system then does.
         runCatching { PrismSettings.setWriterBubble(false) }
         val id = component(context)

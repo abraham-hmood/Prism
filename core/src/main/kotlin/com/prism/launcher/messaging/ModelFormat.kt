@@ -134,7 +134,55 @@ object ModelFormat {
      * A GGUF with neither is UNKNOWN and the caller keeps its old answer, rather than this
      * guessing at a file it does not recognise.
      */
-    enum class GgufFamily { DIFFUSION, TEXT, UNKNOWN }
+    enum class GgufFamily { DIFFUSION, VIDEO, TEXT, UNKNOWN }
+
+    /**
+     * The metadata key every GGUF that carries an architecture writes.
+     *
+     * llama.cpp and the diffusion converters both use it, and its VALUE is the only reliable way to
+     * tell a clip transformer from a still-image checkpoint: a Wan GGUF names its tensors
+     * `model.diffusion_model.*` exactly like an SD checkpoint does, so tensor names alone file a
+     * video model as an image model -- which is what left a downloaded LTX transformer registered as
+     * text and unusable by VideoCraft.
+     */
+    private const val ARCH_KEY_NAME = "general.architecture"
+
+    private val ARCH_KEY = ARCH_KEY_NAME.toByteArray(Charsets.ISO_8859_1)
+
+    /** Architectures that draw clips. Prefixes because converters spell them several ways. */
+    private fun isVideoArchitecture(architecture: String): Boolean {
+        val arch = architecture.lowercase()
+        return arch.startsWith("ltx") ||
+            arch.startsWith("wan") ||
+            arch.startsWith("lingbot") ||
+            arch.startsWith("cogvideo") ||
+            arch.startsWith("mochi") ||
+            arch.contains("hunyuanvideo") ||
+            arch.contains("hunyuan_video") ||
+            arch.contains("animatediff")
+    }
+
+    /** The `general.architecture` value, or null when the header does not carry one. */
+    private fun architectureOf(bytes: ByteArray): String? {
+        val at = indexOf(bytes, ARCH_KEY)
+        if (at < 0) return null
+        // Key string, then the value's four-byte type (8 = string), then its length. GGUF v3 packs
+        // that length as eight bytes and v2 as four, so both are tried rather than reading the
+        // version out of the header as well.
+        val valueAt = at + ARCH_KEY.size + 4
+        return stringAt(bytes, valueAt, 8) ?: stringAt(bytes, valueAt, 4)
+    }
+
+    /** A length-prefixed ASCII string, or null when the bytes are not one. */
+    private fun stringAt(bytes: ByteArray, at: Int, size: Int): String? {
+        if (at + size > bytes.size) return null
+        var length = 0L
+        for (i in 0 until size) length = length or ((bytes[at + i].toLong() and 0xFF) shl (8 * i))
+        val start = at + size
+        if (length <= 0L || length > 64L || start + length > bytes.size) return null
+        val value = String(bytes, start, length.toInt(), Charsets.ISO_8859_1)
+        return value.takeIf { text -> text.all { it.code in 32..126 } }
+    }
 
     /** Tensor-name prefixes that only a diffusion checkpoint has. */
     private val DIFFUSION_MARKERS = listOf(
@@ -162,11 +210,21 @@ object ModelFormat {
                 // Latin-1 because the body is binary: this asks whether a name is present, and
                 // any byte-per-char decoding answers that without failing on invalid UTF-8.
                 val text = String(bytes, Charsets.ISO_8859_1)
+                val architecture = architectureOf(bytes)
+                // VIDEO BEFORE DIFFUSION: a Wan or HunyuanVideo transformer carries the same
+                // diffusion markers an SD checkpoint does, so the marker test alone would file it
+                // as an image model.
+                if (architecture != null && isVideoArchitecture(architecture)) {
+                    return@use GgufFamily.VIDEO
+                }
                 val diffusion = text.contains("stable-diffusion") ||
                     DIFFUSION_MARKERS.any { text.contains(it) }
                 when {
                     diffusion -> GgufFamily.DIFFUSION
-                    text.contains("general.architecture") -> GgufFamily.TEXT
+                    // The key itself is enough for TEXT: its value is only needed to tell a
+                    // clip transformer from a language model, and a header this scan cannot
+                    // read past is still a model that declares an architecture.
+                    architecture != null || text.contains(ARCH_KEY_NAME) -> GgufFamily.TEXT
                     else -> GgufFamily.UNKNOWN
                 }
             }

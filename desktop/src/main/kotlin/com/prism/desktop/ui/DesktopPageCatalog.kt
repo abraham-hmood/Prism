@@ -77,6 +77,7 @@ object DesktopPageCatalog {
         DesktopPageEntry(SlotAssignment.AppStore, "App Store", Icons.Filled.Storefront, PageId.APP_STORE),
         DesktopPageEntry(SlotAssignment.TaskManager, "Task Manager", Icons.Filled.Build, PageId.TASK_MANAGER),
         DesktopPageEntry(SlotAssignment.Circuits, "Circuits", Icons.Filled.Memory, PageId.CIRCUITS),
+        DesktopPageEntry(SlotAssignment.BodyTracker, "Body tracker", Icons.Filled.Accessibility, PageId.BODY_TRACKER),
     )
 
     fun all(): List<DesktopPageEntry> = builtIns

@@ -135,6 +135,22 @@ object VrWorld {
 
     @JvmStatic external fun nativePointer(hand: Int, out: FloatArray): Boolean
 
+    /**
+     * The headset pose, for body tracking: seven floats, the head centre then a quaternion.
+     *
+     * The same space the panels are placed in, so a skeleton built from it lines up with everything
+     * the user can see. False until tracking is live.
+     */
+    @JvmStatic external fun nativeHeadPose(out: FloatArray): Boolean
+
+    /**
+     * A controller's full pose: seven floats, position then quaternion. 0 is right and 1 is left.
+     *
+     * The orientation is the part the pointer ray cannot carry, and it is the part a controller
+     * strapped to a calf needs: the shin's direction is the controller's own up axis.
+     */
+    @JvmStatic external fun nativeControllerPose(hand: Int, out: FloatArray): Boolean
+
     @JvmStatic external fun nativePanelHit(
         ox: Float, oy: Float, oz: Float,
         dx: Float, dy: Float, dz: Float,

@@ -54,7 +54,23 @@ object PrismDialogFactory {
             root.addView(pb)
         }
 
-        if (customView != null) {
+        if (customView is android.widget.ListView) {
+            // A LIST IS NOT PUT IN A SCROLLVIEW. AbsListView measures one child under an unbounded
+            // measure, so wrapped in a ScrollView a menu of seven actions reported the height of a
+            // single row and the other six were reachable only by scrolling inside that one-row
+            // window, which is what made the Files menu look as if it had lost its actions. The
+            // list is given a height for its rows instead, capped so a long menu still scrolls as
+            // a whole.
+            val rows = (customView.adapter?.count ?: 0).coerceAtLeast(2)
+            val rowHeight = (64 * context.resources.displayMetrics.density).toInt()
+            val maxHeight = (context.resources.displayMetrics.heightPixels * 0.62f).toInt()
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (rows * rowHeight).coerceAtMost(maxHeight),
+            )
+            lp.topMargin = (16 * context.resources.displayMetrics.density).toInt()
+            root.addView(customView, lp)
+        } else if (customView != null) {
             // EVERY CUSTOM DIALOG SCROLLS. The Add Cloud Model form is taller than the space a
             // phone leaves for a dialog once the keyboard is open; without a bounded scroll
             // container its fields ended up under the IME and the user typed blind. ScrollView

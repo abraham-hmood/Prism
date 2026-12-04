@@ -26,6 +26,7 @@ import com.prism.launcher.messaging.MeshModels
 import com.prism.launcher.messaging.GgufInferenceService
 import com.prism.launcher.messaging.ModelDiscoveryService
 import com.prism.launcher.messaging.ModelRegistry
+import com.prism.launcher.models.TestTimeTraining
 import com.prism.launcher.messaging.OllamaDiscoveryService
 import com.prism.launcher.messaging.OllamaGgufDownloads
 import com.prism.launcher.videocraft.VideoCraftModels
@@ -220,8 +221,11 @@ fun ModelsPage() {
      * much less legibly than it does here.
      */
     fun import(file: File, type: String, preferredName: String? = null) {
+        // THE TAG DECIDES THE FAMILY, so a model reaches the engine that can open it. Music is a
+        // tag rather than a type: the audio-generation family is what plays it.
+        val family = if (type == IMPORT_TAG_MUSIC) PrismSettings.MODEL_TYPE_AUDIO_GEN else type
         // Video is the one family whose import can be a directory, for safetensors pipelines.
-        val folderOk = type == PrismSettings.MODEL_TYPE_VIDEO && file.isDirectory
+        val folderOk = family == PrismSettings.MODEL_TYPE_VIDEO && file.isDirectory
         if (!file.isFile && !folderOk) {
             status = "${file.name} is not a file"
             return
@@ -230,10 +234,16 @@ fun ModelsPage() {
             PrismSettings.ImportedModel(
                 path = file.absolutePath,
                 displayName = preferredName ?: file.nameWithoutExtension,
-                type = type,
+                type = family,
             )
         )
-        status = "Imported ${file.name} as ${typeLabel(type)}"
+        // A clip model that is only one of its parts says so at import, rather than at Create.
+        val note = if (family == PrismSettings.MODEL_TYPE_VIDEO) {
+            com.prism.launcher.video.VideoBundle.problem(file.absolutePath)
+                ?.let { " It $it" }
+                .orEmpty()
+        } else ""
+        status = "Imported ${file.name} as ${typeLabel(type)}$note"
         reload()
     }
 
@@ -649,6 +659,7 @@ fun ModelsPage() {
                             "Text" to PrismSettings.MODEL_TYPE_TEXT,
                             "Image" to PrismSettings.MODEL_TYPE_IMAGE,
                             "Audio gen" to PrismSettings.MODEL_TYPE_AUDIO_GEN,
+                            "Music" to IMPORT_TAG_MUSIC,
                             "Frames" to PrismSettings.MODEL_TYPE_INTERPOLATION,
                             "Video" to PrismSettings.MODEL_TYPE_VIDEO,
                             "Speech" to PrismSettings.MODEL_TYPE_AUDIO,
@@ -679,14 +690,17 @@ fun ModelsPage() {
                 }
             }
             SectionFooter(
-                "Image, audio, frame interpolation and video models can be imported here, as " +
-                    "GGUF, safetensors, ONNX or a MediaPipe .task bundle. The file is registered " +
-                    "under the family you picked \u2014 text generation reads GGUF, image generation " +
-                    "reads GGUF or safetensors, and a video model may be a GGUF file or a " +
-                    "safetensors FOLDER holding its encoder, decoder and shards. Choosing Video " +
-                    "makes VideoCraft skip the image, interpolation, audio and speech families " +
-                    "entirely and render every shot with the clip model. A format an engine cannot " +
-                    "open is stored and flagged rather than silently activated."
+                "Image, audio, frame interpolation, video, music and speech models can be " +
+                    "imported here, as GGUF, safetensors, ONNX or a MediaPipe .task bundle. The file " +
+                    "is registered under the tag you picked \u2014 text generation reads GGUF, image " +
+                    "generation reads GGUF or safetensors, Music is the audio-generation family, " +
+                    "and a video model is a FOLDER (or one transformer with its parts beside it): " +
+                    "the clip transformer plus the VAE (vae.safetensors) and text encoder " +
+                    "(t5xxl.gguf or llm.gguf) it was published with. Import names any part that is " +
+                    "missing. Choosing Video makes VideoCraft skip the image, interpolation, audio " +
+                    "and speech families entirely and render every shot with the clip model. A " +
+                    "format an engine cannot open is stored and flagged rather than silently " +
+                    "activated."
             )
 
             status?.let {
@@ -754,11 +768,18 @@ fun ModelsPage() {
                     Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    // THE TAGS ARE THE MODEL FAMILIES, so a download is filed under the family it
+                    // was found for rather than by its extension. Video, Music and Speech were
+                    // missing: a clip model and a voice model could only be found by leaving the
+                    // filter on All.
                     listOf(
                         "Text" to "text",
                         "Image" to "generative",
                         "Audio" to "audio",
                         "Interpolation" to "interpolation",
+                        "Video" to "video",
+                        "Music" to "music",
+                        "Speech" to "speech",
                         "All" to "all",
                     ).forEach { (label, category) ->
                         OutlinedButton(
@@ -789,7 +810,10 @@ fun ModelsPage() {
                                     withContext(Dispatchers.IO) {
                                         val term = if (query.isBlank()) {
                                             when (storeCategory) {
-                                                "audio" -> "text to speech onnx"
+                                                "audio" -> "audio generation onnx"
+                                                "music" -> "music generation"
+                                                "speech" -> "text to speech onnx"
+                                                "video" -> "text to video"
                                                 "interpolation" -> "frame interpolation onnx"
                                                 "generative" -> "stable diffusion"
                                                 "text" -> "gguf"
@@ -855,6 +879,14 @@ fun ModelsPage() {
                         when (storeCategory) {
                             "audio" -> "Search HuggingFace and GitHub for audio models. ONNX and " +
                                 "safetensors exports can be imported into the audio family."
+                            "music" -> "Search for music and ambience generators. A download is " +
+                                "filed as an audio-generation model, which is what MusicCraft and " +
+                                "VideoCraft's score play."
+                            "speech" -> "Search for text-to-speech models. A download is filed as " +
+                                "a speech model and becomes VideoCraft's voice."
+                            "video" -> "Search for clip models. A transformer alone is not enough: " +
+                                "its VAE and text encoder belong in the same folder, and the " +
+                                "Models page names any part that is missing."
                             "interpolation" -> "Search for frame interpolation models. ONNX RIFE-style " +
                                 "exports work with Prism Flow as the fallback."
                             "generative" -> "Search HuggingFace and GitHub for image models. " +
@@ -983,10 +1015,20 @@ private fun InstalledModelRow(
 ) {
     val colors = LocalPrismColors.current
     val exists = File(model.path).exists()
+    var menuOpen by remember { mutableStateOf(false) }
+    var ttt by remember(model.path) { mutableStateOf(TestTimeTraining.isEnabled(model.path)) }
+    val supportsTtt = remember(model.path) { GgufInferenceService.isGgufFile(model.path) }
+    val tttDetail = remember(model.path, ttt) {
+        if (!supportsTtt) ""
+        else if (ttt) TestTimeTraining.status(model.path).note
+        else "Freeze this model and learn with a low-rank LoRA adapter"
+    }
+    Box {
     Row(
         Modifier.fillMaxWidth()
             // ALWAYS ONACTIVATE. A row whose file has moved still has to answer the click: activate
             // reports the missing path, where a do-nothing click looked like a broken page.
+            .rightClickable { menuOpen = true }
             .clickableRow(onActivate)
             .padding(horizontal = 16.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1026,6 +1068,43 @@ private fun InstalledModelRow(
             tint = colors.faint,
             modifier = Modifier.size(15.dp).clickableRow(onDelete),
         )
+    }
+
+        // The same context menu the phone opens on a long press, on the button a mouse has.
+        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            DropdownMenuItem(
+                text = { Text("Set active") },
+                onClick = {
+                    menuOpen = false
+                    onActivate()
+                },
+            )
+            if (supportsTtt) {
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text("Test Time Training")
+                            Text(tttDetail, fontSize = 10.sp, color = colors.faint)
+                        }
+                    },
+                    leadingIcon = {
+                        Checkbox(checked = ttt, onCheckedChange = null)
+                    },
+                    onClick = {
+                        val next = !ttt
+                        if (TestTimeTraining.setEnabled(model.path, next)) ttt = next
+                        menuOpen = false
+                    },
+                )
+            }
+            DropdownMenuItem(
+                text = { Text("Remove") },
+                onClick = {
+                    menuOpen = false
+                    onDelete()
+                },
+            )
+        }
     }
 }
 
@@ -1073,6 +1152,7 @@ private fun MediaModelRow(entry: VideoCraftModels.Entry) {
 private fun typeLabel(type: String): String = when (type) {
     PrismSettings.MODEL_TYPE_IMAGE -> "Image"
     PrismSettings.MODEL_TYPE_AUDIO_GEN -> "Audio"
+    IMPORT_TAG_MUSIC -> "Music"
     PrismSettings.MODEL_TYPE_INTERPOLATION -> "Frames"
     PrismSettings.MODEL_TYPE_VIDEO -> "Video"
     PrismSettings.MODEL_TYPE_AUDIO -> "Speech"
@@ -1083,10 +1163,21 @@ private fun storeType(category: String): String? = when (category) {
     "text" -> PrismSettings.MODEL_TYPE_TEXT
     "generative" -> PrismSettings.MODEL_TYPE_IMAGE
     "audio" -> PrismSettings.MODEL_TYPE_AUDIO_GEN
+    "music" -> PrismSettings.MODEL_TYPE_AUDIO_GEN
+    "speech" -> PrismSettings.MODEL_TYPE_AUDIO
     "interpolation" -> PrismSettings.MODEL_TYPE_INTERPOLATION
     "video" -> PrismSettings.MODEL_TYPE_VIDEO
     else -> null
 }
+
+/**
+ * The importer's Music chip.
+ *
+ * Not a model TYPE: a music generator is the audio-generation family, the one MusicCraft and
+ * VideoCraft's score already read. It is a separate CHIP because the user is choosing what kind of
+ * model this is, and "Audio gen" describes the family rather than the job.
+ */
+private const val IMPORT_TAG_MUSIC = "music"
 
 @Composable
 private fun TypePill(type: String) {

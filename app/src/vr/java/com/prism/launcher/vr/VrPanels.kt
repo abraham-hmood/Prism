@@ -45,6 +45,20 @@ import com.prism.launcher.display.DisplayPageFactory
  * alive, so a hidden page comes back exactly as it was left — its scroll position, its text, its
  * running work. The phase's "panels keep their state across hide and show" is that sentence.
  */
+/**
+ * Phase 11: a drag that belongs to the Room rather than to one page.
+ *
+ * Android's drag-and-drop cannot carry a clip across a `VirtualDisplay`, so a card lifted off the
+ * pinboard would end at the edge of its own page. The stage hands the gesture to this instead: the
+ * pointer keeps reading the ray, the Room reports which object it is over, and the drop is a normal
+ * store write on the source page.
+ */
+interface VrRoomDrag {
+    val active: Boolean
+    fun moveTo(panelKey: String?, u: Float, v: Float)
+    fun drop(panelKey: String?, u: Float, v: Float)
+}
+
 class VrPagePanel(
     val key: String,
     val slot: SlotAssignment,
@@ -53,6 +67,11 @@ class VrPagePanel(
     val heightPx: Int,
     /** How many panels the arc holds, so this one knows the distance the renderer will use. */
     val count: Int = 1,
+    /**
+     * Phase 11's door: a Room object builds its own page (a pinboard, a tray) rather than asking
+     * the display factory for a catalogue slot. Null keeps every existing panel exactly as it was.
+     */
+    private val buildPage: ((Activity, SlotAssignment, Int) -> View)? = null,
 ) {
     private var texture: Int = 0
     private var surfaceTexture: SurfaceTexture? = null
@@ -63,6 +82,9 @@ class VrPagePanel(
     private var presentation: Presentation? = null
     var page: View? = null
         private set
+
+    /** Phase 9: the theme's material around the page, so a press can dim the object itself. */
+    private var material: com.prism.launcher.theme.VrMaterialFrame? = null
 
     val aspect: Float get() = widthPx.toFloat() / heightPx
 
@@ -194,7 +216,7 @@ class VrPagePanel(
         com.prism.launcher.theme.AndroidThemeRenderer.vrPixelsPerMetre =
             renderWidth / metres[0].coerceAtLeast(0.05f)
         val view = try {
-            DisplayPageFactory.buildPage(activity, slot, index)
+            buildPage?.invoke(activity, slot, index) ?: DisplayPageFactory.buildPage(activity, slot, index)
         } finally {
             com.prism.launcher.theme.AndroidThemeRenderer.vrMaterials = false
             com.prism.launcher.theme.AndroidThemeRenderer.vrPixelsPerMetre = 0f
@@ -210,8 +232,10 @@ class VrPagePanel(
         com.prism.launcher.theme.VrWorkshopControls.skin(view, renderDensity / 25.4f, activeVrSpec())
         // Phase 9: the panel's own material, from the theme's `vr` block. A theme that never wrote
         // one gets the bare page, which is its flat slates answer rather than a missing feature.
+        val framed = materialFrame(activity, view, com.prism.launcher.theme.VR_ROLE_SURFACE, renderWidth / metres[0].coerceAtLeast(0.05f))
+        material = framed as? com.prism.launcher.theme.VrMaterialFrame
         holder.addView(
-            materialFrame(activity, view, com.prism.launcher.theme.VR_ROLE_SURFACE, renderWidth / metres[0].coerceAtLeast(0.05f)),
+            framed,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
         )
         presentation = object : Presentation(activity, virtual.display) {
@@ -236,6 +260,11 @@ class VrPagePanel(
                 if (composited) " (composited by the runtime)" else " (eye buffer, supersampled)",
         )
         return true
+    }
+
+    /** Phase 9: the material dims while the ray or fingertip is held against the panel. */
+    fun press(down: Boolean) {
+        material?.press(down)
     }
 
     /** Phase 6: minimise is hide-with-a-record, so the workspace can restore it minimised. */
@@ -338,6 +367,7 @@ class VrPagePanel(
         com.prism.launcher.theme.ThemeVrSounds.play(activeVrSpec(), com.prism.launcher.theme.VR_SOUND_CLOSE, 0.3f)
         VrWorld.nativePanelRelease(key)
         page = null
+        material = null
         texture = 0
     }
 }
@@ -463,6 +493,7 @@ class VrToolPanel(
                 setContentView(holder)
             }
         }.also { runCatching { it.show() }.onFailure { PrismLogger.logError("VrPanels", "could not show $key", it) } }
+        com.prism.launcher.theme.ThemeVrSounds.play(activeVrSpec(), com.prism.launcher.theme.VR_SOUND_OPEN, 0.35f)
         surfaceTexture?.let { VrWorld.nativePanelAttach(key, it, aspect) }
         PrismLogger.logInfo("VrPanels", "$key open on a ${widthPx}x$heightPx display")
         return true
@@ -558,6 +589,32 @@ class VrPanels(private val activity: Activity, private val room: String = "room"
         rotateCarousel(carousel)
         restoreSaved()
         PrismLogger.logInfo("VrPanels", "pages rebuilt for the theme")
+    }
+
+    /**
+     * Adds a panel that was built for the Room rather than for a catalogue slot.
+     *
+     * It joins the same published array the pointer hits and the same workspace the pages are saved
+     * in, which is what lets a pinboard be a real interactive surface instead of a picture.
+     */
+    /** Phase 11's Room-level carry, set by the shell while a card is off its page. */
+    @Volatile
+    var roomDrag: VrRoomDrag? = null
+
+    fun add(panel: VrPagePanel) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        panels.add(panel)
+        publish()
+        attempts = 0
+        handler.removeCallbacks(retry)
+        handler.post(retry)
+    }
+
+    /** Removes a Room panel without disturbing the pages around it. */
+    fun remove(panel: VrPagePanel) {
+        panel.close()
+        panels.remove(panel)
+        publish()
     }
 
     /** Opens a panel per slot. Any beyond [MAX_PANELS] are ignored rather than crowded in. */

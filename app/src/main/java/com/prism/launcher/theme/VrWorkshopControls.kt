@@ -1,9 +1,14 @@
 package com.prism.launcher.theme
 
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.drawable.Drawable
@@ -12,8 +17,11 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.CompoundButton
+import android.widget.ImageButton
 import android.widget.SeekBar
 import android.widget.TextView
+import androidx.recyclerview.widget.RecyclerView
+import java.util.WeakHashMap
 import kotlin.math.min
 
 /**
@@ -53,54 +61,53 @@ object VrWorkshopControls {
         val theme = spec ?: return
         if (theme.controls != VR_CONTROLS_WORKSHOP) return
         val perMm = pixelsPerMm.coerceAtLeast(0.2f)
-        walk(root) { view ->
+        // Phase 10: the same generated tile the slab uses, so a key, a rocker and a fader are made
+        // of the theme's material rather than of a gradient that merely resembles it.
+        val grain = runCatching {
+            WorkshopTextures.grain(root.context, theme.material(VR_ROLE_BUTTON).resolvedFinish)
+        }.getOrNull()
+        // A page that scrolls binds its rows after this call. Those rows are real controls too, so a
+        // RecyclerView reports each newly attached child and it is dressed on arrival. The set keeps
+        // a view from being dressed twice -- a second foreground would hide the first key.
+        val visited = java.util.Collections.newSetFromMap(WeakHashMap<View, Boolean>())
+        fun dress(view: View) {
+            if (!visited.add(view)) return
             when (view) {
-                is SeekBar -> fader(view, perMm, theme.material(VR_ROLE_BUTTON).tint.toInt())
-                is CompoundButton -> rocker(view, theme)
-                is Button -> key(view, perMm, theme)
-                is TextView -> if (view.isClickable || view.hasOnClickListeners()) key(view, perMm, theme)
+                is SeekBar -> fader(view, perMm, theme.material(VR_ROLE_BUTTON).tint.toInt(), grain)
+                is CompoundButton -> rocker(view, theme, grain)
+                is Button -> key(view, perMm, theme, grain)
+                is ImageButton -> key(view, perMm, theme, grain)
+                is TextView -> if (view.isClickable || view.hasOnClickListeners()) key(view, perMm, theme, grain)
+            }
+            if (view is ViewGroup) {
+                if (view is RecyclerView) {
+                    view.addOnChildAttachStateChangeListener(object : RecyclerView.OnChildAttachStateChangeListener {
+                        override fun onChildViewAttachedToWindow(child: View) = dress(child)
+                        override fun onChildViewDetachedFromWindow(child: View) = Unit
+                    })
+                }
+                for (index in 0 until view.childCount) dress(view.getChildAt(index))
             }
         }
-    }
-
-    /**
-     * Every control of the three kinds under [view], in the order they were added.
-     *
-     * A page can be a `RecyclerView`, which only has the rows it has bound: those are what get
-     * dressed, and rows that scroll in later keep the page's own look. That is an honest limit
-     * rather than a broken one -- a theme cannot know about a view that does not exist yet -- and it
-     * is why the theme's own layouts (which are built whole) look consistent at any length.
-     */
-    private fun walk(view: View, visit: (View) -> Unit) {
-        visit(view)
-        if (view is ViewGroup) {
-            for (index in 0 until view.childCount) walk(view.getChildAt(index), visit)
-        }
+        dress(root)
     }
 
     // ── Keys ────────────────────────────────────────────────────────────────────────────────────
 
-    private fun key(view: TextView, pixelsPerMm: Float, spec: ThemeVrSpec) {
+    private fun key(view: View, pixelsPerMm: Float, spec: ThemeVrSpec, grain: Bitmap?) {
         val travel = TRAVEL_MM * pixelsPerMm
         val material = spec.material(VR_ROLE_BUTTON)
         // The foreground, not the background: a page's own fill and its label's contrast are the
         // page's, and a key drawn over them is a key on top of the page rather than a repaint of it.
-        runCatching { view.foreground = VrKeyDrawable(travel, material.tint.toInt()) }
+        // The drawable travels its cap into the well itself; translating the whole view would move
+        // the well with it, which is a key sliding across the page rather than a key being pressed.
+        runCatching { view.foreground = VrKeyDrawable(travel, material.tint.toInt(), grain) }
         if (!view.hasOnClickListeners()) return
-        view.setOnTouchListener { touched, event ->
+        view.setOnTouchListener { _, event ->
             when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    touched.translationY = travel
-                    touched.alpha = 0.96f
-                    ThemeVrSounds.play(spec, VR_SOUND_PRESS, 0.30f)
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    touched.translationY = 0f
-                    touched.alpha = 1f
-                    if (event.actionMasked == MotionEvent.ACTION_UP) {
-                        ThemeVrSounds.play(spec, VR_SOUND_RELEASE, 0.16f)
-                    }
-                }
+                MotionEvent.ACTION_DOWN -> ThemeVrSounds.play(spec, VR_SOUND_PRESS, 0.30f)
+                MotionEvent.ACTION_UP -> ThemeVrSounds.play(spec, VR_SOUND_RELEASE, 0.16f)
+                MotionEvent.ACTION_CANCEL -> Unit
             }
             // False: the click still belongs to the page. A listener that ate the event would turn
             // every key into a button that no longer does anything.
@@ -110,10 +117,10 @@ object VrWorkshopControls {
 
     // ── Rockers ─────────────────────────────────────────────────────────────────────────────────
 
-    private fun rocker(view: CompoundButton, spec: ThemeVrSpec) {
+    private fun rocker(view: CompoundButton, spec: ThemeVrSpec, grain: Bitmap?) {
         val metal = spec.material(VR_ROLE_BUTTON).tint.toInt().takeIf { it != 0 } ?: DEFAULT_METAL
         val track = VrRockerTrackDrawable(spec.contactShadow)
-        val thumb = VrRockerThumbDrawable(metal)
+        val thumb = VrRockerThumbDrawable(metal, grain)
         // A switch exposes its two halves; a checkbox only has a button drawable. Reflection keeps
         // this one code path working for both without depending on a support-library class.
         val dressed = runCatching {
@@ -128,15 +135,43 @@ object VrWorkshopControls {
 
     // ── Faders ──────────────────────────────────────────────────────────────────────────────────
 
-    private fun fader(view: SeekBar, pixelsPerMm: Float, tint: Int) {
+    private fun fader(view: SeekBar, pixelsPerMm: Float, tint: Int, grain: Bitmap?) {
         val metal = tint.takeIf { it != 0 } ?: DEFAULT_METAL
         view.progressDrawable = VrFaderTrackDrawable()
-        view.thumb = VrFaderCapDrawable(metal, (pixelsPerMm * 3.2f).coerceIn(10f, 90f))
+        view.thumb = VrFaderCapDrawable(metal, (pixelsPerMm * 3.2f).coerceIn(10f, 90f), grain)
         view.splitTrack = false
         view.thumbOffset = (pixelsPerMm * 1.6f).toInt()
     }
 
     private const val DEFAULT_METAL = 0xFFC9CFD4.toInt()
+}
+
+/**
+ * Phase 10's generated material tile, laid over a control's own shading.
+ *
+ * The tile is the same one the panel and the frame use, so a brushed key is brushed for the same
+ * reason the slab behind it is: one grain, multiplied, at the theme's few percent. Multiplied rather
+ * than painted so the key's metal gradient stays visible under it and the tile only adds surface.
+ */
+internal class VrGrain(private val bitmap: Bitmap?) {
+
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        xfermode = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
+    }
+    private var shader: BitmapShader? = null
+
+    fun draw(canvas: Canvas, rect: RectF, radius: Float) {
+        val tile = bitmap ?: return
+        val active = shader ?: BitmapShader(tile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+            .also {
+                it.setLocalMatrix(Matrix().apply { setScale(1.8f, 1.8f) })
+                shader = it
+            }
+        paint.shader = active
+        paint.alpha = 46
+        canvas.drawRoundRect(rect, radius, radius, paint)
+        paint.shader = null
+    }
 }
 
 /**
@@ -150,9 +185,11 @@ object VrWorkshopControls {
 class VrKeyDrawable(
     private val travelPx: Float,
     private val tint: Int,
+    grainBitmap: Bitmap?,
 ) : Drawable() {
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val grain = VrGrain(grainBitmap)
     private var pressed = false
 
     override fun isStateful(): Boolean = true
@@ -176,9 +213,14 @@ class VrKeyDrawable(
         paint.color = Color.argb(if (pressed) 54 else 30, 0, 0, 0)
         canvas.drawRoundRect(rect, radius, radius, paint)
 
-        val capTop = b.top + 1f + if (pressed) travelPx else 0f
-        val cap = RectF(b.left + 1f, capTop, b.right - 1f, b.bottom - 1f)
+        // The cap sinks by the theme's travel while the well stays put: the top edge moves down
+        // and the bottom edge goes under the well's lip, so the key reads as pressed into the panel
+        // rather than as the whole control sliding.
+        val offset = if (pressed) travelPx else 0f
+        val cap = RectF(b.left + 1f, b.top + 1f + offset, b.right - 1f, b.bottom - 1f + offset)
         if (cap.height() <= 2f) return
+        canvas.save()
+        canvas.clipRect(b)
         val light = if (tint == 0) Color.WHITE else blend(Color.WHITE, tint, 0.30f)
         paint.shader = LinearGradient(
             cap.left, cap.top, cap.left, cap.bottom,
@@ -192,6 +234,7 @@ class VrKeyDrawable(
         )
         canvas.drawRoundRect(cap, radius * 0.9f, radius * 0.9f, paint)
         paint.shader = null
+        grain.draw(canvas, cap, radius * 0.9f)
 
         // The top lip catches the daylight from the workshop's window; the bottom edge of the well
         // is where the cap would fall, so it is a little darker when the key is up.
@@ -201,6 +244,7 @@ class VrKeyDrawable(
         canvas.drawLine(cap.left + radius * 0.4f, cap.top + 1f, cap.right - radius * 0.4f, cap.top + 1f, paint)
         paint.color = withAlpha(Color.BLACK, if (pressed) 0.10f else 0.30f)
         canvas.drawLine(rect.left + radius * 0.4f, rect.bottom - 1f, rect.right - radius * 0.4f, rect.bottom - 1f, paint)
+        canvas.restore()
     }
 
     override fun setAlpha(alpha: Int) {
@@ -268,9 +312,10 @@ class VrRockerTrackDrawable(private val contactShadow: Float) : Drawable() {
 }
 
 /** The rocker's cap: brushed metal, proud on the side it is switched to. */
-class VrRockerThumbDrawable(private val metal: Int) : Drawable() {
+class VrRockerThumbDrawable(private val metal: Int, grainBitmap: Bitmap?) : Drawable() {
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val grain = VrGrain(grainBitmap)
     private var checked = false
 
     override fun isStateful(): Boolean = true
@@ -301,6 +346,7 @@ class VrRockerThumbDrawable(private val metal: Int) : Drawable() {
         )
         canvas.drawRoundRect(cap, radius, radius, paint)
         paint.shader = null
+        grain.draw(canvas, cap, radius)
         // The ridge that makes a rocker legible: a line across the direction of travel.
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 1.4f
@@ -427,9 +473,10 @@ class VrFaderTrackDrawable : Drawable() {
 }
 
 /** The fader's cap: a brushed metal block with a groove across it, like a mixing desk's. */
-class VrFaderCapDrawable(private val metal: Int, private val widthPx: Float) : Drawable() {
+class VrFaderCapDrawable(private val metal: Int, private val widthPx: Float, grainBitmap: Bitmap?) : Drawable() {
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val grain = VrGrain(grainBitmap)
 
     override fun getIntrinsicWidth(): Int = widthPx.toInt()
 
@@ -452,6 +499,7 @@ class VrFaderCapDrawable(private val metal: Int, private val widthPx: Float) : D
         )
         canvas.drawRoundRect(RectF(b), radius, radius, paint)
         paint.shader = null
+        grain.draw(canvas, RectF(b), radius)
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 1.6f
         paint.color = Color.argb(70, 0, 0, 0)

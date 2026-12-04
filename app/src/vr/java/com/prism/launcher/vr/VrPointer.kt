@@ -108,6 +108,10 @@ class VrPointer(
     private val manipulator = VrManipulator(panels)
     private val manipulating = BooleanArray(2)
     private val carouselDrag = BooleanArray(2)
+    /** Phase 11: the hand's in-page touch has been cancelled because the Room took the drag. */
+    private val carryTouch = BooleanArray(2)
+    /** A drop has been posted to the main thread; do not post it again on the next poll. */
+    private val carryDropped = BooleanArray(2)
 
     /** When each hand's press began, for hold-to-select (Phase 7's tremor mode). */
     private val dwellStart = LongArray(2)
@@ -172,12 +176,14 @@ class VrPointer(
         // described itself is silent here, which is the same rule as its flat slates.
         val moment = if (pressed) com.prism.launcher.theme.VR_SOUND_PRESS else com.prism.launcher.theme.VR_SOUND_RELEASE
         com.prism.launcher.theme.ThemeVrSounds.play(themeVr(), moment, if (pressed) 0.45f else 0.3f)
-        if (pressed) poll() else release(hand)
+        // A Room carry is released by the next poll, which is where the ray can say what it is
+        // over; releasing the page touch here would end the carry before it could be dropped.
+        if (pressed) poll() else if (panels.roomDrag?.active != true) release(hand)
     }
 
     /** The active theme's physical description, or null when it never wrote one. */
     private fun themeVr(): com.prism.launcher.theme.ThemeVrSpec? =
-        runCatching { com.prism.launcher.theme.PrismThemes.active().vr }.getOrNull()
+        runCatching { com.prism.launcher.theme.PrismThemes.stageTheme().vr }.getOrNull()
 
     /** A quick tap where the ray already points, for A: the same DOWN/UP a trigger press makes. */
     private fun tapFocused() {
@@ -282,9 +288,23 @@ class VrPointer(
                 palmHeld[hand] = false
             }
 
-            if (!pressed && wasPressed[hand]) release(hand)
+            val roomDragging = panels.roomDrag?.active == true
+            if (!roomDragging) {
+                carryTouch[hand] = false
+                carryDropped[hand] = false
+            }
+            if (!pressed && wasPressed[hand] && !roomDragging) release(hand)
             wasPressed[hand] = pressed
             if (!pressed && !aimValid && !fingerValid) {
+                // A carry has no panel to resolve when tracking drops out, but releasing still has
+                // to end it. Dropping with no target cancels the carry and leaves the card where it
+                // was, which is the safe answer.
+                val lost = panels.roomDrag
+                if (lost != null && lost.active && !carryDropped[hand]) {
+                    cancelCarriedTouch(hand)
+                    carryDropped[hand] = true
+                    main.post { lost.drop(null, 0f, 0f) }
+                }
                 clearHover(hand)
                 continue
             }
@@ -314,6 +334,34 @@ class VrPointer(
                     hy = hitInfo[1]
                 }
             }
+            // Phase 11: a Room carry owns the hand until it is dropped. The hit is still resolved
+            // above, so the bin can light up and the board can take the card back.
+            val roomDrag = panels.roomDrag
+            if (roomDrag != null && roomDrag.active) {
+                val target = if (order >= 0) panels.panelFor(order) else null
+                if (!carryTouch[hand]) {
+                    cancelCarriedTouch(hand)
+                    carryTouch[hand] = true
+                }
+                if (pressed) {
+                    main.post { roomDrag.moveTo(target?.key, hx, hy) }
+                } else if (!carryDropped[hand]) {
+                    // The drop writes the store and touches the board, so it belongs on the main
+                    // thread. The flag keeps the next poll from posting the same drop again while
+                    // the posted one is still queued.
+                    carryDropped[hand] = true
+                    main.post { roomDrag.drop(target?.key, hx, hy) }
+                    synchronized(lock) {
+                        hands[hand].down = false
+                        hands[hand].key = null
+                        hands[hand].dragged = false
+                    }
+                    wasPressed[hand] = false
+                }
+                clearHover(hand)
+                continue
+            }
+
             // The Writer bubble is a panel and not a page: a press on it is the way into Prism Writer,
             // and it never reaches a page's hit test.
             val bub = bubble
@@ -414,6 +462,7 @@ class VrPointer(
                 hands[other].down && hands[other].key == panel.key
             }
             focusedKey = panel.key
+            panel.press(true)
             main.post {
                 if (both) {
                     pinchOrder = VrWorld.nativePanelOrder(panel.key)
@@ -454,7 +503,27 @@ class VrPointer(
         return SystemClock.uptimeMillis() - dwellStart[hand] >= VrComfort.HOLD_MS
     }
 
+    /** Cancels the page's touch once, when a Room carry takes the gesture away from it. */
+    private fun cancelCarriedTouch(hand: Int) {
+        val state = synchronized(lock) { hands[hand] }
+        if (!state.down) return
+        val panel = panels.openPanels().firstOrNull { it.key == state.key }
+        val view = panel?.page
+        val x = state.x
+        val y = state.y
+        val down = state.downTime
+        val now = SystemClock.uptimeMillis()
+        synchronized(lock) {
+            state.down = false
+            state.key = null
+            state.dragged = false
+        }
+        panel?.press(false)
+        if (view != null) main.post { dispatch(view, MotionEvent.ACTION_CANCEL, x, y, down, now) }
+    }
+
     private fun release(hand: Int) {
+        if (panels.roomDrag?.active == true) return
         dwellStart[hand] = 0L
         val state = synchronized(lock) { hands[hand] }
         if (manipulating[hand]) {
@@ -478,6 +547,7 @@ class VrPointer(
             return
         }
         val panel = panels.openPanels().firstOrNull { it.key == state.key }
+        panel?.press(false)
         val view = panel?.page
         val now = SystemClock.uptimeMillis()
         val upX = state.x
@@ -555,8 +625,20 @@ class VrPointer(
             if (current.isEmpty()) {
                 if (next.isEmpty()) return
                 writerDownTime = now
-                val down = LinkedHashMap(next)
-                main.post { emitWriter(view, MotionEvent.ACTION_DOWN, 0, down, writerDownTime, now) }
+                // A hand put down between two polls is several fingers at once, and one event can
+                // only be the DOWN of its first pointer: the rest arrive as POINTER_DOWNs, or their
+                // keys would never fire. The posts are FIFO, so they reach the view in this order.
+                val ids = next.keys.toList()
+                val first = linkedMapOf(ids.first() to next.getValue(ids.first()))
+                main.post { emitWriter(view, MotionEvent.ACTION_DOWN, 0, first, writerDownTime, now) }
+                val live = LinkedHashMap(first)
+                for (id in ids.drop(1)) {
+                    live[id] = next.getValue(id)
+                    val index = live.keys.indexOf(id)
+                    val action = MotionEvent.ACTION_POINTER_DOWN or (index shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+                    val snapshot = LinkedHashMap(live)
+                    main.post { emitWriter(view, action, index, snapshot, writerDownTime, now) }
+                }
                 return
             }
 

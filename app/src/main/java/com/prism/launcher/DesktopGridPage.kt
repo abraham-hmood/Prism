@@ -25,6 +25,15 @@ class DesktopGridPage(
     private val onDataChanged: () -> Unit,
     private val acceptDrawerDrops: () -> Boolean,
     private val onRequestPagePicker: (Int) -> Unit = {},
+    /**
+     * Phase 11: a host that is not [LauncherActivity] can open a folder itself.
+     *
+     * The VR stage is a plain Activity with no launcher pager, so the cast below would silently do
+     * nothing and a folder card would be a dead tile. Returning true means the host took it.
+     */
+    private val onOpenFolderHost: ((DesktopItem) -> Boolean)? = null,
+    /** Phase 11: a host can turn the long press into a drag that leaves this page. */
+    private val onCarryRequested: ((Int, DesktopItem) -> Boolean)? = null,
 ) : android.widget.LinearLayout(context) {
 
     private val store = DesktopShortcutStore(gridIndex)
@@ -65,6 +74,7 @@ class DesktopGridPage(
                 }
             },
             onLaunchWeb = { url -> (context as? LauncherActivity)?.openWebShortcut(url) },
+            onCarryRequested = onCarryRequested,
         )
         grid.layoutManager = GridLayoutManager(context, 4)
         grid.adapter = adapter
@@ -467,12 +477,109 @@ class DesktopGridPage(
     }
 
     private fun openFolder(item: DesktopItem) {
+        if (onOpenFolderHost?.invoke(item) == true) return
         (context as? LauncherActivity)?.openFolder(item)
     }
 
     /** Refreshes only the grid cells — does NOT re-query the hotseat. */
     fun refreshFromStore() {
         adapter.refreshFromStore()
+    }
+
+    /**
+     * Phase 11: puts [component] in the first free cell.
+     *
+     * The Room's app picker can reach the board, but the drawer is on its own VirtualDisplay and a
+     * drag cannot cross that boundary. This is the same store write a drawer drop makes, so the
+     * phone sees the new shortcut the moment its desktop next binds.
+     */
+    fun addApp(component: ComponentName): Boolean {
+        val empty = (0 until cellCount).firstOrNull { adapter.getItemAt(it) == null }
+        if (empty == null) {
+            Toast.makeText(context, "The board is full.", Toast.LENGTH_SHORT).show()
+            return false
+        }
+        adapter.placeAt(empty, desktopApp(component))
+        return true
+    }
+
+    /**
+     * Phase 11: places a widget picked in the Room.
+     *
+     * This is the same `WidgetPlacement` dance the drawer drop uses, including the system bind and
+     * configure dialogs. The activity forwards their results; see `VrActivity.onActivityResult`.
+     */
+    fun addWidget(flattenedProvider: String): Boolean {
+        val activity = context as? android.app.Activity ?: return false
+        val provider = com.prism.launcher.widgets.WidgetPlacement
+            .providerFor(activity, flattenedProvider) ?: return false
+        val density = resources.displayMetrics.density
+        val columns = DesktopShortcutStore.COLUMNS
+        val cw = cellWidthDp() ?: ((grid.width / columns) / density).toInt().coerceAtLeast(1)
+        val ch = cellHeightDp() ?: ((grid.height / (cellCount / columns)) / density).toInt().coerceAtLeast(1)
+        return com.prism.launcher.widgets.WidgetPlacement.begin(
+            activity = activity,
+            provider = provider,
+            pageIndex = gridIndex,
+            cellIndex = 0,
+            cellWidthDp = cw,
+            cellHeightDp = ch,
+            cellCount = cellCount,
+        ) {
+            adapter.refreshFromStore()
+            widgetLayer.refresh()
+            onDataChanged()
+        }
+    }
+
+    /**
+     * Phase 11: the Room released a carried item over the board.
+     *
+     * `x` and `y` are pixels inside this page. The same drop matrix as a normal drag decides what
+     * happens: an empty cell moves it, another item combines it into a folder, and a widget
+     * refuses it.
+     */
+    fun dropCarried(item: DesktopItem, x: Float, y: Float): Boolean {
+        // A widget is a live view over a set of cells, not a card: moving one across pages is not
+        // this path. The bin still accepts it, through removeCarried.
+        if (item is DesktopItem.Widget || item is DesktopItem.PluginWidget) return false
+        val source = adapter.cells.indexOfFirst { it === item }.takeIf { it >= 0 }
+            ?: adapter.cells.indexOfFirst { it == item }
+        if (source < 0) return false
+        // The pointer gives page pixels; RecyclerView's own hit test wants grid pixels. The hotseat
+        // above the grid is the difference, and forgetting it made a drop land one row high.
+        val gx = x - grid.left
+        val gy = y - grid.top
+        val child = grid.findChildViewUnder(gx, gy) ?: return false
+        val targetPos = grid.getChildAdapterPosition(child)
+        if (targetPos == RecyclerView.NO_POSITION) return false
+        if (targetPos == source) return true
+        val target = adapter.getItemAt(targetPos)
+        if (target == null) {
+            adapter.placeAt(targetPos, item)
+            adapter.clearCellAt(source)
+            return true
+        }
+        return applyDropMatrix(item, target, source, targetPos)
+    }
+
+    /** Phase 11: the Room released a carried item over the bin. */
+    fun removeCarried(item: DesktopItem): Boolean {
+        val index = adapter.cells.indexOfFirst { it === item }.takeIf { it >= 0 }
+            ?: adapter.cells.indexOfFirst { it == item }
+        if (index < 0) return false
+        if (item is DesktopItem.Widget || item is DesktopItem.PluginWidget) {
+            widgetLayer.remove(index)
+            return true
+        }
+        deleteItem("prism_desktop_item", item.serialize())
+        return true
+    }
+
+    /** Phase 11: after a widget placement, rebuild the layer that draws it. */
+    fun refreshBoardWidgets() {
+        adapter.refreshFromStore()
+        widgetLayer.refresh()
     }
 
     /** Refreshes both grid and hotseat — call only on window attach or after launch stats change. */
