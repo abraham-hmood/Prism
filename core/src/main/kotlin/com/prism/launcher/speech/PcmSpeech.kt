@@ -48,8 +48,10 @@ class PcmTtsEngine(private val pcm: PcmSpeech, override val displayName: String)
 
     override fun speak(text: String, voiceId: String?, speed: Float, localeTag: String?, onDone: (String?) -> Unit) {
         val mine = ++generation
+        val requestedAt = System.currentTimeMillis()
         Thread({ com.prism.core.ThermalPacer.job {
             var problem: String? = null
+            var firstAudio = true
             val engine = com.prism.launcher.speech.engines.SpeechEngineCatalog.find(pcm.engineId)
             val breathing = engine?.let { com.prism.launcher.speech.engines.SpeechEngineStore.flag(it, "breathing") } == true
             val steering = engine?.let {
@@ -69,6 +71,14 @@ class PcmTtsEngine(private val pcm: PcmSpeech, override val displayName: String)
                 if (breathing) {
                     samples = Breath.fillPauses(samples, clip.sampleRate)
                     if (index > 0) samples = Breath.inhale(clip.sampleRate, 420, Breath.levelFor(samples)) + samples
+                }
+                if (firstAudio) {
+                    firstAudio = false
+                    PrismPlatform.log.info(
+                        "PrismSpeech",
+                        "${pcm.engineId}: first audio after " +
+                            "${System.currentTimeMillis() - requestedAt}ms for ${clean.length} characters",
+                    )
                 }
                 problem = PrismPlatform.audio.play(samples, clip.sampleRate) { mine != generation }
                 if (problem != null) break

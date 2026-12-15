@@ -33,7 +33,7 @@ object OnboardingContent {
         /** Set for the screens that carry an interactive setup control instead of text alone. */
         val special: Special = Special.NONE,
     ) {
-        enum class Special { NONE, LOCK_SETUP, PAGE_PICKER, SWIPE_TRIGGER, WALLET_SETUP, LYKE_ACCOUNT, MESSAGING_BRIDGES }
+        enum class Special { NONE, LOCK_SETUP, PAGE_PICKER, SWIPE_TRIGGER, WALLET_SETUP, LYKE_ACCOUNT, MESSAGING_BRIDGES, SAM_VOICE }
     }
 
     data class Section(
@@ -533,6 +533,17 @@ object OnboardingContent {
                 "✉",
                 "Settings > Intelligence & Messaging > Messaging apps",
                 Step.Special.MESSAGING_BRIDGES,
+            ),
+            Step(
+                "Teach Sam your voice",
+                "Say \"Hey Sam\", \"Okay Sam\" and \"Sam\" three times each. Sam measures the pitch " +
+                    "and rhythm of your voice on this device and uses it to tell when you are the one " +
+                    "talking, so the room does not wake her.\n\n" +
+                    "Nothing is uploaded and no model is needed. Skip it and Sam still works; she " +
+                    "just cannot tell your voice from anyone else's.",
+                "\uD83C\uDFA4",
+                "Settings > Intelligence & Messaging > Sam > Voice Profile",
+                Step.Special.SAM_VOICE,
             ),
             Step(
                 "Messaging and contacts",

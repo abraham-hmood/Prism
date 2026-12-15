@@ -1,6 +1,9 @@
 package com.prism.launcher.trusted
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.widget.CheckBox
@@ -89,6 +92,31 @@ class TrustedDevicesActivity : PrismBaseActivity() {
         }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = IosUi.dp(this@TrustedDevicesActivity, 14f) })
+
+        // A REQUEST ARRIVES WHEN THE OTHER PERSON ASKS, not when this screen happens to be open. Without
+        // this permission an offer can only be answered by opening Prism, which is exactly the wait this
+        // removes, so the way to grant it belongs on the screen that talks about pairing.
+        if (!TrustOfferOverlay.canShow(this)) {
+            column.addView(IosUi.filledButton(this, "Show pairing requests over other apps").apply {
+                setOnClickListener {
+                    runCatching {
+                        startActivity(
+                            Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:" + packageName),
+                            ),
+                        )
+                    }
+                }
+            }, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = IosUi.dp(this@TrustedDevicesActivity, 8f) })
+            column.addView(IosUi.sectionFooter(
+                this,
+                "Until this is allowed, a pairing request from another device waits as a notification " +
+                    "instead of appearing on screen by itself."
+            ))
+        }
 
         column.addView(IosUi.sectionFooter(
             this,

@@ -38,6 +38,7 @@ import com.prism.launcher.trusted.TrustedApps
 import com.prism.desktop.DesktopLog
 import com.prism.launcher.AppSync
 import com.prism.launcher.DesktopItem
+import com.prism.launcher.SettingsCatalog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -89,6 +90,25 @@ fun AppDrawerPage(onNavigate: (PageId) -> Unit = {}) {
     val filtered = remember(apps, query) {
         if (query.isBlank()) apps
         else apps.filter { it.label.contains(query, ignoreCase = true) }
+    }
+
+    // Prism's own settings, matched by name, so the same box that finds an app finds the switch
+    // that changes how that app looks. They come after the app grid because launching something is
+    // still what this page is mainly for, and they appear only while searching: the drawer's job
+    // without a query is to show what can be opened.
+    val settingsMatches = remember(query) {
+        val needle = query.trim().lowercase()
+        if (needle.isEmpty()) {
+            emptyList<Pair<String, SettingsCatalog.Item>>()
+        } else {
+            SettingsCatalog.all()
+                .filter { (section, item) ->
+                    item.title.lowercase().contains(needle) ||
+                        item.subtitle.lowercase().contains(needle) ||
+                        section.lowercase().contains(needle)
+                }
+                .take(10)
+        }
     }
 
     // The alphabet index, built from what is present. Letters with no apps are dimmed rather
@@ -190,6 +210,30 @@ fun AppDrawerPage(onNavigate: (PageId) -> Unit = {}) {
                     }
                 }
 
+                if (settingsMatches.isNotEmpty()) {
+                    item(span = { GridItemSpan(maxLineSpan) }, key = "prism-settings-heading") {
+                        Column {
+                            Spacer(Modifier.height(6.dp))
+                            SectionHeader("settings")
+                            SectionFooter(
+                                "Tapping one opens Prism Settings searching for it. The apps above " +
+                                    "stay first: a search box in a drawer is mostly used to launch something."
+                            )
+                        }
+                    }
+                    settingsMatches.forEach { (section, item) ->
+                        item(
+                            span = { GridItemSpan(maxLineSpan) },
+                            key = "setting:" + section + ":" + item.title,
+                        ) {
+                            SettingResultRow(item.title, section, item.subtitle) {
+                                SettingsSearchHandoff.request(item.title)
+                                onNavigate(PageId.SETTINGS)
+                            }
+                        }
+                    }
+                }
+
                 if (offeredVisible.isNotEmpty()) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         Column {
@@ -239,6 +283,34 @@ fun AppDrawerPage(onNavigate: (PageId) -> Unit = {}) {
         SectionFooter(
             "Press and hold an app, drag it to the edge of the window to change page, and drop " +
                 "it on the desktop."
+        )
+    }
+}
+
+/**
+ * One setting the drawer's search matched.
+ *
+ * A full-width row rather than a tile, because a setting has a name, a path and a description --
+ * three pieces of text that a 112dp app tile has nowhere to put.
+ */
+@Composable
+private fun SettingResultRow(
+    title: String,
+    section: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    val colors = LocalPrismColors.current
+    Column(
+        Modifier.fillMaxWidth().clickableRow(onClick).padding(vertical = 8.dp, horizontal = 4.dp),
+    ) {
+        Text(title, fontSize = 13.sp, color = colors.onSurface, fontWeight = FontWeight.Medium)
+        Text(
+            section + " \u00b7 " + subtitle,
+            fontSize = 11.sp,
+            color = colors.muted,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

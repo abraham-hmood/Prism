@@ -1015,15 +1015,22 @@ class VoiceCloningActivity : PrismBaseActivity() {
     }
 
     /**
-     * Files [error] into System Diagnostics and shows a toast pointing there.
+     * Files [error] into System Diagnostics and shows it in full.
      *
-     * A toast is a few lines at best and disappears; the diagnostics log keeps the full message
-     * and stack trace, which is the only place a failure deep in ONNX or a download actually
-     * becomes diagnosable. The tag is fixed so every voice-cloning entry is filterable together.
+     * A dialog rather than a toast: a failure deep in ONNX or in a download carries an error the
+     * user can only act on by reading it, and a toast holds one line for two seconds. The dialog
+     * has the whole message, the stack trace, a copy button and a way into System Diagnostics,
+     * where the same text was written first. The tag is fixed so every voice-cloning entry is
+     * filterable together.
      */
     private fun fail(message: String, error: Throwable? = null) {
-        PrismLogger.logError("VoiceCloning", message, error)
-        Toast.makeText(this, "$message — see System Diagnostics", Toast.LENGTH_LONG).show()
+        com.prism.launcher.PrismProblemDialog.show(
+            this,
+            "Voice cloning failed",
+            message,
+            error,
+            tag = "VoiceCloning",
+        )
     }
 
     private fun spacer(): View = View(this).apply {

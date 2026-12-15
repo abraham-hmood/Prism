@@ -1,6 +1,7 @@
 package com.prism.launcher.speech.engines
 
 import ai.onnxruntime.OrtSession
+import com.prism.core.PrismPlatform
 import com.prism.core.json.JSONObject
 import com.prism.launcher.speech.EmotionSteering
 import com.prism.launcher.speech.PcmSpeech
@@ -37,14 +38,24 @@ class QwenTtsEngine private constructor(
     private val eos = talkerConfig.getInt("codec_eos_token_id")
     private val tokenizer = HfTokenizer.load(File(dir, "tokenizer.json"))
 
-    private val talker = OrtKit.session(OnnxPatch.cpuReady(File(dir, "talker/model.onnx")), threads, lean)
-    private val codePredictor = OrtKit.session(OnnxPatch.cpuReady(File(dir, "code_predictor/model.onnx")), threads, lean)
-    private val textEmbed = OrtKit.session(File(dir, "text_embed_q4.onnx"), threads, lean)
-    private val codecEmbed = OrtKit.session(File(dir, "codec_embed_q4.onnx"), threads, lean)
-    private val cpProject: OrtSession? = File(dir, "cp_project_q4.onnx").takeIf { it.isFile }?.let { OrtKit.session(it, threads, lean) }
-    private val decoder = OrtKit.session(
-        listOf("tok_decoder_q4c8.onnx", "tok_decoder_q4.onnx").map { File(dir, it) }.first { it.isFile }, threads, lean,
-    )
+    private val loadStart = System.currentTimeMillis()
+    private val talker = timed("talker") { OrtKit.session(OnnxPatch.cpuReady(File(dir, "talker/model.onnx")), threads, lean) }
+    private val codePredictor = timed("code_predictor") { OrtKit.session(OnnxPatch.cpuReady(File(dir, "code_predictor/model.onnx")), threads, lean) }
+    private val textEmbed = timed("text_embed") { OrtKit.session(File(dir, "text_embed_q4.onnx"), threads, lean) }
+    private val codecEmbed = timed("codec_embed") { OrtKit.session(File(dir, "codec_embed_q4.onnx"), threads, lean) }
+    private val cpProject: OrtSession? = File(dir, "cp_project_q4.onnx").takeIf { it.isFile }?.let { timed("cp_project") { OrtKit.session(it, threads, lean) } }
+    private val decoder = timed("decoder") {
+        OrtKit.session(
+            listOf("tok_decoder_q4c8.onnx", "tok_decoder_q4.onnx").map { File(dir, it) }.first { it.isFile }, threads, lean,
+        )
+    }
+
+    init {
+        PrismPlatform.log.info(
+            "PrismSpeech",
+            "qwen3-tts loaded in ${System.currentTimeMillis() - loadStart}ms on $threads threads",
+        )
+    }
 
     // ── Cloned voices ───────────────────────────────────────────────────
 
@@ -135,6 +146,7 @@ class QwenTtsEngine private constructor(
         (bodyE + listOf(eosE)).forEachIndexed { i, t -> rows += add(t, padCodes[i]) }
         rows += add(padE, lookup(codecEmbed, intArrayOf(talkerConfig.getInt("codec_bos_id")))[0])
 
+        val startedAt = System.currentTimeMillis()
         val frames = ArrayList<IntArray>()
         CachedDecoder(talker, 128).use { lm ->
             CachedDecoder(codePredictor, 128).use { cp ->
@@ -169,8 +181,16 @@ class QwenTtsEngine private constructor(
                 }
             }
         }
+        val renderedAt = System.currentTimeMillis()
         if (frames.isEmpty()) return null
-        return decode(frames)
+        val audio = decode(frames)
+        PrismPlatform.log.info(
+            "PrismSpeech",
+            "qwen3-tts: ${body.size} text tokens, ${rows.size} prompt rows, ${frames.size} frames, " +
+                "render ${renderedAt - startedAt}ms, decode ${System.currentTimeMillis() - renderedAt}ms, " +
+                "${audio.size / SAMPLE_RATE}.${(audio.size % SAMPLE_RATE) * 10 / SAMPLE_RATE}s of audio",
+        )
+        return audio
     }
 
     /** The codec decoder over all frames, 300 at a time with 25 frames of left context, as the original does. */
@@ -200,6 +220,13 @@ class QwenTtsEngine private constructor(
     companion object {
         const val SAMPLE_RATE = 24_000
         private const val CLONE_RATE = 22_050
+
+        private fun <T> timed(name: String, block: () -> T): T {
+            val started = System.currentTimeMillis()
+            val value = block()
+            PrismPlatform.log.info("PrismSpeech", "qwen3-tts load $name ${System.currentTimeMillis() - started}ms")
+            return value
+        }
 
         fun open(dir: File, threads: Int, lean: Boolean): QwenTtsEngine? =
             if (File(dir, "talker/model.onnx").isFile) QwenTtsEngine(dir, threads, lean) else null

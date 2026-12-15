@@ -246,7 +246,10 @@ object X25519 {
             tmp = z2; z2 = z3; z3 = tmp
         }
 
-        val result = x2.multiply(z2.modPow(P.subtract(BigInteger.TWO), P)).mod(P)
+        // BigInteger.ONE.add(ONE) rather than BigInteger.TWO: that constant is a static field that
+        // only exists from Android 13, and this code runs on minSdk 26, where reading it throws
+        // NoSuchFieldError from the class initialiser.
+        val result = x2.multiply(z2.modPow(P.subtract(BigInteger.ONE.add(BigInteger.ONE)), P)).mod(P)
         return encode(result)
     }
 

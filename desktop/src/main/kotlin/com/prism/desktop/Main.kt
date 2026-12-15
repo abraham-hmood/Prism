@@ -473,6 +473,11 @@ fun main(args: Array<String>) {
     // paired devices. Reads files as well as text: a copy in the OS file manager is the same act.
     com.prism.desktop.DesktopClipboard.install()
 
+    // What Sam's built-in skills may do on a computer. Everything the desktop cannot do keeps the
+    // interface's default of false, so a skill reports honestly rather than claiming to have set an
+    // alarm on a machine that has no alarms.
+    com.prism.launcher.sam.SamDeviceActions.install(com.prism.desktop.sam.DesktopSamActions)
+
     // The catalogue of apps a phone is offering, and running them: the APKs come over the meshnet and
     // run in Prism's own Android runtime (DesktopVirtualApp: the Dalvik interpreter and the framework
     // surface) -- no emulator, no Waydroid, nothing installed.

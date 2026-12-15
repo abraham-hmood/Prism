@@ -129,6 +129,16 @@ object PrismMeshService {
         private set
 
     /**
+     * Why the most recent packet was dropped, or null if none was.
+     *
+     * Separate from [lastListenerError] because the listener surviving is the point of the
+     * per-packet catch: the transport is up, and the useful question is which message it refused.
+     */
+    @Volatile
+    var lastPacketError: String? = null
+        private set
+
+    /**
      * Datagrams that could not be sent, and why.
      *
      * A SILENT catch here is worse than a crash for this feature: "the mesh is up but nothing
@@ -206,12 +216,40 @@ object PrismMeshService {
                 PrismLogger.logSuccess(TAG, "Decentralized Mesh active on port $meshPort")
                 
                 val buffer = ByteArray(16 * 1024)
+                // A PACKET IS INPUT, NOT A COMMAND TO STOP LISTENING. handlePacket used to be called
+                // bare, so anything it threw ended this loop and left the device on a "mesh" that
+                // received nothing at all -- the socket stayed open, isOnMesh() still said yes, and
+                // every later packet from every peer was dropped. The case that found it: on Android
+                // 11 and 12, verifying a peer's DNS sync threw ExceptionInInitializerError (an Error,
+                // so even the catch below missed it) and the mesh died the first time a peer spoke.
+                // Catching per packet keeps one malformed message, or one failing feature, from
+                // taking the transport down with it.
+                var packetFailures = 0L
+                var lastFailureAt = 0L
                 while (isActive) {
                     val packet = DatagramPacket(buffer, buffer.size)
                     socket?.receive(packet)
-                    handlePacket(packet)
+                    try {
+                        handlePacket(packet)
+                    } catch (t: Throwable) {
+                        if (t is kotlinx.coroutines.CancellationException) throw t
+                        packetFailures++
+                        val now = System.currentTimeMillis()
+                        // Rate limited: a peer that sends one poisoned packet sends it every second.
+                        if (now - lastFailureAt > 10_000L) {
+                            lastFailureAt = now
+                            lastPacketError =
+                                "${t.javaClass.simpleName}: " + (t.message ?: "no message")
+                            PrismLogger.logError(
+                                TAG,
+                                "Mesh packet dropped ($packetFailures so far); still listening",
+                                t,
+                            )
+                        }
+                    }
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 // stop() closes the socket out from under a blocked receive(), which throws
                 // SocketException("Socket closed"). That is the ordinary shutdown path, not a
                 // fault, and reporting it as an error sent people hunting for a mesh failure that
@@ -647,6 +685,14 @@ object PrismMeshService {
             com.prism.launcher.trusted.TrustedDevices.OPCODE_PRESENCE -> {
                 com.prism.launcher.trusted.TrustedDevices.onPresence(peerIp, payload)
             }
+
+            // THE HANDHELD RELAY's control channel. Small state packets between two devices that
+            // are already trusted, so they run inline: a thread per button press would cost more
+            // than the work it does, and this is on the same dispatch thread as everything else.
+            com.prism.launcher.handheld.HandheldRelay.OPCODE_REQUEST,
+            com.prism.launcher.handheld.HandheldRelay.OPCODE_READY,
+            com.prism.launcher.handheld.HandheldRelay.OPCODE_INPUT ->
+                com.prism.launcher.handheld.HandheldRelay.onPacket(peerIp, command, payload)
 
             // Body tracking. A request carries the sender's fingerprint and is decided by identity,
             // because the address a packet arrives from is not always the one the trust record holds;

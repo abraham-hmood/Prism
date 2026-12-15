@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:gravity="end"
@@ -55,6 +56,34 @@
             android:text="Sent message"
             android:textColor="@android:color/white"
             android:textSize="16sp" />
+
+        <!-- Inside the bubble, Sam's style only. Hidden for every other thread, which keeps the
+             time where it was, under the bubble. -->
+        <LinearLayout
+            android:id="@+id/messageMeta"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="end"
+            android:layout_marginTop="4dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <ImageView
+                android:id="@+id/samCheck"
+                android:layout_width="16dp"
+                android:layout_height="16dp"
+                android:layout_marginEnd="4dp"
+                android:src="@drawable/ic_sam_check_double_18" />
+
+            <TextView
+                android:id="@+id/messageTimeInside"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="9:41 AM"
+                android:textColor="#B3FFFFFF"
+                android:textSize="11sp" />
+        </LinearLayout>
     </LinearLayout>
 
     <TextView

@@ -22,7 +22,16 @@ object VoiceChoices {
         out += Choice(DEFAULT_ID, "Default (Sam's voice)")
         // Every voice from every engine, cloned ones first: the active engine speaks them all.
         runCatching { VoiceCatalog.all() }.getOrNull()?.let { all ->
-            all.forEach { v -> out += Choice(v.id, if (v.cloned) v.name + " — your cloned voice" else v.label) }
+            all.forEach { v ->
+                out += Choice(
+                    v.id,
+                    when {
+                        v.cloned -> v.name + " — your cloned voice"
+                        v.character -> v.name + " · Prism · " + v.language + (if (v.female == true) " · female" else "")
+                        else -> v.label
+                    },
+                )
+            }
             return out
         }
         runCatching {

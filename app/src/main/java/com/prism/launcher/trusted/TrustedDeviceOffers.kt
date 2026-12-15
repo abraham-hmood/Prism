@@ -40,6 +40,55 @@ object TrustedDeviceOffers {
      */
     @Volatile private var showing: String? = null
 
+    /**
+     * The screen in front, when there is one.
+     *
+     * Held weakly: this is a prompt helper, not an owner of the activity, and a strong reference
+     * here would outlive the screen that was closed.
+     */
+    @Volatile private var front: java.lang.ref.WeakReference<Activity>? = null
+
+    /** Called from the lifecycle callbacks so an offer can be shown without waiting for a reopen. */
+    fun noteResumed(activity: Activity) {
+        front = java.lang.ref.WeakReference(activity)
+    }
+
+    fun notePaused(activity: Activity) {
+        if (front?.get() === activity) front = null
+    }
+
+    /**
+     * Shows offers as they arrive, on whatever screen is already in front.
+     *
+     * THE GAP THIS CLOSES. Prompting only on resume meant an offer that arrived while the app was
+     * already open showed nothing at all: the offering device displayed a code nobody could type,
+     * sat waiting for an answer, and the pairing looked broken from both ends. Offers still arrive
+     * through the same pending list, so nothing else about the flow changes.
+     */
+    fun install(context: android.content.Context) {
+        val app = context.applicationContext ?: context
+        TrustedDevices.onOfferArrived = { offer ->
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                val activity = front?.get()
+                when {
+                    // A Prism screen is in front AND VISIBLE: the ordinary dialog, on that screen.
+                    // hasWindowFocus() is the part that matters: an activity that is merely alive
+                    // still builds a dialog, and a dialog on a screen that is not showing is a
+                    // prompt nobody can see -- which is the exact complaint this fixes.
+                    activity != null && !activity.isFinishing && !activity.isDestroyed &&
+                        activity.hasWindowFocus() ->
+                        runCatching { prompt(activity, offer) }
+                    // Anybody else's screen: an overlay window, which is the only way to appear
+                    // over a game or another app without waiting for Prism to be reopened.
+                    TrustOfferOverlay.canShow(app) -> TrustOfferOverlay.show(app, offer)
+                    // No permission to draw over other apps: a notification is what is left, and
+                    // it carries the link that grants the overlay for next time.
+                    else -> TrustOfferNotification.show(app, offer)
+                }
+            }
+        }
+    }
+
     fun prompt(activity: Activity, offer: TrustedDevices.PendingOffer, onAnswered: () -> Unit = {}) {
         if (activity.isFinishing || activity.isDestroyed) return
         if (showing == offer.fingerprint) return

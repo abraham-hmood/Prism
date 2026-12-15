@@ -2,6 +2,7 @@ package com.prism.launcher.messaging
 
 import com.prism.core.PrismPlatform
 import com.prism.launcher.PrismSettings
+import com.prism.launcher.mathy.MathyBridge
 import java.io.File
 import java.util.Base64
 
@@ -155,6 +156,14 @@ object SamConversation {
         standalone: Boolean = false,
         /** Older turns already folded into a recap; sent ahead of [history] on stateless backends. */
         recap: String = "",
+        /**
+         * Whether this is Sam's own conversation, which may hand exact maths to Mathy.
+         *
+         * Off by default, and deliberately. A language tutor, a plugin and a character each have
+         * their own framing; Sam's maths instructions in a character's mouth would be somebody
+         * else's rules, and in a tutor's would turn a lesson into a calculator.
+         */
+        mathy: Boolean = false,
     ): Turn {
         val started = System.currentTimeMillis()
         if (userText.isBlank() && attachment == null) {
@@ -169,14 +178,21 @@ object SamConversation {
 
         val recapText = recap.trim()
 
-        return when (val target = backend()) {
+        // THE INSTRUCTIONS TRAVEL WITH THE MESSAGE, not with the transcript, so every backend sees
+        // them including the local one that keeps its own context and is sent only the new line.
+        val promptText = if (mathy) MathyBridge.forModel(userText, sam = true) else userText
+
+        val turn = when (val target = backend()) {
             Backend.NONE -> Turn("", target, 0, unavailableReason())
-            Backend.CLOUD -> cloudTurn(userText, attachment, history, onToken, started, recapText)
-            Backend.LOCAL -> localTurn(userText, attachment, history, onToken, onReasoning, started, recapText)
-            Backend.OLLAMA -> ollamaTurn(userText, history, onToken, started, recapText)
-            Backend.CAKECHAT -> cakeChatTurn(userText, history, started)
-            Backend.MESH -> meshTurn(userText, history, started, recapText)
+            Backend.CLOUD -> cloudTurn(promptText, attachment, history, onToken, started, recapText)
+            Backend.LOCAL -> localTurn(promptText, attachment, history, onToken, onReasoning, started, recapText)
+            Backend.OLLAMA -> ollamaTurn(promptText, history, onToken, started, recapText)
+            Backend.CAKECHAT -> cakeChatTurn(promptText, history, started)
+            Backend.MESH -> meshTurn(promptText, history, started, recapText)
         }
+
+        // A block Sam asked to be run is run here, so the answer she shows came from the engine.
+        return if (mathy && turn.ok) turn.copy(text = MathyBridge.expand(turn.text)) else turn
     }
 
     /**

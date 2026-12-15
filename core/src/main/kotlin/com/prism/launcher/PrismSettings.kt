@@ -4502,6 +4502,94 @@ object PrismSettings {
     fun getPhotoBackupQuality(): Int =
         prefs().getInt(KEY_PHOTO_BACKUP_QUALITY, 82).coerceIn(40, 95)
 
+    // ── Handheld consoles ───────────────────────────────────────────────────
+
+    /**
+     * Whether the sandboxed Bluetooth server should be running.
+     *
+     * A stored preference rather than a service flag, because the promise is that it comes back
+     * after a reboot: the boot receiver reads this, and turning the switch off is what stops it.
+     * Off by default. Nothing should start presenting itself as a controller because an app was
+     * installed on a handheld.
+     */
+    fun getHandheldServerEnabled(): Boolean =
+        prefs().getBoolean(KEY_HANDHELD_SERVER, false)
+
+    fun setHandheldServerEnabled(value: Boolean) =
+        prefs().edit().putBoolean(KEY_HANDHELD_SERVER, value).apply()
+
+    /** Which controller profile the server advertises; see `ControllerProfiles`. */
+    fun getHandheldController(): String =
+        prefs().getString(KEY_HANDHELD_CONTROLLER, "") ?: ""
+
+    fun setHandheldController(value: String) =
+        prefs().edit().putString(KEY_HANDHELD_CONTROLLER, value).apply()
+
+    /**
+     * The saved key map, as JSON.
+     *
+     * Kept as one string rather than a key per button: the map is one document, a button added by
+     * pressing it has no fixed key to be stored under, and a half-written map is worse than none.
+     */
+    fun getHandheldKeyMap(): String =
+        prefs().getString(KEY_HANDHELD_KEY_MAP, "") ?: ""
+
+    fun setHandheldKeyMap(value: String) =
+        prefs().edit().putString(KEY_HANDHELD_KEY_MAP, value).apply()
+
+    /**
+     * Whether the console's own buttons have been enumerated into the map once.
+     *
+     * A one-time job rather than a job per launch: the key map is the user's after the first
+     * discovery, and re-adding a button they deleted every time Prism starts would make deleting it
+     * impossible.
+     */
+    fun getHandheldKeysDiscovered(): Boolean =
+        prefs().getBoolean(KEY_HANDHELD_DISCOVERED, false)
+
+    fun setHandheldKeysDiscovered(value: Boolean) =
+        prefs().edit().putBoolean(KEY_HANDHELD_DISCOVERED, value).apply()
+
+    /**
+     * What the Bluetooth server last said about itself.
+     *
+     * Stored rather than kept in the service, because the reason a controller is not being
+     * advertised has to outlive the service that discovered it: on hardware with no HID device role
+     * the service has nothing to stay running for, and a notification that vanishes is not an
+     * explanation the user can read afterwards.
+     */
+    fun getHandheldStatus(): String =
+        prefs().getString(KEY_HANDHELD_STATUS, "") ?: ""
+
+    fun setHandheldStatus(value: String) =
+        prefs().edit().putString(KEY_HANDHELD_STATUS, value).apply()
+
+    /**
+     * Whether the launcher still has to offer the meshnet relay for the handheld controller.
+     *
+     * ARMED BY THE FAILED ATTEMPT, NOT BY A TIMER. The console tries to present itself first; this
+     * is set only when that left nothing for its own games, and it is cleared when the dialog has
+     * been shown, so a user who said "not now" is not asked again on every launch.
+     */
+    fun getHandheldRelayPrompt(): Boolean =
+        prefs().getBoolean(KEY_HANDHELD_RELAY_PROMPT, false)
+
+    fun setHandheldRelayPrompt(value: Boolean) =
+        prefs().edit().putBoolean(KEY_HANDHELD_RELAY_PROMPT, value).apply()
+
+    /**
+     * Whether the meshnet relay is the default rather than the failsafe.
+     *
+     * OFF IS THE ORDER THAT WAS ASKED FOR: the console presents itself first, and the trusted
+     * devices are what it falls back to when that fails. This switch exists for users who know it
+     * will fail on their hardware, or who would rather play through a trusted device every time.
+     */
+    fun getHandheldPreferMesh(): Boolean =
+        prefs().getBoolean(KEY_HANDHELD_PREFER_MESH, false)
+
+    fun setHandheldPreferMesh(value: Boolean) =
+        prefs().edit().putBoolean(KEY_HANDHELD_PREFER_MESH, value).apply()
+
     private fun prefs() =
         PrismPlatform.host.prefs(PREFS)
 
@@ -4515,6 +4603,13 @@ object PrismSettings {
     private const val KEY_SHOW_DRAWER_LABELS = "show_drawer_labels"
     private const val KEY_CLIPBOARD_BACKGROUND_WATCH = "clipboard_background_watch"
     private const val KEY_PHOTO_BACKUP = "photo_backup"
+    private const val KEY_HANDHELD_SERVER = "handheld_server_enabled"
+    private const val KEY_HANDHELD_CONTROLLER = "handheld_controller"
+    private const val KEY_HANDHELD_KEY_MAP = "handheld_key_map"
+    private const val KEY_HANDHELD_DISCOVERED = "handheld_keys_discovered"
+    private const val KEY_HANDHELD_STATUS = "handheld_status"
+    private const val KEY_HANDHELD_RELAY_PROMPT = "handheld_relay_prompt"
+    private const val KEY_HANDHELD_PREFER_MESH = "handheld_prefer_mesh"
     private const val KEY_PHOTO_BACKUP_MAX_EDGE = "photo_backup_max_edge"
     private const val KEY_PHOTO_BACKUP_QUALITY = "photo_backup_quality"
     private const val KEY_SEARCH_ENGINE      = "search_engine"

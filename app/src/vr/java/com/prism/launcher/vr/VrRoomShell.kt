@@ -59,6 +59,8 @@ class VrRoomShell(
     private var folder: VrPagePanel? = null
     private var picker: VrPagePanel? = null
     private var widgetPicker: VrPagePanel? = null
+    /** Sam's panel: the conversation, her voice and her body, as one object in the room. */
+    private var sam: VrPagePanel? = null
     private var boardPage: DesktopGridPage? = null
     private var wallpaperDrawable: RoomWallpaperDrawable? = null
     private var wallpaperRevision = -1
@@ -143,11 +145,25 @@ class VrRoomShell(
             RoomBinView(context).also { binView = it }
         }
 
+        // Sam stands beside the board rather than in it: the same conversation, voice and body the
+        // phone's messaging screen shows, reachable without leaving the room.
+        val samPanel = VrPagePanel(
+            key = "room-sam",
+            slot = SlotAssignment.Default,
+            index = 0,
+            widthPx = 820,
+            heightPx = 1400,
+            count = 1,
+        ) { context, _, _ ->
+            VrSamPanelView(context)
+        }
+
         board = boardPanel
         shelf = shelfPanel
         ring = ringPanel
         tray = trayPanel
         bin = binPanel
+        sam = samPanel
         placed = false
         carried = null
         panels.roomDrag = this
@@ -156,6 +172,7 @@ class VrRoomShell(
         panels.add(ringPanel)
         panels.add(trayPanel)
         panels.add(binPanel)
+        panels.add(samPanel)
     }
 
     /**
@@ -186,6 +203,9 @@ class VrRoomShell(
             if (!bin.placed) place(bin, 0.94f, 0.98f, -0.74f, -0.22f, 0.34f)
             placed = true
         }
+        // Sam is placed on her own, not in the gate above: a panel that cannot open must not stop
+        // the room from settling.
+        sam?.let { if (it.isOpen && !it.placed) place(it, -1.02f, 1.34f, -1.48f, 0.34f, 0.62f) }
         folder?.let { if (it.isOpen && !it.placed) place(it, 0f, 1.42f, -1.05f, 0f, 0.66f) }
         picker?.let { if (it.isOpen && !it.placed) place(it, 0f, 1.45f, -1.05f, 0f, 0.58f) }
         widgetPicker?.let { if (it.isOpen && !it.placed) place(it, 0f, 1.45f, -1.05f, 0f, 0.62f) }

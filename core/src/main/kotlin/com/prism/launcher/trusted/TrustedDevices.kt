@@ -432,9 +432,102 @@ object TrustedDevices {
         pendingCodes.clear()
         outgoingPairings.clear()
         acceptances.clear()
+        loadAcceptances()
     }
 
     private fun file(): File? = root?.let { File(it, "trusted-devices.json") }
+
+    // ── Acceptances that outlive the process ───────────────────────────────
+
+    /**
+     * Where an answered offer waits for the offering device's confirmation.
+     *
+     * ON DISK, BECAUSE THE WINDOW IT COVERS IS THE ONE THE USER SPENDS LOOKING AT THE OTHER DEVICE.
+     * Answering an offer is three datagrams and the answering side keeps its half in memory, so a
+     * launcher reclaimed while the user typed the code on the other device came back with no memory
+     * of the acceptance. The confirmation then arrived at a process that had never heard of it and
+     * was dropped, which produced exactly this: the offering device lists the pair, the answering
+     * device lists nothing, and the user's "add" looks like it silently failed on one of them.
+     *
+     * Only what the confirmation is checked against is kept. The proof of the typed code is not
+     * written anywhere: it is worth nothing once the offering side has verified it, and a secret on
+     * disk outliving the pairing that needed it is a worse bargain than re-answering an offer.
+     */
+    private fun acceptancesFile(): File? = root?.let { File(it, "pending-acceptances.json") }
+
+    private fun loadAcceptances() {
+        val source = acceptancesFile() ?: return
+        if (!source.isFile) return
+        val now = System.currentTimeMillis()
+        val loaded = runCatching {
+            val array = JSONArray(source.readText())
+            (0 until array.length()).mapNotNull { index ->
+                val item = array.optJSONObject(index) ?: return@mapNotNull null
+                val fingerprint = item.optString("fp").trim()
+                if (fingerprint.isEmpty()) return@mapNotNull null
+                fingerprint to PendingAcceptance(
+                    ip = item.optString("ip"),
+                    name = item.optString("name"),
+                    platform = item.optString("platform"),
+                    offered = kinds(item.optJSONArray("offered")),
+                    accepted = kinds(item.optJSONArray("accepted")),
+                    at = item.optLong("at"),
+                    wantsWallet = item.optBoolean("wantsWallet"),
+                    offerId = item.optString("offerId"),
+                    epk = item.optString("epk"),
+                    linkKey = item.optString("linkKey"),
+                )
+            }
+        }.getOrDefault(emptyList())
+        // An acceptance past its window could only produce a record nobody is expecting, so it is
+        // dropped here rather than left for the confirmation handler to refuse.
+        val fresh = loaded.filter { now - it.second.at <= PAIRING_TTL_MILLIS }
+        fresh.forEach { acceptances[it.first] = it.second }
+        if (fresh.size != loaded.size) saveAcceptances()
+    }
+
+    private fun saveAcceptances() {
+        val target = acceptancesFile() ?: return
+        val array = JSONArray()
+        acceptances.forEach { (fingerprint, acceptance) ->
+            array.put(
+                JSONObject().apply {
+                    put("fp", fingerprint)
+                    put("ip", acceptance.ip)
+                    put("name", acceptance.name)
+                    put("platform", acceptance.platform)
+                    put("offered", JSONArray().also { a -> acceptance.offered.forEach { a.put(it.id) } })
+                    put("accepted", JSONArray().also { a -> acceptance.accepted.forEach { a.put(it.id) } })
+                    put("at", acceptance.at)
+                    put("wantsWallet", acceptance.wantsWallet)
+                    put("offerId", acceptance.offerId)
+                    put("epk", acceptance.epk)
+                    put("linkKey", acceptance.linkKey)
+                }
+            )
+        }
+        runCatching {
+            target.parentFile?.mkdirs()
+            val part = File(target.parentFile, target.name + ".part-" + java.util.UUID.randomUUID())
+            part.writeText(array.toString())
+            runCatching {
+                java.nio.file.Files.move(
+                    part.toPath(),
+                    target.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                )
+            }.onFailure {
+                java.nio.file.Files.move(
+                    part.toPath(),
+                    target.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+            }
+        }.onFailure {
+            PrismPlatform.log.error(TAG, "Could not save the acceptance in progress", it)
+        }
+    }
 
     fun all(): List<Trust> {
         val source = file() ?: return emptyList()
@@ -848,6 +941,14 @@ object TrustedDevices {
      */
     fun pendingOffers(): List<PendingOffer> = pending.values.sortedBy { it.arrivedAt }
 
+    /**
+     * Called with every offer that has just been added to the pending list.
+     *
+     * Set by the platform's UI, because the store has no screen and no main looper: see [onOffer]
+     * for why merely storing an offer is not enough for somebody to answer it.
+     */
+    var onOfferArrived: ((PendingOffer) -> Unit)? = null
+
     fun dismissOffer(fingerprint: String) {
         pending.remove(fingerprint)
     }
@@ -1064,7 +1165,7 @@ object TrustedDevices {
             }
         }
 
-        pending[fingerprint] = PendingOffer(
+        val offer = PendingOffer(
             fingerprint = fingerprint,
             name = json.optString("name").ifBlank { peerIp },
             platform = json.optString("platform"),
@@ -1075,7 +1176,13 @@ object TrustedDevices {
             id = json.optString("id"),
             epk = json.optString("epk"),
         )
+        pending[fingerprint] = offer
         PrismPlatform.log.info(TAG, "Trust offered by ${json.optString("name")} ($peerIp)")
+        // TOLD, NOT ONLY STORED. Every platform used to show offers only when a screen happened to
+        // be opened, so an offer that arrived while the app was already in front sat here with
+        // nothing on screen -- and the person on the other device waited for a code that could not
+        // be typed. The listener is what puts the prompt on whatever screen is already visible.
+        runCatching { onOfferArrived?.invoke(offer) }
         true
     }.getOrDefault(false)
 
@@ -1128,6 +1235,7 @@ object TrustedDevices {
         // either side.
         if (accepted.isEmpty()) {
             acceptances.remove(fingerprint)
+            saveAcceptances()
             sendReply(offer.ip, emptySet(), proof = null)
             return true
         }
@@ -1144,6 +1252,9 @@ object TrustedDevices {
             epk = epk,
             linkKey = linkKey,
         )
+        // Written before the answer goes out, not after: the confirmation can arrive within
+        // milliseconds on a fast mesh, and it is the confirmation that reads this back.
+        saveAcceptances()
         sendReply(offer.ip, accepted, proof, wantsWallet = wantsWallet, offerId = offer.id, epk = epk)
         retryReply(fingerprint)
         return true
@@ -1495,6 +1606,7 @@ object TrustedDevices {
             .intersect(pending.offered)
             .intersect(pending.accepted)
         acceptances.remove(fingerprint)
+        saveAcceptances()
         if (accepted.isEmpty()) return false
 
         save(all().filterNot { it.answersTo(fingerprint) })

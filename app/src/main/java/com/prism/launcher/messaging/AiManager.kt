@@ -122,6 +122,45 @@ object AiManager {
         val maxTokens = PrismSettings.getMaxTokens()
         val mode = PrismSettings.getAiMode()
 
+        // A MATHS BLOCK IN A REPLY IS RUN, NOT READ. Sam is told she can hand exact work to Mathy
+        // by writing a [[mathy]] block (see MathyBridge); this turns that block into the values it
+        // produced, whichever backend answered it. Characters and one-off callers keep their text
+        // exactly as the model wrote it.
+        val answer: (String) -> String = { raw ->
+            if (!plainText && persona.isBlank() && assistantName == "Sam") {
+                com.prism.launcher.mathy.MathyBridge.expand(raw)
+            } else {
+                raw
+            }
+        }
+
+        // SAM'S OWN SKILLS ANSWER FIRST. Alarms, timers, calls, texts, calendars, maths, unit
+        // conversions, device switches, music, navigation and the other three hundred things she
+        // can do are handled here, in Kotlin, with no model and no network. A text model is still
+        // asked about everything this does not recognise, so a local model makes her better rather
+        // than being required for her to work at all.
+        //
+        // Only for Sam herself: a character built on Sam has its own persona and must not be
+        // hijacked into setting an alarm instead of answering in character.
+        if (!plainText && imageUri == null && persona.isBlank() && assistantName == "Sam" &&
+            com.prism.launcher.sam.SamSettings.getSkillsFirst()
+        ) {
+            // MATHY ANSWERS BEFORE ANY MODEL IS ASKED, and with no model at all. A derivative, an
+            // integral or an equation either has an exact answer or it does not, and a language
+            // model producing one from memory is the worst of both: it reads as authoritative and
+            // is often wrong. Only a complete answer is taken, so a maths request that Mathy has no
+            // rule for still reaches the model below with the instructions to call Mathy itself.
+            // Guarded: a fault in the maths engine must cost the maths answer, never the reply.
+            val maths = runCatching { com.prism.launcher.mathy.Mathy.ask(userText) }.getOrNull()
+            if (maths != null && maths.complete) {
+                return@withContext Pair(maths.text, Pair(null, null))
+            }
+            val skill = com.prism.launcher.sam.SamSkills.respond(userText)
+            if (skill != null && skill.isAnswer && skill.confidence >= 0.7f) {
+                return@withContext Pair(skill.text, Pair(null, null))
+            }
+        }
+
         // A P2P model selection (Settings > AI Engine > P2P Models) always takes priority when
         // present — picking one is an explicit "use this" action, independent of the Local/Cloud/
         // Local Cloud mode toggle.
@@ -136,7 +175,7 @@ object AiManager {
                 )
             }
             val textRaw = fetchP2pModelResponse(p2pModel.peerIp, userText, if (streaming) onToken else null)
-            return@withContext Pair(textRaw, Pair(null, null))
+            return@withContext Pair(answer(textRaw), Pair(null, null))
         }
 
         // Agentic tool-calling (Settings > Agentic Tools) takes over the whole turn when enabled
@@ -191,12 +230,15 @@ object AiManager {
         val skip = if (recapText.isEmpty()) 0 else recapCovers.coerceIn(0, history.size)
         val liveHistory = history.drop(skip)
         val liveSpeakers = speakers?.takeIf { it.size == history.size }?.drop(skip)
-        val prompt = foldHistory(
-            userText, liveHistory, recapText,
-            speakers = liveSpeakers,
-            assistantName = assistantName,
-            persona = persona,
-            whole = conversationKey != null,
+        val prompt = com.prism.launcher.mathy.MathyBridge.forModel(
+            foldHistory(
+                userText, liveHistory, recapText,
+                speakers = liveSpeakers,
+                assistantName = assistantName,
+                persona = persona,
+                whole = conversationKey != null,
+            ),
+            sam = !plainText && persona.isBlank() && assistantName == "Sam",
         )
 
         if (mode == PrismSettings.AI_MODE_CLOUD) {
@@ -205,7 +247,13 @@ object AiManager {
             // as model output. CloudSam now always asks the configured model; if it cannot answer,
             // the provider's own error comes back and is shown as a failure rather than theatre.
             val cloudModel = PrismSettings.getActiveCloudModel()
-                ?: return@withContext Pair("Error: No cloud model selected. Add one in Settings > AI Engine > Manage Cloud Models.", Pair(null, null))
+                ?: return@withContext Pair(
+                    samOfflineAnswer(
+                        userText,
+                        "No cloud model is selected. Add one in Settings > AI Engine > Manage Cloud Models.",
+                    ),
+                    Pair(null, null),
+                )
 
             val base64Image = imageUri?.let { encodeImageToBase64(context, it) }
 
@@ -214,17 +262,23 @@ object AiManager {
             } else {
                 CloudAiService.fetchResponse(cloudModel.baseUrl, cloudModel.apiKey, cloudModel.modelId, prompt, base64Image)
             }
-            return@withContext Pair(textRaw, Pair(null, null))
+            return@withContext Pair(answer(textRaw), Pair(null, null))
         } else if (mode == PrismSettings.AI_MODE_LOCAL_CLOUD) {
             val endpoint = PrismSettings.getSelectedOllamaEndpoint()
-                ?: return@withContext Pair("No Ollama model selected — scan for servers and pick one in Settings > AI Engine.", Pair(null, null))
+                ?: return@withContext Pair(
+                    samOfflineAnswer(
+                        userText,
+                        "No Ollama model is selected. Scan for servers and pick one in Settings > AI Engine.",
+                    ),
+                    Pair(null, null),
+                )
 
             val textRaw = if (streaming) {
                 CloudAiService.fetchOllamaChatStreaming(endpoint.host, endpoint.port, endpoint.model, prompt, onToken!!)
             } else {
                 CloudAiService.fetchOllamaChat(endpoint.host, endpoint.port, endpoint.model, prompt)
             }
-            return@withContext Pair(textRaw, Pair(null, null))
+            return@withContext Pair(answer(textRaw), Pair(null, null))
         } else {
             // A trained CakeChat answers here when the user has chosen it. Checked BEFORE the
             // model-path guard, because CakeChat has no .gguf -- its weights are Keras .h5 driven
@@ -259,7 +313,7 @@ object AiManager {
                     )
                     if (reply != null) {
                         onToken?.invoke(reply)
-                        return@withContext Pair(reply, Pair(null, null))
+                        return@withContext Pair(answer(reply), Pair(null, null))
                     }
                     // Falls through to the GGUF engine rather than failing: a CakeChat that cannot
                     // answer is a reason to use the other local model, not a reason to say nothing.
@@ -278,9 +332,7 @@ object AiManager {
                 // NAMES THE ACTUAL PROBLEM. Telling someone who deliberately selected CakeChat to
                 // "select a local model" describes a choice they already made, and sends them to
                 // Settings to fix something that is not wrong.
-                val message = cakeChatProblem
-                    ?: "Error: No local model selected. Please download or select one in Settings."
-                return@withContext Pair(message, Pair(null, null))
+                return@withContext Pair(samOfflineAnswer(userText, cakeChatProblem), Pair(null, null))
             }
 
             // The compute market, if the user pointed it at someone else's hardware.
@@ -330,7 +382,7 @@ object AiManager {
             if (allowOffload) {
                 // A peer has none of this conversation, so it always gets all of it.
                 meshResponse(context, modelPath, if (conversationKey != null) prompt else localText, onToken)?.let {
-                    return@withContext Pair(it, Pair(null, null))
+                    return@withContext Pair(answer(it), Pair(null, null))
                 }
             }
 
@@ -348,7 +400,7 @@ object AiManager {
             localSession = if (conversationKey != null && !failed) {
                 LocalSession(conversationKey, liveHistory.size + 2, recapText, GgufInferenceService.sessionEpoch)
             } else null
-            return@withContext Pair(response, Pair(null, null))
+            return@withContext Pair(answer(response), Pair(null, null))
         }
     }
 
@@ -552,6 +604,24 @@ object AiManager {
             append(if (speakers != null) "User: " else "New message:\n")
             append(userText)
         }
+    }
+
+    /**
+     * What Sam answers when no text model is configured.
+     *
+     * A missing model is not a reason to answer nothing. The skills are asked first, so an alarm
+     * still gets set and a conversion still gets made; only a request that genuinely needs a
+     * language model reaches the explanation, which names the setting AND says what does work, so
+     * the user can tell a missing model from a broken assistant.
+     */
+    private fun samOfflineAnswer(text: String, problem: String? = null): String {
+        val skill = com.prism.launcher.sam.SamSkills.respond(text)
+        if (skill != null && skill.isAnswer) return skill.text
+        if (problem != null) return problem
+        return "I can do that without a language model for alarms, timers, calls, texts, calendars, " +
+            "reminders, notes, maths, unit and currency conversions, music, navigation, device " +
+            "switches, battery and storage, and the rest of my built-in skills. This one needs a " +
+            "text model: add one in Settings > AI Engine, or ask me for something from that list."
     }
 
     private fun encodeImageToBase64(context: Context, uri: Uri): String? {

@@ -22,8 +22,23 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object VoiceCatalog {
 
-    data class Entry(val id: String, val name: String, val language: String, val female: Boolean?, val engineId: String, val cloned: Boolean = false) {
-        val engineName: String get() = if (cloned) "Cloned" else SpeechEngineCatalog.find(engineId)?.name ?: engineId
+    data class Entry(
+        val id: String,
+        val name: String,
+        val language: String,
+        val female: Boolean?,
+        val engineId: String,
+        val cloned: Boolean = false,
+        /** Set for a voice Prism ships by name rather than one an engine published. */
+        val character: Boolean = false,
+        /** The voice in its own words, for a picker that has room to say more than a name. */
+        val description: String? = null,
+    ) {
+        val engineName: String get() = when {
+            cloned -> "Cloned"
+            character -> "Prism"
+            else -> SpeechEngineCatalog.find(engineId)?.name ?: engineId
+        }
         val label: String get() = buildString {
             append(name).append(" · ").append(engineName)
             if (language.isNotBlank()) append(" · ").append(language)
@@ -33,7 +48,18 @@ object VoiceCatalog {
 
     fun all(): List<Entry> {
         val out = ArrayList<Entry>()
-        runCatching { ClonedVoices.all().forEach { out += Entry(it.id, it.displayName, it.languageDisplay, it.gender == KokoroVoices.Gender.FEMALE, "clone", cloned = true) } }
+        runCatching {
+            ClonedVoices.all().forEach { clone ->
+                // Prism's two built-in voices are clones too; the only difference is that they
+                // have a description and are named as Prism's rather than as the user's.
+                val named = CharacterVoices.find(clone.id)
+                out += Entry(
+                    clone.id, clone.displayName, clone.languageDisplay,
+                    clone.gender == KokoroVoices.Gender.FEMALE, "clone", cloned = true,
+                    character = named != null, description = named?.description,
+                )
+            }
+        }
         KokoroVoices.ALL.forEach { out += Entry(it.id, it.displayName, it.language.display, it.gender == KokoroVoices.Gender.FEMALE, "kokoro") }
         for (engine in SpeechEngineCatalog.ADDITIONAL) {
             // Sherpa's Kokoro pack speaks Kokoro's own voices: they are already listed under Kokoro.
@@ -47,7 +73,12 @@ object VoiceCatalog {
 
     fun find(id: String): Entry? = all().firstOrNull { it.id == id }
 
-    /** Which engine [id] belongs to: "kokoro", an engine id, or "clone". */
+    /**
+     * Which engine [id] belongs to: "kokoro", an engine id, or "clone".
+     *
+     * A named voice belongs to Kokoro because that is the voice it is made of and the one other
+     * engines borrow a recording of; it is not a voice of its own until something speaks it.
+     */
     fun owner(id: String): String = when {
         ClonedVoices.isCloned(id) -> "clone"
         id.contains(':') -> id.substringBefore(':')

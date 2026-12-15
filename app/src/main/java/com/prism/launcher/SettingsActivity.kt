@@ -44,10 +44,22 @@ class SettingsActivity : PrismBaseActivity() {
      * dropped by being forgotten in a new list. Anything whose header is not claimed below
      * still appears, under "Other" — the partition is total by construction.
      */
-    private data class Group(val title: String, val summary: String, val headers: List<String>)
+    internal data class Group(val title: String, val summary: String, val headers: List<String>)
 
-    private companion object {
+    internal companion object {
         const val EXTRA_GROUP = "settings_group"
+
+        /**
+         * A section to scroll to when this screen opens.
+         *
+         * Set by a drawer search result, which names one section rather than only the group it
+         * lives in. Without it a tap on "Speech" would open Intelligence & Messaging at its top,
+         * which is not what the row said.
+         */
+        const val EXTRA_HEADER = "settings_header"
+
+        /** A query to run as soon as the screen opens, for the drawer's "search all settings" row. */
+        const val EXTRA_QUERY = "settings_query"
 
         val GROUPS = listOf(
             Group(
@@ -97,6 +109,8 @@ class SettingsActivity : PrismBaseActivity() {
                 "Intelligence & Messaging",
                 "AI engine, models, image generation, Nora, Aether and response behaviour",
                 listOf(
+                    // Sam's own screen: voice, personality, appearance and privacy.
+                    "Sam",
                     "Intelligence & Messaging",
                     // Claimed explicitly, or it falls through to "Other" -- a header that no group
                     // lists is not shown where it was written, it is swept into the catch-all.
@@ -123,6 +137,14 @@ class SettingsActivity : PrismBaseActivity() {
                 "Mouse",
                 "RGB glow styles, flows and custom effects",
                 listOf("Mouse")
+            ),
+            // Only ever populated on a handheld console, where buildItems() has rows for it. The
+            // group is still declared here so the drawer's settings search can say where a row
+            // lives without a second list of section names to keep in step.
+            Group(
+                "Handheld",
+                "Present this console as a Bluetooth controller and map its buttons",
+                listOf("Handheld")
             ),
             Group(
                 "Storage",
@@ -162,6 +184,18 @@ class SettingsActivity : PrismBaseActivity() {
     private val dataFolderPicker =
         registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
             if (uri != null) confirmDataFolder(uri)
+        }
+
+    /**
+     * The Bluetooth permission the handheld controller needs before it can register a HID profile.
+     *
+     * Registered as a field rather than when the switch is tapped, because a launcher registered
+     * after an Activity is started throws. Granting it is what turns the switch into a running
+     * server, so the grant is the moment it starts rather than a step the user has to repeat.
+     */
+    private val bluetoothPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) com.prism.launcher.handheld.HandheldBluetoothService.start(this)
         }
 
     /** One header's worth of settings, in the order [buildItems] produced them. */
@@ -1588,8 +1622,11 @@ class SettingsActivity : PrismBaseActivity() {
         activeGroup = intent.getStringExtra(EXTRA_GROUP)
         binding.settingsTitle.text = activeGroup ?: "Settings"
 
-        // Search on the root only; inside a group the list is already short.
-        binding.settingsSearch.visibility = if (activeGroup == null) View.VISIBLE else View.GONE
+        // Search on the root only; inside a group the list is already short. A query handed in by
+        // the launcher's search box counts as searching, so the field is shown for it too.
+        val handoffQuery = intent.getStringExtra(EXTRA_QUERY).orEmpty()
+        binding.settingsSearch.visibility =
+            if (activeGroup == null || handoffQuery.isNotBlank()) View.VISIBLE else View.GONE
         binding.settingsSearch.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
@@ -1603,6 +1640,23 @@ class SettingsActivity : PrismBaseActivity() {
         adapter = SettingsAdapter(displayItems(), this::onItemClick)
         binding.settingsList.layoutManager = LinearLayoutManager(this)
         binding.settingsList.adapter = adapter
+
+        // A result from the launcher's search box arrives as a group plus the section it named.
+        // Scrolled after layout, because a position can only be scrolled to once the list exists.
+        val handoffHeader = intent.getStringExtra(EXTRA_HEADER)
+        if (handoffHeader != null) {
+            binding.settingsList.post { scrollToHeader(handoffHeader) }
+        }
+        if (handoffQuery.isNotBlank()) {
+            binding.settingsSearch.setText(handoffQuery)
+            binding.settingsSearch.setSelection(handoffQuery.length)
+        }
+    }
+
+    /** Scrolls the current list to the section titled [header], if it is on screen. */
+    private fun scrollToHeader(header: String) {
+        val index = displayItems().indexOfFirst { it is SettingItem.Header && it.title == header }
+        if (index >= 0) binding.settingsList.scrollToPosition(index)
     }
 
     /**
@@ -2696,6 +2750,13 @@ class SettingsActivity : PrismBaseActivity() {
                     }
                 },
                 isEnabled = PrismSettings.getVpnTunnelingEnabled()
+            ),
+
+            SettingItem.Header("Sam"),
+            SettingItem.Nav(
+                "Sam",
+                "Voice profile, speaking rate, personality, appearance and privacy",
+                { startActivity(Intent(this, com.prism.launcher.sam.SamSettingsActivity::class.java)) },
             ),
 
             SettingItem.Header("Intelligence & Messaging"),
@@ -4680,7 +4741,30 @@ class SettingsActivity : PrismBaseActivity() {
                     )
                 }
             )
+        ) + handheldRows()
+    }
+
+    /**
+     * The Handheld section.
+     *
+     * EMPTY ON ANYTHING THAT IS NOT A CONSOLE, which is what keeps this feature invisible on a phone
+     * rather than merely irrelevant: a section with no rows is skipped by the list, and a header with
+     * nothing under it would be a worse answer than no header.
+     */
+    private fun handheldRows(): List<SettingItem> =
+        com.prism.launcher.handheld.HandheldSettingsRows.items(
+            activity = this,
+            onChanged = { refresh() },
+            requestBluetooth = { requestHandheldBluetooth() },
         )
+
+    /** Asks for BLUETOOTH_CONNECT on the releases that have it, then starts the server. */
+    private fun requestHandheldBluetooth() {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            bluetoothPermission.launch(android.Manifest.permission.BLUETOOTH_CONNECT)
+        } else {
+            com.prism.launcher.handheld.HandheldBluetoothService.start(this)
+        }
     }
 
     /**

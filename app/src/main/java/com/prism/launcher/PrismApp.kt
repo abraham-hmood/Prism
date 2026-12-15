@@ -82,6 +82,38 @@ class PrismApp : Application(), ComponentCallbacks2 {
      * The base class keeps its own call: it also runs on content changes, and an idempotent walk of
      * the view tree twice is cheap next to a screen that does not get themed at all.
      */
+    /**
+     * Records whether this machine is a handheld console.
+     *
+     * THE GAMEPAD QUESTION IS ASKED OF THE INPUT SYSTEM, not of a preference: a G Cloud reports its
+     * own buttons as a gamepad source, while a phone reports none until somebody pairs one. The
+     * telephony feature is the other half of the fallback rule, so a phone with a paired pad is not
+     * mistaken for a console. An exception here is not worth crashing the launcher over, which is
+     * why every read is wrapped: the answer only decides whether a settings section exists.
+     */
+    private fun installHandheldDetection() {
+        val gamepad = runCatching {
+            android.view.InputDevice.getDeviceIds().any { id ->
+                val device = android.view.InputDevice.getDevice(id) ?: return@any false
+                device.sources and
+                    (android.view.InputDevice.SOURCE_GAMEPAD or android.view.InputDevice.SOURCE_JOYSTICK) != 0
+            }
+        }.getOrDefault(false)
+        val telephony = runCatching {
+            packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TELEPHONY)
+        }.getOrDefault(false)
+        com.prism.launcher.handheld.HandheldDetection.install(
+            com.prism.launcher.handheld.HandheldDetection.detect(
+                manufacturer = android.os.Build.MANUFACTURER.orEmpty(),
+                brand = android.os.Build.BRAND.orEmpty(),
+                model = android.os.Build.MODEL.orEmpty(),
+                deviceName = android.os.Build.DEVICE.orEmpty(),
+                hasGamepad = gamepad,
+                hasTelephony = telephony,
+            ),
+        )
+    }
+
     private fun installThemeCoverage() {
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) {
@@ -94,6 +126,7 @@ class PrismApp : Application(), ComponentCallbacks2 {
             override fun onActivityResumed(activity: android.app.Activity) {
                 runCatching { PrismDirection.apply(activity) }
                 runCatching { com.prism.launcher.theme.ThemeSkin.apply(activity) }
+                com.prism.launcher.trusted.TrustedDeviceOffers.noteResumed(activity)
                 // A trusted device may have asked to bridge a folder while Prism was in the
                 // background. The phrase has to be read off THIS screen, so it is shown as soon as
                 // one exists rather than being dropped.
@@ -104,7 +137,8 @@ class PrismApp : Application(), ComponentCallbacks2 {
             }
 
             override fun onActivityStarted(activity: android.app.Activity) = Unit
-            override fun onActivityPaused(activity: android.app.Activity) = Unit
+            override fun onActivityPaused(activity: android.app.Activity) =
+                com.prism.launcher.trusted.TrustedDeviceOffers.notePaused(activity)
             override fun onActivityStopped(activity: android.app.Activity) = Unit
             override fun onActivitySaveInstanceState(activity: android.app.Activity, outState: android.os.Bundle) = Unit
             override fun onActivityDestroyed(activity: android.app.Activity) = Unit
@@ -224,6 +258,28 @@ class PrismApp : Application(), ComponentCallbacks2 {
         // Initialize Terminal Diagnostics & Crash Interceptor
         PrismLogger.init(this)
 
+        // The two voices Prism ships by name are installed into the clone registry once, here
+        // rather than on whichever screen first lists voices: a podcast cast to Sadie Lane, or a
+        // call to Marlow Quinn, can happen before that screen has ever been opened. File work, so
+        // it is not done on the main thread.
+        Thread(
+            {
+                // Installed, then made speakable: each voice says its words through a published
+                // Kokoro voice this device may never have fetched, and fetching half a megabyte
+                // here is what keeps the first sentence in that voice from failing.
+                runCatching { com.prism.launcher.speech.CharacterVoices.install() }
+                runCatching { com.prism.launcher.speech.CharacterVoices.warmBaseVoices() }
+            },
+            "prism-voice-install",
+        ).start()
+
+        // SAM'S HANDS. Installed once for the process, after the sandbox guard above, so the
+        // alarms, calls, torch and the rest are available to every skill. A host that never
+        // installs them makes every action decline rather than crash.
+        runCatching {
+            com.prism.launcher.sam.SamDeviceActions.install(com.prism.launcher.sam.AndroidSamActions(this))
+        }
+
         // HEAT AND MEMORY, FROM THE PLATFORM RATHER THAN FROM A SETTING. Every process that can run
         // inference needs its own copy of this state (the :aether process loads models too), which
         // is why it starts here instead of in onCreateMainProcess. Registered before anything can
@@ -251,6 +307,14 @@ class PrismApp : Application(), ComponentCallbacks2 {
             audio = com.prism.launcher.speech.AndroidAudioSink(),
             main = com.prism.launcher.speech.AndroidMainThread
         )
+
+        // HANDHELD CONSOLES. Decided once, here, because Settings, the Bluetooth service and the
+        // key router all ask the same question and none of them should re-read `Build` to answer
+        // it. The controller comes back with the process when the switch is on, which is the other
+        // half of what "starts automatically" means.
+        installHandheldDetection()
+        runCatching { com.prism.launcher.handheld.HandheldDiscovery.discoverIfNeeded(this) }
+        runCatching { com.prism.launcher.handheld.HandheldBluetoothService.startIfEnabled(this) }
 
         // The mesh's static encryption keys are wrapped by the hardware keystore (StrongBox where the
         // phone has one) before anything can start the mesh and make them.
@@ -426,6 +490,9 @@ class PrismApp : Application(), ComponentCallbacks2 {
         // implementation serves both platforms, and on Android its transport is THIS build's mesh service
         // rather than MeshCore's own socket -- two sockets on UDP 8081 in one process would fight.
         com.prism.launcher.trusted.TrustedDevices.install(java.io.File(filesDir, "trust"))
+        // So an offer that arrives while a screen is already open is shown on it, rather than
+        // waiting for the next time the launcher is resumed.
+        com.prism.launcher.trusted.TrustedDeviceOffers.install(this)
         com.prism.launcher.trusted.TrustedDevices.localPlatform =
             com.prism.launcher.mesh.MeshComputeRegistry.PLATFORM_ANDROID
         com.prism.launcher.trusted.TrustedDevices.localName = {

@@ -48,6 +48,18 @@ class PrismTunnelEngine(private val context: Context) {
     @Volatile
     private var clientServerReachable: Boolean = false
 
+    /**
+     * The configuration the last membership probe was made for.
+     *
+     * A RECONNECT IS NOT A CHANGE OF MESH. This used to reset [clientServerReachable] to false at
+     * the top of every [startP2pClientMode], so a client whose link flapped lost its membership for
+     * as long as the next probe took, and any screen asking in that window said "not on a meshnet"
+     * while the tunnel was carrying traffic. The answer is kept across a re-probe of the same
+     * configuration and only cleared when the configuration itself changes, or when a probe for it
+     * actually fails.
+     */
+    private var probedConfig: String = ""
+
     /** Invalidates an in-flight probe when the tunnel is torn down or reconfigured. */
     @Volatile
     private var clientProbeGeneration: Int = 0
@@ -493,14 +505,29 @@ class PrismTunnelEngine(private val context: Context) {
         // the active one: [PrismProxyClient] installs fallbacks, so a reachable second server is a
         // working tunnel even when the first is down. The probe is off the main thread and guarded
         // by a generation so a reply from an old configuration cannot turn the new one green.
-        clientServerReachable = false
-        val generation = ++clientProbeGeneration
         val servers = PrismSettings.getPrismServers()
+        val config = PrismSettings.getVpnMode() + "|" + PrismSettings.getPrismVpnRole() + "|" +
+            servers.joinToString(",") { it.address + ":" + it.port + ":" + it.isActive }
+        if (config != probedConfig) {
+            probedConfig = config
+            clientServerReachable = false
+        }
+        val generation = ++clientProbeGeneration
         if (servers.isEmpty()) {
-            com.prism.launcher.PrismLogger.logWarning(
-                "PrismTunnel",
-                "Prism client mode has no server in the fleet; the device is not on a meshnet.",
-            )
+            // NO FLEET, SO THERE IS NOTHING TO PROBE. That is off the mesh unless a probe for this
+            // same configuration already answered yes, in which case the answer stands: an engine
+            // that restarts while the user edits settings must not erase a link that still works.
+            if (clientServerReachable) {
+                com.prism.launcher.PrismLogger.logInfo(
+                    "PrismTunnel",
+                    "Prism client mode, no fleet listed; keeping the membership already proved.",
+                )
+            } else {
+                com.prism.launcher.PrismLogger.logWarning(
+                    "PrismTunnel",
+                    "Prism client mode has no server in the fleet; the device is not on a meshnet.",
+                )
+            }
             return
         }
         Thread({

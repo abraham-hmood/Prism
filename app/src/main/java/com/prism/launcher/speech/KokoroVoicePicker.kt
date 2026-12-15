@@ -203,7 +203,18 @@ object KokoroVoicePicker {
             val voiceId = ordered.getOrNull(selectedIndex)?.id ?: current
             // Preview never dismisses: the whole point is auditioning voices in place.
             PrismSpeaker.preview(voiceId) { error ->
-                if (error != null) Toast.makeText(context, error, Toast.LENGTH_LONG).show()
+                if (error != null) {
+                    // The full message in a dialog rather than a two-second line: an engine failure
+                    // names nodes and files, and a toast is gone before any of it can be read.
+                    com.prism.launcher.PrismProblemDialog.show(
+                        activity,
+                        "That voice could not be spoken",
+                        error,
+                        tag = "VoicePreview",
+                        detail = "Voice: " + VoiceChoices.labelOf(voiceId) + " (" + voiceId + ")" +
+                            (PrismSpeaker.activeEngineName?.let { "\nEngine: $it" } ?: ""),
+                    )
+                }
             }
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
@@ -245,7 +256,17 @@ object KokoroVoicePicker {
             onComplete()
             return
         }
-        if (ClonedVoices.isCloned(voiceId) || com.prism.launcher.speech.VoiceCatalog.owner(voiceId) != "kokoro") {
+        if (ClonedVoices.isCloned(voiceId)) {
+            // A clone needs no style file of its own, but it does need the published voice its
+            // words are spoken through. Fetched here so that selecting it is enough, rather than
+            // leaving the first sentence to discover it is missing.
+            Thread({
+                ClonedVoices.ensureBaseVoice(voiceId)
+                android.os.Handler(android.os.Looper.getMainLooper()).post { onComplete() }
+            }, "kokoro-clone-base-$voiceId").apply { isDaemon = true; start() }
+            return
+        }
+        if (com.prism.launcher.speech.VoiceCatalog.owner(voiceId) != "kokoro") {
             onComplete()
             return
         }
@@ -255,7 +276,15 @@ object KokoroVoicePicker {
         Thread({
             val error = KokoroInstall.downloadVoice(voiceId)
             android.os.Handler(android.os.Looper.getMainLooper()).post {
-                if (error != null) Toast.makeText(context, error, Toast.LENGTH_LONG).show()
+                if (error != null) {
+                    com.prism.launcher.PrismProblemDialog.show(
+                        context,
+                        "That voice could not be fetched",
+                        error,
+                        tag = "VoiceDownload",
+                        detail = "Voice: " + KokoroVoices.labelOf(voiceId) + " (" + voiceId + ")",
+                    )
+                }
                 onComplete()
             }
         }, "kokoro-voice-$voiceId").apply { isDaemon = true; start() }

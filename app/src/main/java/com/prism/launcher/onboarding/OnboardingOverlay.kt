@@ -258,7 +258,8 @@ class OnboardingOverlay(context: Context) : LinearLayout(context) {
         val accountStep = step.special == OnboardingContent.Step.Special.LYKE_ACCOUNT
         val lockStep = step.special == OnboardingContent.Step.Special.LOCK_SETUP
         val bridgesStep = step.special == OnboardingContent.Step.Special.MESSAGING_BRIDGES
-        glyph.visibility = if (interactive || walletStep || accountStep || bridgesStep || lockStep) View.GONE else View.VISIBLE
+        val samVoiceStep = step.special == OnboardingContent.Step.Special.SAM_VOICE
+        glyph.visibility = if (interactive || walletStep || accountStep || bridgesStep || lockStep || samVoiceStep) View.GONE else View.VISIBLE
         // The explanatory paragraph stays: the pad needs the context that explains why the
         // three swipes must agree and why horizontal ones are edge-only, and the wallet needs
         // to say why it is being asked for before it asks.
@@ -307,6 +308,14 @@ class OnboardingOverlay(context: Context) : LinearLayout(context) {
                 }
             })
             specialHost.addView(setup)
+        }
+
+        if (samVoiceStep) {
+            // The same view Settings uses. It is skippable and it does not gate the tour: a user who
+            // says nothing here still gets an assistant, just one that cannot recognise their voice.
+            val enrollment = com.prism.launcher.sam.SamVoiceEnrollmentView(context)
+            enrollment.onDone = { applyGateState() }
+            specialHost.addView(enrollment)
         }
 
         if (bridgesStep) {
@@ -391,6 +400,10 @@ class OnboardingOverlay(context: Context) : LinearLayout(context) {
 
     private fun finish() {
         PrismSettings.setOnboardingSeen(true)
+        // The tour is over, which is the one moment a new user is not waiting for a voice and the
+        // reason for a 131 MB download is obvious. Without it the first cloned voice they pick
+        // fails on a file they were never told about. Non-blocking: the overlay closes at once.
+        com.prism.launcher.speech.CloneModelsBootstrap.start()
         onDone?.invoke()
         (parent as? ViewGroup)?.removeView(this)
     }

@@ -26,18 +26,30 @@ import java.math.BigInteger
  */
 object Ed25519 {
 
+    /**
+     * Two, spelled this way because `BigInteger.TWO` does not exist before Android 13.
+     *
+     * A FIELD LOOKUP, NOT A COMPILE ERROR: the constant is a static field on the platform class, so
+     * the build succeeds against a modern SDK and the first device that touches this object on
+     * Android 11 or 12 throws NoSuchFieldError from its class initialiser. Every caller then sees
+     * ExceptionInInitializerError, and on those devices the mesh listener died the first time a peer
+     * sent a DNS sync, because Ed25519 is what verifies it. minSdk is 26, so that is most of the
+     * devices this app supports.
+     */
+    private val TWO: BigInteger = BigInteger.ONE.add(BigInteger.ONE)
+
     /** Field modulus, 2^255 - 19. */
-    val P: BigInteger = BigInteger.TWO.pow(255).subtract(BigInteger.valueOf(19))
+    val P: BigInteger = TWO.pow(255).subtract(BigInteger.valueOf(19))
 
     /** Group order, 2^252 + 27742317777372353535851937790883648493. */
-    val L: BigInteger = BigInteger.TWO.pow(252)
+    val L: BigInteger = TWO.pow(252)
         .add(BigInteger("27742317777372353535851937790883648493"))
 
     /** Curve constant d = -121665/121666 mod p. */
     private val D: BigInteger = BigInteger.valueOf(-121665)
         .multiply(BigInteger.valueOf(121666).modInverse(P)).mod(P)
 
-    private val TWO_D: BigInteger = D.multiply(BigInteger.TWO).mod(P)
+    private val TWO_D: BigInteger = D.multiply(TWO).mod(P)
 
     /** Base point: y = 4/5, with the even x. */
     private val BASE: Point by lazy {
@@ -60,7 +72,7 @@ object Ed25519 {
         val a = p.y.subtract(p.x).multiply(q.y.subtract(q.x)).mod(P)
         val b = p.y.add(p.x).multiply(q.y.add(q.x)).mod(P)
         val c = p.t.multiply(TWO_D).multiply(q.t).mod(P)
-        val d = p.z.multiply(BigInteger.TWO).multiply(q.z).mod(P)
+        val d = p.z.multiply(TWO).multiply(q.z).mod(P)
         val e = b.subtract(a).mod(P)
         val f = d.subtract(c).mod(P)
         val g = d.add(c).mod(P)
@@ -105,14 +117,14 @@ object Ed25519 {
         val v = D.multiply(y2).add(BigInteger.ONE).mod(P)
 
         // x = (u/v)^((p+3)/8), with the standard correction when that root is off by sqrt(-1).
-        val candidate = u.multiply(v.modPow(P.subtract(BigInteger.TWO), P)).mod(P)
+        val candidate = u.multiply(v.modPow(P.subtract(TWO), P)).mod(P)
             .modPow(P.add(BigInteger.valueOf(3)).divide(BigInteger.valueOf(8)), P)
 
         var x = candidate
         val check = x.multiply(x).multiply(v).mod(P)
         if (check != u.mod(P)) {
             if (check != u.negate().mod(P)) return null
-            val sqrtMinusOne = BigInteger.TWO.modPow(
+            val sqrtMinusOne = TWO.modPow(
                 P.subtract(BigInteger.ONE).divide(BigInteger.valueOf(4)), P
             )
             x = x.multiply(sqrtMinusOne).mod(P)

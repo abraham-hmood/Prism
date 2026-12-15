@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The "S" disc at the top of a call. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="oval">
+    <solid android:color="#33223A66" />
+    <stroke android:width="1dp" android:color="#4D6E8BD6" />
+</shape>

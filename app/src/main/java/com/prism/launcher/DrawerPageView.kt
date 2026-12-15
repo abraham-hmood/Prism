@@ -121,6 +121,7 @@ class DrawerPageView(
         val pages: List<DrawerItem.Page>,
         val widgets: List<DrawerItem.Widget>,
         val notifications: List<NotificationHistory.Record>,
+        val settings: List<PrismSettingsIndex.Entry>,
     )
 
     private var localSearch: LocalSearchResults? = null
@@ -521,6 +522,14 @@ class DrawerPageView(
                     .take(WIDGET_RESULT_LIMIT)
             }
 
+            // Prism's own settings, matched by name as well as by section. Read off the main
+            // thread with the rest: the catalogue behind it reads several hundred rows the first
+            // time it is asked, and a keystroke must not pay for that.
+            val settings = withContext(Dispatchers.IO) {
+                runCatching { PrismSettingsIndex.search(query, limit = SETTINGS_RESULT_LIMIT) }
+                    .getOrDefault(emptyList())
+            }
+
             val queryChanged = localSearch?.query != query
             if (queryChanged) {
                 // The web section belongs to this query; old results for the previous one must
@@ -534,6 +543,7 @@ class DrawerPageView(
                 pages = searchPages(query),
                 widgets = widgets,
                 notifications = notifications,
+                settings = settings,
             )
             submitSearchResults(query)
             // A package-list refresh can re-run the local filter for the same query; do not make
@@ -575,6 +585,17 @@ class DrawerPageView(
                 addAll(local.pages)
             }
             addAll(local.apps)
+            // Prism's own settings, directly under the app matches. The apps come first because
+            // launching something is what this screen is mainly for, but a setting that answers
+            // what was typed belongs in the same list rather than a second search elsewhere.
+            val settings = local.settings
+            if (settings.isNotEmpty()) {
+                add(DrawerItem.Section("Settings"))
+                settings.forEach { add(DrawerItem.Setting(it)) }
+                // The sections above are the index's answers; this hands the words to the
+                // settings screen itself, which searches every row inside them.
+                add(DrawerItem.SettingsSearch(query))
+            }
             if (webResultsQuery == query && webResults.isNotEmpty()) {
                 add(DrawerItem.Section("Web \u00b7 ${WebSearch.engineLabel()}"))
                 webResults.forEach { add(DrawerItem.WebResult(it)) }
@@ -650,6 +671,15 @@ class DrawerPageView(
 
         /** Same reasoning again: enough to be useful above the fold, not a results page. */
         const val WEB_RESULT_LIMIT = 5
+
+        /**
+         * How many settings the drawer's search shows.
+         *
+         * Larger than the other limits because a setting is the answer to the query rather than
+         * a related thing: someone typing "wireguard" wants the rows, and cutting them off at
+         * three would send them to another screen to finish the same search.
+         */
+        const val SETTINGS_RESULT_LIMIT = 10
 
         /**
          * Long enough that typing a word does not send one request per character, short enough

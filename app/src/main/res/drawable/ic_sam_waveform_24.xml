@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Send is drawn as a voice waveform, matching the reference's circular waveform button. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M2.6,10.2h1.8v3.6H2.6z M6.1,7.6h1.8v8.8H6.1z M9.6,5h1.8v14H9.6z M13.1,7.6h1.8v8.8h-1.8z M16.6,10.2h1.8v3.6h-1.8z M20.1,9.1h1.8v5.8h-1.8z" />
+</vector>

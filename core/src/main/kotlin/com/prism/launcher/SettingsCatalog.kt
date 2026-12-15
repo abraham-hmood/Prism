@@ -191,6 +191,12 @@ object SettingsCatalog {
         OPEN_EMAIL_SERVER, OPEN_EMAIL_CLIENT, EMAIL_CHECK_PORTS, EMAIL_BACKUP,
         EMAIL_CLEAR_LOG, EMAIL_REPUTATION,
         UPDATE_REPOSITORIES, CHECK_FOR_UPDATES, AUTO_SELECT_INFERENCE_MODE,
+
+        /** Opens the drag-to-place editor for one handheld control; [Action.argument] is its id. */
+        OPEN_HANDHELD_KEY,
+
+        /** Asks the user to press the button they want to add to the handheld's map. */
+        ADD_HANDHELD_KEY,
     }
 
     data class Section(val title: String, val items: List<Item>)
@@ -238,6 +244,15 @@ object SettingsCatalog {
         // A group of its own rather than a row in Launcher Aesthetic: the Mouse page is a control
         // surface, not a launcher pattern, and its colour editor and script editor are full screens.
         Group("Mouse", "RGB glow styles, flows and custom effects", listOf("Mouse")),
+        // A console only shows these rows at all (see HandheldDetection), which is why the group
+        // is declared unconditionally: a group whose every row is irrelevant is skipped by the
+        // host, and a conditional group would make the section's absence and the machine's identity
+        // two different facts to keep in step.
+        Group(
+            "Handheld",
+            "Present this console as a Bluetooth controller and map its buttons to the screen",
+            listOf("Handheld"),
+        ),
         Group("Personal", "Lock screen, medical card and getting started", listOf("Medical", "Getting started")),
         Group("Media", "Stremio", listOf("Stremio")),
         Group(
@@ -285,7 +300,7 @@ object SettingsCatalog {
         privacyAndHistory(), accessPoints(), wireGuard(), intelligence(), speech(), faceModels(), musicModels(), videoModels(), llmModels(),
         diffusion(), aiImages(), nora(), aether(), responseBehavior(), trustedDevices(), blocklist(),
         nameSystem(), typography(), writer(), mining(), sellingModels(), virtualization(),
-        gettingStarted(), medical(), stremio(), email(), systemUpdate(), storage(), display(), mouse(), minigames(), developer(),
+        gettingStarted(), medical(), stremio(), email(), systemUpdate(), storage(), display(), mouse(), handheld(), minigames(), developer(),
     )
 
     /** Every item, flattened, for a search box. */
@@ -366,6 +381,78 @@ object SettingsCatalog {
                 ),
             ),
         )
+    }
+
+    /**
+     * The Handheld section: a console's own controller, offered back to it.
+     *
+     * EVERY ROW IS GATED ON THE SAME QUESTION, `HandheldDetection.current`. That is not defensive
+     * tidiness: the hosts skip a section whose rows are all irrelevant, so on a phone or a computer
+     * the section and its group disappear, and the one thing that decides whether they exist is the
+     * machine's identity rather than a second setting somebody has to keep in step.
+     *
+     * The key rows come from the saved map rather than from [com.prism.launcher.handheld.HandheldKeys]
+     * so a button the user added by pressing it appears here too, with the label it was given, on the
+     * next build of this list.
+     */
+    private fun handheld(): Section {
+        val onConsole = { com.prism.launcher.handheld.HandheldDetection.current() != null }
+        // INVERTED ON PURPOSE. The list is locked while the server is on and editable while it is
+        // off, which is the direction the phone's screen uses too (see HandheldSettingsRows).
+        val listEditable = { !PrismSettings.getHandheldServerEnabled() }
+
+        val rows = ArrayList<Item>()
+        rows += Info(
+            "This console",
+            "Prism can present itself to this console's own games as the controller below",
+            value = {
+                com.prism.launcher.handheld.HandheldDetection.current()?.describe()
+                    ?: "Not a handheld console"
+            },
+            reach = Reach.PHONE_ACTS,
+            relevant = onConsole,
+        )
+        rows += Switch(
+            "Sandboxed Bluetooth server",
+            "Advertise a Bluetooth controller that this console connects to, so games which only " +
+                "accept a pad can find one. It comes back on its own when Prism starts again.",
+            get = { PrismSettings.getHandheldServerEnabled() },
+            set = { PrismSettings.setHandheldServerEnabled(it) },
+            reach = Reach.PHONE_ACTS,
+            relevant = onConsole,
+        )
+        rows += Choice(
+            "Present as",
+            "Which controller the console advertises over Bluetooth. Names are what a game's own " +
+                "controller support matches on.",
+            labels = com.prism.launcher.handheld.ControllerProfiles.ALL.map { it.label },
+            values = com.prism.launcher.handheld.ControllerProfiles.ALL.map { it.id },
+            get = { com.prism.launcher.handheld.ControllerProfiles.selected().id },
+            set = { PrismSettings.setHandheldController(it) },
+            reach = Reach.PHONE_ACTS,
+            relevant = onConsole,
+            enabled = listEditable,
+        )
+        rows += Action(
+            "Add a key",
+            "Press a button on the console and then drag it to where it should act on the screen",
+            Target.ADD_HANDHELD_KEY,
+            reach = Reach.PHONE_ACTS,
+            relevant = onConsole,
+            enabled = listEditable,
+        )
+        for (binding in com.prism.launcher.handheld.HandheldMap.load()) {
+            rows += Action(
+                binding.key.label,
+                binding.target.summary,
+                Target.OPEN_HANDHELD_KEY,
+                reach = Reach.PHONE_ACTS,
+                relevant = onConsole,
+                enabled = listEditable,
+                argument = binding.key.id,
+            )
+        }
+        return Section("Handheld", rows)
     }
 
     /** Named by no group, so it lands under Other -- the same place the phone puts it. */

@@ -635,4 +635,12 @@ if (project.hasProperty("prismNative")) {
 // files to a different Python than the one that wrote them.
 tasks.named<ProcessResources>("processResources") {
     exclude("__pycache__/**", "**/*.pyc")
+
+    // ONE COPY OF EACH ASSET, because two of the source dirs above are deliberately the same files:
+    // `sam/sam.sammesh` (and the rest of `app/src/main/assets`) is also present in this module's own
+    // resources, and with no strategy Gradle refuses the whole task with
+    // `Entry sam/sam.sammesh is a duplicate but no duplicate handling strategy has been set`.
+    // EXCLUDE keeps the first copy found and is deterministic: this module's own resources are
+    // searched before the added source dirs, so a desktop-specific asset wins over the shared one.
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 }

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The glowing disc behind Sam's brain glyph. Two rings: a soft radial fill and a bright edge. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="oval">
+    <gradient
+        android:type="radial"
+        android:gradientRadius="26dp"
+        android:startColor="#667C9EFF"
+        android:endColor="#147C9EFF" />
+    <stroke android:width="1.5dp" android:color="#B37C9EFF" />
+</shape>

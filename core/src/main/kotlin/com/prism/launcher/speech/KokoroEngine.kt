@@ -139,7 +139,9 @@ class KokoroEngine private constructor(
 
                 val reason = when {
                     playbackProblem != null -> playbackProblem
-                    producerErr[0] != null -> explain(producerErr[0])
+                    // The voice is passed through so a failure names the voice the user picked
+                    // rather than describing the machinery behind it.
+                    producerErr[0] != null -> explain(producerErr[0], voice)
                     else -> null
                 }
                 if (mine != generation) return@Thread
@@ -182,8 +184,16 @@ class KokoroEngine private constructor(
 
     private fun renderVoice(text: String, voiceId: String, speed: Float): Rendered {
         val clone = ClonedVoices.find(voiceId)
-        // A new clone speaks through its base voice; a legacy one has its own tensor on disk.
-        val styleVoice = clone?.baseVoiceId ?: voiceId
+        // A new clone speaks through a published voice, which is fetched here if this device does
+        // not have it yet -- the alternative was a picked voice failing with the name of a voice
+        // the user never chose. A legacy clone has its own tensor on disk and needs none.
+        val styleVoice = when {
+            clone == null -> voiceId
+            clone.baseVoiceId.isNullOrBlank() -> voiceId
+            else -> ClonedVoices.ensureBaseVoice(voiceId)
+                ?: ClonedVoices.standInBaseVoice(voiceId)
+                ?: throw IllegalStateException(ClonedVoices.unavailableReason(voiceId))
+        }
         val method = EmotionSteering.method()
 
         // A ReferenceSpeechEngine (Pocket TTS) speaks the text itself, directly in the clone's
@@ -364,7 +374,7 @@ class KokoroEngine private constructor(
      * reader that the fix is to pick a different download, which it is. See
      * [KokoroInstall.variantLabel] for which exports are affected.
      */
-    private fun explain(reason: Throwable?): String {
+    private fun explain(reason: Throwable?, voiceId: String? = null): String {
         val message = reason?.message ?: return "Kokoro could not produce audio"
         if (message.contains("Missing Input") || message.contains("SkipLayerNormalization")) {
             return "This Kokoro export is incomplete -- the model references a weight it does not " +
@@ -374,9 +384,15 @@ class KokoroEngine private constructor(
         }
         if (message.contains("conversion models")) {
             val engine = CloneEngines.active()
-            return "This is a cloned voice, and the ${engine.label} engine's models are not " +
-                "downloaded. Open voice cloning and download them once (${engine.totalSizeLabel()}); " +
-                "every clone works after that. Original error: " + message.take(160)
+            // Named after the voice, because that is the thing the user chose and the thing they
+            // can do something about. Which engine re-voices a clone, and what its models are
+            // called, is Prism's business -- it belongs in the second sentence, not the first.
+            val name = ClonedVoices.find(voiceId.orEmpty())?.displayName
+            val who = if (name != null) "$name needs" else "A cloned voice needs"
+            return "$who the ${engine.label} models before it can speak, and they are not " +
+                "downloaded yet. Open voice cloning and fetch them once " +
+                "(${engine.totalSizeLabel()}); every clone works after that. " +
+                "Original error: " + message.take(160)
         }
         return message
     }

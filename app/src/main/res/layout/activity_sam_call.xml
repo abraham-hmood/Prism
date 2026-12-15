@@ -1,0 +1,156 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  A call is Sam, and nothing else: her body fills the screen, a ring of voice bars sits over her
+  torso, and the only two controls are mute and hang up. The background is SamBackdropView in CALL
+  mode, which is the same renderer the conversation uses, so a call and a chat show the same person
+  rather than two different drawings of her.
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/samCallRoot"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#FF04060C">
+
+    <com.prism.launcher.messaging.SamBackdropView
+        android:id="@+id/samCallBackdrop"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <ImageButton
+        android:id="@+id/samCallBack"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
+        android:layout_gravity="top|start"
+        android:layout_marginStart="8dp"
+        android:layout_marginTop="16dp"
+        android:background="?attr/selectableItemBackgroundBorderless"
+        android:contentDescription="Back to the conversation"
+        android:padding="12dp"
+        android:src="@drawable/ic_back_24"
+        app:tint="#FFFFFFFF" />
+
+    <ImageButton
+        android:id="@+id/samCallMore"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="16dp"
+        android:layout_marginEnd="8dp"
+        android:background="?attr/selectableItemBackgroundBorderless"
+        android:contentDescription="Call options"
+        android:padding="12dp"
+        android:src="@drawable/ic_sam_more_horizontal_24"
+        app:tint="#FFFFFFFF" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:gravity="center_horizontal"
+        android:paddingTop="8dp"
+        android:paddingBottom="28dp">
+
+        <TextView
+            android:id="@+id/samCallMonogram"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:background="@drawable/bg_sam_monogram"
+            android:gravity="center"
+            android:text="S"
+            android:textColor="#FFFFFFFF"
+            android:textSize="30sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/samCallName"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:text="Sam"
+            android:textColor="#FFFFFFFF"
+            android:textSize="32sp" />
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/samCallSubtitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Your virtual assistant"
+                android:textColor="#C7FFFFFF"
+                android:textSize="14sp" />
+
+            <View
+                android:layout_width="7dp"
+                android:layout_height="7dp"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_sam_online_dot" />
+        </LinearLayout>
+
+        <Space
+            android:layout_width="1dp"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
+
+        <com.prism.launcher.messaging.SamEqualizerView
+            android:id="@+id/samCallRing"
+            android:layout_width="300dp"
+            android:layout_height="300dp" />
+
+        <Space
+            android:layout_width="1dp"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
+
+        <TextView
+            android:id="@+id/samCallStatus"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Listening..."
+            android:textColor="#E6FFFFFF"
+            android:textSize="20sp" />
+
+        <com.prism.launcher.messaging.SamEqualizerView
+            android:id="@+id/samCallMini"
+            android:layout_width="120dp"
+            android:layout_height="30dp"
+            android:layout_marginTop="10dp" />
+
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="22dp">
+
+            <ImageButton
+                android:id="@+id/samCallMute"
+                android:layout_width="64dp"
+                android:layout_height="64dp"
+                android:layout_gravity="start|center_vertical"
+                android:layout_marginStart="32dp"
+                android:background="@drawable/bg_sam_circle"
+                android:contentDescription="Mute"
+                android:padding="18dp"
+                android:src="@drawable/ic_mic_24"
+                app:tint="#FFFFFFFF" />
+
+            <ImageButton
+                android:id="@+id/samCallEnd"
+                android:layout_width="64dp"
+                android:layout_height="64dp"
+                android:layout_gravity="end|center_vertical"
+                android:layout_marginEnd="32dp"
+                android:background="@drawable/bg_sam_circle"
+                android:contentDescription="End call"
+                android:padding="18dp"
+                android:src="@drawable/ic_close_24"
+                app:tint="#FFFFFFFF" />
+        </FrameLayout>
+    </LinearLayout>
+
+</FrameLayout>

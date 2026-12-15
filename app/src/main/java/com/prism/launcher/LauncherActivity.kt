@@ -834,6 +834,9 @@ class LauncherActivity : PrismBaseActivity() {
         // judge whether they recognise the device, not while the lock screen is still up. An offer that
         // is not answered stays pending and the far side re-sends it.
         com.prism.launcher.trusted.TrustedDeviceOffers.promptIfPending(this)
+        // The handheld controller's meshnet failsafe, when the console's own attempt left nothing
+        // for its own games and a trusted device is reachable.
+        com.prism.launcher.handheld.HandheldRelayPrompt.maybeShow(this)
 
         // The clipboard, now that this app is focused. Android 10+ only allows a read at a moment
         // like this, so the copy the user made in another app and came back from is picked up here

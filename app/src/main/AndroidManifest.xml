@@ -19,10 +19,20 @@
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <!-- THE PRE-12 SPELLING, AND NOT IMPLIED BY THE ADMIN HALF. On Android 11 and older every
+         adapter call is gated on this one; declaring only BLUETOOTH_ADMIN left it out of the
+         package, so the first adapter.isEnabled() threw a SecurityException and took the process
+         with it. maxSdkVersion keeps it off Android 12 and newer, where BLUETOOTH_CONNECT is the
+         permission that exists. -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"
         android:minSdkVersion="31" />
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN"
+        android:minSdkVersion="31" />
+    <!-- Advertising the controller over Bluetooth LE when the classic HID device role is switched
+         off by the firmware. Separate from CONNECT on Android 12 and newer. -->
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE"
         android:minSdkVersion="31" />
     <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES"
         android:minSdkVersion="33" />
@@ -76,8 +86,17 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- The incoming mesh-call screen when Prism is in the background. -->
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!--
+        Pairing requests have to be answerable without the user first going Home, so an offer that
+        arrives while a game or another app is in front is drawn as an overlay window. It is not
+        granted by declaring it: the user turns it on in "Display over other apps", and until they
+        do an offer arrives as a notification instead.
+    -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- Dictation in Messages and Nebula. Requested at the moment the mic is first tapped. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Lets Sam create an alarm or timer without opening the clock app's own screen. -->
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <!-- The kiosk quick controls open the system's DND grant screen; once granted this lets the
          Focus control change the interruption filter without leaving the panel. -->
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
@@ -120,6 +139,13 @@
         tools:ignore="ProtectedPermissions" />
 
     <queries>
+        <!-- THE BLUETOOTH APP, NAMED. The handheld's controller registers a HID device profile by
+             binding `android.bluetooth.IBluetoothHidDevice`, an implicit intent resolved inside
+             this process. From Android 11 a bind is filtered by package visibility, and on this
+             console the query for that action came back empty even though the service exists, which
+             is the same filter refusing the bind. Naming the package makes it visible whether or
+             not QUERY_ALL_PACKAGES is honoured. -->
+        <package android:name="com.android.bluetooth" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
@@ -245,6 +271,57 @@
             android:screenOrientation="fullUser"
             android:exported="false"
             android:theme="@style/Theme.PrismSettings" />
+
+        <!-- HANDHELD CONSOLES. The placement editor is a full screen because the answer is a point
+             on the whole screen; the capture window is where the console's buttons are read so a
+             button Prism has never seen can be named. Neither is exported: they are opened from the
+             Handheld section and nowhere else. -->
+        <activity
+            android:name=".handheld.HandheldMappingActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|navigation|uiMode|density"
+            android:screenOrientation="fullUser"
+            android:exported="false"
+            android:theme="@style/Theme.PrismSettings" />
+        <!-- focused="true" as its own task attribute is not needed: the window takes focus because
+             it is the only thing on screen. BACK cancels, in the activity's own key handling. -->
+        <activity
+            android:name=".handheld.HandheldKeyCaptureActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|navigation|uiMode|density"
+            android:screenOrientation="fullUser"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:theme="@style/Theme.PrismSettings" />
+        <!-- The sandboxed controller. specialUse, because it is a long-running user-enabled service
+             that does not fit any of the narrow foreground types and is visible in a notification
+             the user can turn off at any moment. -->
+        <service
+            android:name=".handheld.HandheldBluetoothService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Advertises a Bluetooth gamepad the user enabled on a handheld console, so games that only accept a controller can find one; shown continuously in a notification the user can turn off at any time." />
+        </service>
+        <!-- The trusted device's half of the handheld relay: it offers a Bluetooth pad that the
+             console pairs to as a host when the console cannot present one to its own games. -->
+        <service
+            android:name=".handheld.HandheldRelayService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Offers a Bluetooth gamepad to a trusted handheld on the user's meshnet, so the handheld's games can be given a real controller; shown continuously in a notification the user can turn off at any time." />
+        </service>
+        <!-- The reboot half of "starts automatically": a reboot stops every service, so the switch
+             alone cannot keep the promise. Not exported, so only the system's broadcasts arrive. -->
+        <receiver
+            android:name=".handheld.HandheldBootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
         <!-- Themes: the gallery and the creator. The creator is a peer of the gallery rather
              than a dialog because it needs the whole window for two nested tab pairs, a file
              drawer and a movable preview. -->
@@ -651,6 +728,21 @@
             android:theme="@style/Theme.PrismSettings"
             android:windowSoftInputMode="adjustResize" />
 
+        <!-- Sam: the assistant's own settings and its voice-profile enrollment. -->
+        <activity
+            android:name=".sam.SamSettingsActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|navigation|uiMode|density"
+            android:screenOrientation="fullUser"
+            android:exported="false"
+            android:theme="@style/Theme.PrismSettings" />
+
+        <activity
+            android:name=".sam.SamVoiceProfileActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|navigation|uiMode|density"
+            android:screenOrientation="fullUser"
+            android:exported="false"
+            android:theme="@style/Theme.PrismSettings" />
+
         <activity
             android:name=".nora.NoraSettingsActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|navigation|uiMode|density"
@@ -915,12 +1007,28 @@
             android:name=".messaging.SamPopupActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|navigation|uiMode|density"
             android:excludeFromRecents="true"
-            android:exported="false"
+            android:exported="true"
             android:launchMode="singleTask"
             android:screenOrientation="fullUser"
             android:taskAffinity=""
             android:theme="@style/Theme.Prism.Popup"
-            android:windowSoftInputMode="adjustResize" />
+            android:windowSoftInputMode="adjustResize">
+
+            <!--
+                Prism can be chosen as the phone's assistant. Both actions are what the system
+                sends when the assistant is invoked, so "Hey Sam" outside Prism goes through the
+                same popup as the in-app one instead of a second entry point that behaves
+                differently. Exported because an intent filter without it is dead on Android 12.
+            -->
+            <intent-filter>
+                <action android:name="android.intent.action.ASSIST" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VOICE_COMMAND" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
 
         <activity
             android:name=".messaging.ConversationActivity"
@@ -1059,6 +1167,14 @@
              would tear down the recogniser. -->
         <activity
             android:name=".speech.CallModeActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|navigation|uiMode|density"
+            android:theme="@style/Theme.PrismSettings" />
+
+        <!-- Sam's own call screen. Same spoken loop as CallModeActivity, drawn around her body
+             and her voice ring rather than a plain page of text. -->
+        <activity
+            android:name=".messaging.SamCallActivity"
             android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|navigation|uiMode|density"
             android:theme="@style/Theme.PrismSettings" />

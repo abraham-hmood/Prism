@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -31,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.prism.launcher.PrismSettings
@@ -39,6 +41,28 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/**
+ * A setting the App Drawer's search matched, on its way to this page.
+ *
+ * The drawer and this page are separate pages of the shell, and the shell's navigation carries a
+ * [PageId] rather than arguments, so the words have to be handed over out of band. They are taken
+ * once: leaving the query behind would make the next visit to Settings open already searching for
+ * something the user typed in a different page an hour ago.
+ */
+object SettingsSearchHandoff {
+    private var pending: String? = null
+
+    fun request(text: String) {
+        pending = text
+    }
+
+    fun take(): String? {
+        val value = pending
+        pending = null
+        return value
+    }
+}
 
 /**
  * Prism Settings on the desktop. PHASE 24.
@@ -99,7 +123,7 @@ fun PrismSettingsPage() {
         shellState = withContext(Dispatchers.IO) { com.prism.desktop.ShellReplacement.state() }
     }
 
-    var query by remember { mutableStateOf("") }
+    var query by remember { mutableStateOf(SettingsSearchHandoff.take().orEmpty()) }
     // Groups start closed apart from the desktop's own, so the page opens as a readable index rather than
     // a wall of 127 rows.
     var open by remember { mutableStateOf(setOf<String>()) }
@@ -111,6 +135,9 @@ fun PrismSettingsPage() {
     // The clipboard history is a dialog rather than a page: it is a picker, and leaving Settings
     // to open a second full screen to tap one row is two navigations for one action.
     var clipboardOpen by remember { mutableStateOf(false) }
+    // Sam's own screen. It is a page rather than a section of this one because it has its own
+    // sub-screens, voice enrollment in particular, which are tasks and not switches.
+    var samSettingsOpen by remember { mutableStateOf(false) }
 
     // The page is what can host a dialog, so it lends that ability to the action handler. Reset on every
     // composition rather than once, so a page that is left and re-entered does not leave a stale
@@ -399,6 +426,30 @@ fun PrismSettingsPage() {
             // The phone's section of the same name, ported: devices, ringtones, the split switch.
             CallSettingsSection()
 
+            // ── Sam ────────────────────────────────────────────────────
+            // The assistant's own settings live on their own screen, next to the rest of Prism's
+            // settings rather than inside a conversation menu, because that is where a user looks
+            // for how something behaves.
+            SectionHeader("Sam")
+            Card {
+                Row(
+                    Modifier.fillMaxWidth().clickableRow { samSettingsOpen = true }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Sam", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            "Voice profile, speaking rate, personality, appearance and privacy",
+                            fontSize = 11.sp,
+                            color = colors.faint,
+                        )
+                    }
+                    Text("Open", fontSize = 12.sp, color = colors.accent)
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+
 
             // Then everything the phone has, in the phone's grouping and order.
             val grouped = sections.groupBy { SettingsCatalog.groupOf(it.title) }
@@ -468,6 +519,15 @@ fun PrismSettingsPage() {
 
     if (clipboardOpen) {
         ClipboardHistoryDialog(onDismiss = { clipboardOpen = false })
+    }
+
+    if (samSettingsOpen) {
+        androidx.compose.material3.Surface(
+            color = colors.background,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            SamSettingsPage(onBack = { samSettingsOpen = false })
+        }
     }
 }
 

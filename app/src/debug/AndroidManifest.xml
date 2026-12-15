@@ -6,7 +6,8 @@
     package it is handed, so it must not exist in a build that ships. It lives in the same process as
     a virtualized app (:virtualapp), because that is the process allowed to execute guest code.
 -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <application>
 
@@ -65,6 +66,47 @@
         <receiver
             android:name=".debug.LockWallpaperProbe"
             android:exported="true" />
+
+        <!--
+            Opens the Sam screens straight from adb so their layout can be compared against the
+            design references on the device itself. Debug only: the shipping build keeps all three
+            unexported, which is why the exported flag is replaced rather than repeated.
+        -->
+        <activity
+            android:name=".messaging.ConversationActivity"
+            android:exported="true"
+            tools:replace="android:exported" />
+
+        <activity
+            android:name=".messaging.SamCallActivity"
+            android:exported="true"
+            tools:replace="android:exported" />
+
+        <activity
+            android:name=".sam.SamSettingsActivity"
+            android:exported="true"
+            tools:replace="android:exported" />
+
+        <!--
+            The trusted devices screen, so the pairing handshake can be driven and read from adb
+            instead of being described over the phone. Debug only: the shipping build keeps it
+            unexported, which is why the flag is replaced rather than repeated.
+        -->
+        <activity
+            android:name=".trusted.TrustedDevicesActivity"
+            android:exported="true"
+            tools:replace="android:exported" />
+
+        <!--
+            Renders the trusted-device overlay with a made-up offer, so it can be checked over a
+            foreign app without a second device in the loop. Debug only.
+        -->
+        <activity
+            android:name=".trusted.TrustOverlayProbeActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
     </application>
 
 </manifest>

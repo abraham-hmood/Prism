@@ -56,6 +56,9 @@ import kotlin.math.roundToInt
 class SystemUiAccessService : AccessibilityService() {
 
     private var host: SystemUiHost? = null
+
+    /** The last package whose window took focus; see [onAccessibilityEvent]. */
+    @Volatile private var topPackage: String = ""
     private var refreshReceiver: BroadcastReceiver? = null
     private var pendingSnapshot: Runnable? = null
     private var lastSnapshotAt = 0L
@@ -88,6 +91,10 @@ class SystemUiAccessService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val target = event?.packageName?.toString() ?: return
+        // Which window is in front, kept for the handheld router. Recorded before the early returns
+        // below, because the one case it must get right is the launcher itself: a mapped controller
+        // button has to keep working in Prism's own screens rather than being swallowed there.
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) topPackage = target
         if (target == packageName) return
         if (isInputMethodPackage(target)) return
         // System UI is where the keyguard, emergency dialler and shade live. The guard must not
@@ -231,6 +238,12 @@ class SystemUiAccessService : AccessibilityService() {
     }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
+        // The handheld mapping gets first refusal. It answers false unless the server is running and
+        // the key is one it actually delivered, so a console that has never turned the feature on
+        // sees no change at all.
+        val inPrism = topPackage.isEmpty() || topPackage == packageName
+        if (com.prism.launcher.handheld.HandheldInputRouter.handle(event, inPrism)) return true
+
         val active = host ?: return super.onKeyEvent(event)
         if (event.keyCode == KeyEvent.KEYCODE_BACK && active.isOverlayOpen()) {
             if (event.action == KeyEvent.ACTION_DOWN) active.closeOverlays()

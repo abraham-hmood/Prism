@@ -13,6 +13,11 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.prism.launcher.R
+import com.prism.launcher.sam.SamCommandPopup
+import com.prism.launcher.sam.SamCommands
+import com.prism.launcher.sam.SamHelpDialog
+import com.prism.launcher.sam.SamSettings
+import com.prism.launcher.sam.SamSkin
 import com.prism.launcher.databinding.ActivityConversationBinding
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -80,6 +85,9 @@ open class ConversationActivity : AppCompatActivity() {
     /** Nora's slash-command palette. Created lazily, only in her thread. */
     private var commandPopup: com.prism.launcher.nora.NoraCommandPopup? = null
 
+    /** Sam's slash-command card. Same idea as Nora's, different table of commands. */
+    private var samCommandPopup: SamCommandPopup? = null
+
     /** Aether's slash-command palette. Created lazily, only in her thread. */
     private var aetherCommandPopup: com.prism.launcher.aether.AetherCommandPopup? = null
 
@@ -88,6 +96,14 @@ open class ConversationActivity : AppCompatActivity() {
 
     /** True while the model has the screen to itself and the transcript is hidden. */
     private var modelStageVisible = false
+
+    /** True while Sam has the screen to herself and the transcript is put away. */
+    private var samModelOnly = false
+
+    /** Back leaves Sam's stage before it leaves the conversation, the same as Aether's. */
+    private val exitSamStage = object : androidx.activity.OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() = setSamStageVisible(false)
+    }
 
     /**
      * Back leaves the model stage before it leaves the conversation. Hiding the transcript is a
@@ -348,6 +364,7 @@ open class ConversationActivity : AppCompatActivity() {
         if (isSamThread) {
             GgufInferenceService.resetLiveStats()
             showSamMeter()
+            setUpSamThread()
         }
 
         // TAPPING THE PILL COMPACTS NOW. The same routine the automatic path uses, so the recap and
@@ -389,15 +406,25 @@ open class ConversationActivity : AppCompatActivity() {
             val text = binding.conversationInput.text.toString()
             if (text.isNotBlank() || selectedMediaUri != null) {
                 sendMessage(text)
+            } else if (isSamThread) {
+                // The reference keeps the blue waveform button on screen over an empty composer,
+                // where it means "talk to her". Nothing to send is exactly that case.
+                startActivity(SamCallActivity.intent(this))
             }
         }
 
-        // iMessage-style: the blue send button only appears once there's something to send.
+        // iMessage-style: the blue send button only appears once there's something to send. Sam's
+        // thread keeps it visible, because there it is the waveform button from the reference and
+        // an empty field still has a job for it.
         binding.conversationInput.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
                 binding.conversationSendBtn.visibility =
-                    if (s.isNullOrBlank() && selectedMediaUri == null) android.view.View.GONE else android.view.View.VISIBLE
+                    if (s.isNullOrBlank() && selectedMediaUri == null && !isSamThread) {
+                        android.view.View.GONE
+                    } else {
+                        android.view.View.VISIBLE
+                    }
                 updateCommandPopup(s?.toString().orEmpty())
             }
             override fun afterTextChanged(s: android.text.Editable?) {}
@@ -567,9 +594,157 @@ open class ConversationActivity : AppCompatActivity() {
         button.visibility = android.view.View.VISIBLE
         button.setOnClickListener {
             startActivity(
-                com.prism.launcher.speech.CallModeActivity.intentFor(this, speaker, name)
+                if (threadId == SAM_THREAD_ID) {
+                    SamCallActivity.intent(this)
+                } else {
+                    com.prism.launcher.speech.CallModeActivity.intentFor(this, speaker, name)
+                }
             )
         }
+    }
+
+    /**
+     * Sam's own header, backdrop and composer.
+     *
+     * Called only for her thread. Every other conversation keeps the plain centred title and the
+     * opaque background it had, so an SMS thread is not dressed up as an assistant.
+     */
+    private fun setUpSamThread() {
+        val density = resources.displayMetrics.density
+        val accent = SamSettings.getInterfaceColor()
+
+        binding.conversationHeaderName.visibility = android.view.View.GONE
+        binding.samHeaderGroup.visibility = android.view.View.VISIBLE
+        binding.samHeaderName.text = "Sam"
+        // The header is a child of the column LinearLayout, so its params must be the column's
+        // type. A RelativeLayout.LayoutParams here is cast away at measure time and crashes.
+        binding.conversationHeader.layoutParams =
+            android.widget.LinearLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                (88 * density).toInt(),
+            )
+        binding.conversationMoreBtn.visibility = android.view.View.VISIBLE
+        binding.conversationModelOnlyBtn.visibility = android.view.View.VISIBLE
+        (binding.conversationCallBtn.layoutParams as android.widget.RelativeLayout.LayoutParams)
+            .marginEnd = (46 * density).toInt()
+
+        binding.samBackdrop.visibility =
+            if (SamSettings.getShowFemaleModel()) android.view.View.VISIBLE else android.view.View.GONE
+        binding.samBackdrop.accent = accent
+        binding.samBackdrop.mode = SamBackdropView.Mode.CONVERSATION
+        binding.conversationColumn.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+        binding.conversationMessagesList.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+
+        // Everything below comes from the selected theme, so this same screen is a dark room on a
+        // dark theme and a light page on a light one. Sam's own interface colour is kept for her
+        // accents, and the ink on top of it is chosen by luminance because that colour can be
+        // anything the user picked.
+        val skin = SamSkin
+        val surface = skin.surface(this)
+        val text = skin.text(this)
+        val muted = skin.muted(this)
+        val raised = skin.raised(this)
+        // The composer and its two round buttons sit over her, not over a card, so they need the
+        // card's opaque colour: [raised] is a tint for things on a card and would let her through.
+        val card = skin.card(this)
+        val divider = skin.divider(this)
+        val onAccent = skin.contrastOn(accent)
+        val ink = android.content.res.ColorStateList.valueOf(text)
+        val accentInk = android.content.res.ColorStateList.valueOf(accent)
+
+        binding.conversationHeader.setBackgroundColor(surface)
+        binding.samHeaderName.setTextColor(text)
+        binding.samHeaderSubtitle.setTextColor(muted)
+        binding.samHeaderStatus.setTextColor(muted)
+        binding.samHeaderAvatar.imageTintList = accentInk
+        binding.conversationBackBtn.imageTintList = accentInk
+        binding.conversationMoreBtn.setBackground(skin.rounded(this, raised, 20f, divider))
+        binding.conversationMoreBtn.imageTintList = ink
+        binding.conversationModelOnlyBtn.setBackground(skin.rounded(this, raised, 20f, divider))
+        binding.conversationModelOnlyBtn.imageTintList = accentInk
+        binding.conversationCallBtn.imageTintList = accentInk
+
+        val composer = binding.conversationInputRow
+        composer.background = skin.rounded(this, card, 30f, divider)
+        (composer.layoutParams as android.widget.LinearLayout.LayoutParams).apply {
+            setMargins(
+                (10 * density).toInt(), (4 * density).toInt(),
+                (10 * density).toInt(), (12 * density).toInt(),
+            )
+        }
+        binding.conversationInput.background = null
+        binding.conversationInput.hint = "Message Sam..."
+        binding.conversationInput.setTextColor(text)
+        binding.conversationInput.setHintTextColor(muted)
+
+        binding.conversationAttachBtn.setBackground(skin.circle(this, card))
+        binding.conversationAttachBtn.imageTintList = ink
+        binding.conversationMicBtn.setBackground(skin.circle(this, card))
+        binding.conversationMicBtn.imageTintList = ink
+        binding.conversationSendBtn.setBackground(skin.circle(this, accent))
+        binding.conversationSendBtn.setImageResource(R.drawable.ic_sam_waveform_24)
+        binding.conversationSendBtn.imageTintList =
+            android.content.res.ColorStateList.valueOf(onAccent)
+        binding.conversationSendBtn.visibility = android.view.View.VISIBLE
+
+        applySamWindowChrome()
+
+        adapter.samStyle = true
+        adapter.notifyDataSetChanged()
+
+        binding.conversationMoreBtn.setOnClickListener { showSamMenu(it) }
+        binding.conversationModelOnlyBtn.setOnClickListener { setSamStageVisible(!samModelOnly) }
+        onBackPressedDispatcher.addCallback(this, exitSamStage)
+    }
+
+    /**
+     * Swaps between the conversation and Sam alone.
+     *
+     * The list goes INVISIBLE rather than GONE for the same reason Aether's stage does: it carries
+     * the column's only layout weight, and removing it would drag the composer up under the header.
+     */
+    private fun setSamStageVisible(visible: Boolean) {
+        samModelOnly = visible
+        binding.conversationMessagesList.visibility =
+            if (visible) android.view.View.INVISIBLE else android.view.View.VISIBLE
+        binding.conversationInputRow.visibility =
+            if (visible) android.view.View.GONE else android.view.View.VISIBLE
+        binding.attachmentPreviewFrame.visibility = android.view.View.GONE
+        // The meter sits in the column too. Left up while she is alone it would be a small
+        // clickable patch in front of the part of the screen the turn gesture needs.
+        if (visible) binding.samContextMeter.visibility = android.view.View.GONE
+        if (!visible) showSamMeter()
+        binding.samBackdrop.visibility = android.view.View.VISIBLE
+        binding.samBackdrop.mode =
+            if (visible) SamBackdropView.Mode.MODEL_ONLY else SamBackdropView.Mode.CONVERSATION
+        exitSamStage.isEnabled = visible
+        binding.conversationModelOnlyBtn.imageTintList =
+            android.content.res.ColorStateList.valueOf(
+                if (visible) SamSkin.text(this) else SamSettings.getInterfaceColor(),
+            )
+        binding.conversationModelOnlyBtn.contentDescription =
+            if (visible) "Show the conversation" else "Show only Sam"
+
+        if (visible) {
+            SamSettings.setShowFemaleModel(true)
+            (getSystemService(INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
+                ?.hideSoftInputFromWindow(binding.conversationInput.windowToken, 0)
+        }
+    }
+
+    /** The header's overflow: the two things that are about the screen rather than the thread. */
+    private fun showSamMenu(anchor: android.view.View) {
+        val menu = android.widget.PopupMenu(this, anchor)
+        menu.menu.add(0, 1, 0, "Voice call")
+        menu.menu.add(0, 2, 1, if (samModelOnly) "Show the conversation" else "Show only Sam")
+        menu.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                1 -> startActivity(SamCallActivity.intent(this))
+                2 -> setSamStageVisible(!samModelOnly)
+            }
+            true
+        }
+        menu.show()
     }
 
     private fun setUpDictation() {
@@ -607,12 +782,24 @@ open class ConversationActivity : AppCompatActivity() {
         // GLSurfaceView parks its render thread and (without preserveEGLContextOnPause) its
         // context on pause; it will not draw again until this pairing is honoured.
         aetherModel?.onResume()
+        // The base class repaints the system bars from the theme on every resume, so Sam's window
+        // has to be re-applied after it rather than only in onCreate.
+        if (isSamThread) applySamWindowChrome()
     }
+
+    /**
+     * The window around her thread: bars and the ground behind them, in the selected theme.
+     *
+     * Re-applied on every resume because the base class repaints the window from the theme, and the
+     * theme can have been changed while this conversation was behind Settings.
+     */
+    private fun applySamWindowChrome() = com.prism.launcher.sam.SamSkin.applyWindow(window, this)
 
     override fun onPause() {
         // A PopupWindow outlives its activity's visibility and leaks the window token if it is
         // still showing when the activity goes away.
         commandPopup?.dismiss()
+        samCommandPopup?.dismiss()
         aetherCommandPopup?.dismiss()
         aetherModel?.onPause()
         super.onPause()
@@ -795,6 +982,19 @@ open class ConversationActivity : AppCompatActivity() {
     }
 
     private fun sendMessage(text: String) {
+        // A slash command is an instruction to this screen rather than something said to her, so
+        // it runs here and never becomes a message. Left in the transcript it would be sent to the
+        // model on the next turn and answered as if it were conversation.
+        if (isSamThread && text.trimStart().startsWith("/")) {
+            binding.conversationInput.text.clear()
+            commandPopup?.dismiss()
+            samCommandPopup?.dismiss()
+            binding.attachmentPreviewFrame.visibility = android.view.View.GONE
+            selectedMediaUri = null
+            runSamCommand(text.trim())
+            return
+        }
+
         // The message itself is the searchable body -- for a message, what was said IS the content,
         // unlike a page where the title stands in for it. The conversation is the uri so that every
         // message in one thread collapses onto that thread when the history is compacted.
@@ -971,6 +1171,31 @@ open class ConversationActivity : AppCompatActivity() {
      * popping up over a message that happens to start with a slash would be an obstruction
      * rather than a help.
      */
+    /**
+     * Does what a typed slash command asks for.
+     *
+     * Unknown commands are refused out loud instead of being handed to the model: Sam guessing at
+     * "/clera" would teach the user that the slash means nothing in particular.
+     */
+    private fun runSamCommand(typed: String) {
+        val command = SamCommands.find(typed)
+        if (command == null) {
+            Toast.makeText(this, "Sam does not know that one. Try /help.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        when (command.trigger) {
+            "/help" -> SamHelpDialog(this).show()
+            "/call" -> startActivity(SamCallActivity.intent(this))
+            "/model" -> setSamStageVisible(!samModelOnly)
+            "/settings" -> startActivity(
+                android.content.Intent(this, com.prism.launcher.sam.SamSettingsActivity::class.java),
+            )
+            "/clear" -> lifecycleScope.launch(Dispatchers.IO) {
+                com.prism.launcher.AppDatabase.get().aiMessageDao().deleteAll()
+            }
+        }
+    }
+
     private fun updateCommandPopup(text: String) {
         when (threadId) {
             com.prism.launcher.nora.NoraChat.THREAD_ID -> {
@@ -994,6 +1219,18 @@ open class ConversationActivity : AppCompatActivity() {
                         binding.conversationInput.setSelection(insert.length)
                     }
                     aetherCommandPopup = it
+                }
+                popup.update(binding.conversationInputRow, text)
+            }
+            SAM_THREAD_ID -> {
+                val popup = samCommandPopup ?: SamCommandPopup(this).also { fresh ->
+                    fresh.onCommandChosen = { command ->
+                        // Every command here is complete as typed, so choosing it runs it rather
+                        // than making the user press send afterwards.
+                        binding.conversationInput.text.clear()
+                        runSamCommand(command.trigger)
+                    }
+                    samCommandPopup = fresh
                 }
                 popup.update(binding.conversationInputRow, text)
             }

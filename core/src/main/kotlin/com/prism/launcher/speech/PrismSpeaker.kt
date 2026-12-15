@@ -76,6 +76,19 @@ object PrismSpeaker {
     val activeEngineName: String? get() = engine?.displayName ?: fallback?.displayName
 
 
+    /**
+     * The speed that belongs to the engine doing the talking.
+     *
+     * Kokoro's speed used to be passed to every engine, so an imported or downloaded model was
+     * spoken at Kokoro's rate rather than at the rate chosen on its own page. Each engine keeps its
+     * own setting next to its own voice, and this reads the one for the engine that is active.
+     */
+    private fun speedFor(): Float {
+        val active = com.prism.launcher.speech.engines.SpeechEngineStore.active()
+        return if (active.id == "kokoro") PrismSettings.getKokoroSpeed()
+        else com.prism.launcher.speech.engines.SpeechEngineStore.speed(active)
+    }
+
     /** The voice [speaker] will be heard in. */
     fun voiceFor(speaker: String): String {
         val active = com.prism.launcher.speech.engines.SpeechEngineStore.active()
@@ -106,6 +119,20 @@ object PrismSpeaker {
             KokoroInstall.isModelInstalled() -> "Kokoro-82M"
             else -> "Kokoro-82M (not downloaded yet — the system voice is standing in)"
         }
+    }
+
+    /**
+     * Builds the engine before anything is waiting for it.
+     *
+     * An on-device voice model takes seconds to load its sessions -- 1.7B qwen3-tts measured at
+     * 11.5 s on the test phone -- and every second of that used to land inside the first reply of a
+     * call, where it read as the reply being slow. Warming it when the call opens moves that wait
+     * to a moment when nothing is waiting for audio.
+     *
+     * Blocking. Call it off the main thread.
+     */
+    fun prewarm() {
+        runCatching { engineFor() }
     }
 
     /**
@@ -147,7 +174,7 @@ object PrismSpeaker {
         target.speak(
             text = forEngine(text, target),
             voiceId = voiceFor(speaker),
-            speed = PrismSettings.getKokoroSpeed(),
+            speed = speedFor(),
             onDone = onDone,
         )
     }
@@ -230,7 +257,7 @@ object PrismSpeaker {
         target.speak(
             text = "Hello. This is how I sound.",
             voiceId = voiceId,
-            speed = PrismSettings.getKokoroSpeed(),
+            speed = speedFor(),
             onDone = onDone,
         )
     }

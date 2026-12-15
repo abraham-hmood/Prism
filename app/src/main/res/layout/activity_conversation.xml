@@ -1,17 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  The root is a FrameLayout purely so Aether's 3D backdrop has somewhere to sit BEHIND the
-  conversation. Order matters: conversationModelView is declared first so every later sibling
-  draws on top of it, which is what puts the messages in front of her. See AetherModelView for
-  why that ordering is the whole mechanism.
+  The root is a FrameLayout so a backdrop has somewhere to sit BEHIND the conversation. Order
+  matters: the backdrop is declared first so every later sibling draws on top of it.
 
-  Every other thread (SMS, Sam, Nora) leaves the model view GONE and is laid out exactly as
-  it was before, as a plain vertical column.
+  Sam has her own dark backdrop and her own header (avatar, name, subtitle, presence). Aether keeps
+  her GL stage, and every other thread (SMS, Nora) leaves both backdrops GONE and is laid out as a
+  plain vertical column, exactly as before.
 -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent">
+
+    <com.prism.launcher.messaging.SamBackdropView
+        android:id="@+id/samBackdrop"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
 
     <com.prism.launcher.aether.AetherModelView
         android:id="@+id/conversationModelView"
@@ -26,12 +31,13 @@
         android:background="?attr/prismBackground"
         android:orientation="vertical">
 
-        <!-- Header (iOS nav bar) -->
+        <!-- Header (iOS nav bar, with Sam's own identity block) -->
         <RelativeLayout
             android:id="@+id/conversationHeader"
             android:layout_width="match_parent"
-            android:layout_height="56dp"
+            android:layout_height="wrap_content"
             android:background="?attr/prismSurface"
+            android:minHeight="56dp"
             android:paddingHorizontal="4dp">
 
             <ImageButton
@@ -40,8 +46,84 @@
                 android:layout_height="44dp"
                 android:layout_centerVertical="true"
                 android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Back"
                 android:src="@drawable/ic_back_24"
                 app:tint="@color/imessage_blue" />
+
+            <!--
+              Sam's identity block. Hidden on every other thread, which keeps the plain centred
+              title it has always had.
+            -->
+            <LinearLayout
+                android:id="@+id/samHeaderGroup"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_centerVertical="true"
+                android:layout_marginStart="2dp"
+                android:layout_toEndOf="@id/conversationBackBtn"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingVertical="10dp"
+                android:visibility="gone">
+
+                <ImageView
+                    android:id="@+id/samHeaderAvatar"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:background="@drawable/bg_sam_avatar_glow"
+                    android:contentDescription="Sam"
+                    android:padding="10dp"
+                    android:src="@drawable/ic_sam_brain_24"
+                    app:tint="#FF9DC4FF" />
+
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="10dp"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/samHeaderName"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:text="Sam"
+                        android:textColor="#FFFFFFFF"
+                        android:textSize="22sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/samHeaderSubtitle"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Your AI Assistant"
+                        android:textColor="#C7FFFFFF"
+                        android:textSize="12sp" />
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <View
+                            android:layout_width="7dp"
+                            android:layout_height="7dp"
+                            android:background="@drawable/bg_sam_online_dot" />
+
+                        <TextView
+                            android:id="@+id/samHeaderStatus"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="5dp"
+                            android:text="Online"
+                            android:textColor="#C7FFFFFF"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+                </LinearLayout>
+            </LinearLayout>
 
             <TextView
                 android:id="@+id/conversationHeaderName"
@@ -54,6 +136,20 @@
                 android:textColor="?attr/prismTextPrimary"
                 android:textSize="17sp"
                 android:textStyle="bold" />
+
+            <!-- The overflow control, as a dark disc. Sam's thread only. -->
+            <ImageButton
+                android:id="@+id/conversationMoreBtn"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:layout_alignParentEnd="true"
+                android:layout_centerVertical="true"
+                android:background="@drawable/bg_sam_header_btn"
+                android:contentDescription="More"
+                android:padding="9dp"
+                android:src="@drawable/ic_sam_more_horizontal_24"
+                android:visibility="gone"
+                app:tint="#FFFFFFFF" />
 
             <!-- Call. Shown only on Sam, Nora and Aether: a call is a conversation with something
                  that can answer, and an SMS thread has nobody on the other end to talk to. -->
@@ -69,12 +165,28 @@
                 android:visibility="gone"
                 app:tint="@color/imessage_blue" />
 
+            <!-- Sam's stage: shows her alone, with the transcript put away. Sam's thread only. -->
+            <ImageButton
+                android:id="@+id/conversationModelOnlyBtn"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:layout_centerVertical="true"
+                android:layout_marginEnd="4dp"
+                android:layout_toStartOf="@id/conversationCallBtn"
+                android:background="@drawable/bg_sam_header_btn"
+                android:contentDescription="Show only Sam"
+                android:padding="9dp"
+                android:src="@drawable/ic_model_3d_24"
+                android:visibility="gone"
+                app:tint="#FF9DC4FF" />
+
             <!-- Aether's wardrobe: clothes, makeup, hairstyles and hair colour. Her thread only. -->
             <ImageButton
                 android:id="@+id/conversationWardrobeBtn"
                 android:layout_width="44dp"
                 android:layout_height="44dp"
                 android:layout_centerVertical="true"
+                android:layout_marginEnd="4dp"
                 android:layout_toStartOf="@id/conversationCallBtn"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Aether's wardrobe"
@@ -82,12 +194,17 @@
                 android:visibility="gone"
                 app:tint="@color/imessage_blue" />
 
-            <View
-                android:layout_width="match_parent"
-                android:layout_height="1px"
-                android:layout_alignParentBottom="true"
-                android:background="?attr/prismDivider" />
         </RelativeLayout>
+
+        <!--
+          The hairline under the header lives in the column, not in the header. A child aligned to
+          the bottom of a wrap_content RelativeLayout makes the header measure to the whole screen,
+          which pushed the transcript and the composer off the bottom edge.
+        -->
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1px"
+            android:background="?attr/prismDivider" />
 
         <!-- Messages List -->
         <androidx.recyclerview.widget.RecyclerView
@@ -96,7 +213,7 @@
             android:layout_height="0dp"
             android:layout_weight="1"
             android:clipToPadding="false"
-            android:paddingHorizontal="10dp"
+            android:paddingHorizontal="12dp"
             android:paddingVertical="8dp" />
 
         <!-- Attachment Preview Area -->
@@ -117,6 +234,7 @@
                 android:layout_height="24dp"
                 android:layout_gravity="top|end"
                 android:background="@android:color/black"
+                android:contentDescription="Remove attachment"
                 android:src="@android:drawable/ic_menu_close_clear_cancel"
                 app:tint="@android:color/white" />
         </FrameLayout>
@@ -151,6 +269,7 @@
                 android:layout_height="36dp"
                 android:layout_marginEnd="6dp"
                 android:background="@drawable/bg_round_icon_btn"
+                android:contentDescription="Attach a file"
                 android:padding="8dp"
                 android:src="@android:drawable/ic_input_add"
                 app:tint="?attr/prismTextPrimary" />
@@ -203,6 +322,7 @@
                 android:layout_height="36dp"
                 android:layout_marginStart="6dp"
                 android:background="@drawable/bg_round_send_btn"
+                android:contentDescription="Send"
                 android:padding="8dp"
                 android:src="@android:drawable/ic_menu_send"
                 android:visibility="gone"

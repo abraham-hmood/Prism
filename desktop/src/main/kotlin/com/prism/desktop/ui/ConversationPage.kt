@@ -1,12 +1,16 @@
 package com.prism.desktop.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -17,18 +21,26 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Attachment
-import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -41,13 +53,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.prism.desktop.DesktopMicrophone
+import com.prism.desktop.sam.rememberSamBody
 import com.prism.launcher.AppDatabase
 import com.prism.launcher.PrismSettings
 import com.prism.launcher.messaging.AiMessageEntity
@@ -56,6 +73,7 @@ import com.prism.launcher.messaging.GgufInferenceService
 import com.prism.launcher.messaging.SamCompaction
 import com.prism.launcher.messaging.SamConversation
 import com.prism.launcher.messaging.Vision
+import com.prism.launcher.sam.SamSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -64,41 +82,39 @@ import java.awt.FileDialog
 import java.awt.Frame
 import java.io.File
 import java.text.NumberFormat
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
 
 /**
  * A conversation with Sam. PHASE 37.
  *
+ * ## The surface
+ *
+ * This is the desktop's version of the conversation screen, and it follows the phone's: Sam's body
+ * behind the thread, a glass bubble for each side, and a single pill at the bottom holding the
+ * attachment, the words, the microphone and the send. The behaviour underneath is unchanged, which
+ * is the point of the restyle: every action the page had before it still has, in the same place the
+ * phone puts it.
+ *
  * ## What is on the screen and where each piece comes from
  *
- * The transcript is [AiMessageEntity] through Room, which has been in :core since Phase 5 — so a
- * conversation held here and one held on the phone are the same table, and a future sync has nothing to
- * reconcile. The turn is [SamConversation], which streams from whichever backend is configured. The
- * thinking indicator is a reasoning model's `<think>` trace, arriving on its own callback because
- * [com.prism.launcher.messaging.GgufInferenceService] already separates it from the answer.
- *
- * ## Why the thinking trace is shown separately and then discarded
- *
- * It is not the reply. A reasoning model emits its working and then its answer, and concatenating them
- * gives the user a wall of deliberation with the response buried in it. So the trace is shown live,
- * greyed, while it arrives — which is the honest version of a "thinking" spinner, because it is the
- * actual thinking — and is not persisted with the message.
- *
- * ## Why feedback is on the message and not a dialog
- *
- * Because rating an answer is a one-tap judgement and anything more makes it not worth doing. The rating
- * goes to [com.prism.launcher.nora.NoraFeedback], the same store the Android build rates into, so the
- * signal accumulates in one place across platforms rather than two.
+ * The transcript is [AiMessageEntity] through Room, so a conversation held here and one held on the
+ * phone are the same table. The turn is [SamConversation], which streams from whichever backend is
+ * configured. The thinking indicator is a reasoning model's `think` trace, arriving on its own
+ * callback because [GgufInferenceService] already separates it from the answer.
  *
  * ## Why the mic button lives here
  *
- * PHASE 36's "done when" is a mic button that transcribes, and a conversation is where dictation is
- * actually used. Recording runs on a background thread with a live level readout — a recorder that shows
- * nothing is indistinguishable from a dead microphone, which on this machine it would have been.
+ * A conversation is where dictation is actually used. Recording runs on a background thread with a
+ * live level readout, because a recorder that shows nothing is indistinguishable from a dead
+ * microphone.
  */
 @Composable
 fun ConversationPage() {
     val colors = LocalPrismColors.current
+    val accent = Color(SamSettings.getInterfaceColor())
     val scope = rememberCoroutineScope()
 
     val messages = remember { mutableStateListOf<AiMessageEntity>() }
@@ -115,12 +131,20 @@ fun ConversationPage() {
     val microphone = remember { DesktopMicrophone() }
 
     var search by remember { mutableStateOf("") }
+    var searchOpen by remember { mutableStateOf(false) }
     var searchHits by remember { mutableStateOf<List<AiMessageEntity>>(emptyList()) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var callOpen by remember { mutableStateOf(false) }
+    var settingsOpen by remember { mutableStateOf(false) }
+    var modelOnly by remember { mutableStateOf(false) }
 
-    // Sam's decode readout. The same three numbers the phone shows above the composer: how much of
-    // the model's context window this conversation has consumed, the token count itself, and the
-    // live decode rate. Only meaningful on a local model -- a cloud or mesh answer has no context
-    // window on this machine to meter.
+    // Sam's body, rendered from the mesh once per run of the app. Null when the assets are absent,
+    // in which case the page draws its gradient and nothing else.
+    val showBody = remember { SamSettings.getShowFemaleModel() }
+    val body = if (showBody) rememberSamBody() else null
+
+    // Sam's decode readout: how much of the model's context window this conversation has consumed,
+    // the token count itself, and the live decode rate.
     var contextFraction by remember { mutableStateOf(0f) }
     var contextTokens by remember { mutableStateOf(0) }
     var contextWindow by remember { mutableStateOf(0) }
@@ -132,8 +156,6 @@ fun ConversationPage() {
         }.getOrDefault(false)
     }
 
-    // The recap a compaction wrote for this thread, if any. Held in state so the send path does
-    // not read preferences on every turn.
     var recap by remember { mutableStateOf(SamCompaction.recap(RECAP_KEY)) }
     var compacting by remember { mutableStateOf(false) }
 
@@ -146,8 +168,6 @@ fun ConversationPage() {
             contextFraction = stats.contextFraction
             contextTokens = stats.contextUsed
             contextWindow = stats.contextSize
-            // The live value, not lastTokensPerSecond: that one is only written when the turn
-            // ends, which would make the ticker sit at zero for the whole reply and then jump.
             tokenRate = GgufInferenceService.liveTokensPerSecond
             if (!streaming) break
             delay(250L)
@@ -158,9 +178,6 @@ fun ConversationPage() {
         val loaded = withContext(Dispatchers.IO) {
             runCatching { AppDatabase.get().aiMessageDao() }.getOrNull()
         }
-        // The DAO exposes a Flow; this page reads it once per change rather than collecting, because it
-        // also inserts into the same table and a collector would deliver its own writes back mid-stream
-        // while a partial answer is still being rendered.
         if (loaded != null) {
             withContext(Dispatchers.IO) {
                 runCatching { loaded.searchMessages("") }.getOrDefault(emptyList())
@@ -173,8 +190,6 @@ fun ConversationPage() {
 
     LaunchedEffect(Unit) { reload() }
 
-    // Follows the bottom as tokens arrive. Only while streaming: scrolling somebody back to the end
-    // when they have deliberately scrolled up to read something is worse than not following at all.
     LaunchedEffect(messages.size, partial) {
         if (messages.isNotEmpty() && (streaming || partial.isNotEmpty())) {
             runCatching { listState.animateScrollToItem(messages.size) }
@@ -183,10 +198,6 @@ fun ConversationPage() {
 
     /**
      * Folds the older part of the thread into a recap, leaving the transcript alone.
-     *
-     * The transcript is what the user reads; what has to shrink is the text resent to the model on
-     * the next turn. The local engine's own context is cleared as well, because the turns it still
-     * holds are the ones the recap now stands for and paying for both would defeat the purpose.
      */
     suspend fun compactNow() {
         if (compacting) return
@@ -197,7 +208,7 @@ fun ConversationPage() {
             return
         }
         compacting = true
-        status = "Compacting…"
+        status = "Compacting"
         val summary = withContext(Dispatchers.IO) {
             runCatching {
                 SamConversation.send(SamCompaction.request(plan.older), standalone = true).text
@@ -205,7 +216,7 @@ fun ConversationPage() {
         }.trim()
         compacting = false
         if (summary.isEmpty()) {
-            status = "Compaction returned nothing — the model did not answer."
+            status = "Compaction returned nothing. The model did not answer."
             return
         }
         SamCompaction.store(RECAP_KEY, summary, plan.older.size)
@@ -217,7 +228,6 @@ fun ConversationPage() {
         status = SamCompaction.describe(plan.older.size)
     }
 
-    /** What a tap on the meter runs. Refused mid-answer, like the phone's. */
     fun compact() {
         if (streaming || compacting) return
         scope.launch { compactNow() }
@@ -261,16 +271,10 @@ fun ConversationPage() {
             messages.add(sent)
             withContext(Dispatchers.IO) { runCatching { dao?.insert(sent) } }
 
-            // The previous reply left the window nearly full, so fold the older turns BEFORE this
-            // prompt is built: one that does not fit is truncated from the front by the engine,
-            // which drops the intent of the conversation first and this question last.
             if (metered && SamCompaction.needsCompaction(GgufInferenceService.liveStats.contextFraction)) {
                 compactNow()
             }
 
-            // The history handed to the model is the transcript so far, oldest first, EXCLUDING the
-            // message just added -- SamConversation appends that itself, and sending it twice makes the
-            // model answer a question it can see asked two ways.
             val history = messages.dropLast(1).map {
                 (if (it.isSent) "User: " else "Sam: ") + it.text
             }
@@ -283,6 +287,7 @@ fun ConversationPage() {
                     recap = recap,
                     onToken = { delta -> partial += delta },
                     onReasoning = { delta -> thinking += delta },
+                    mathy = true,
                 )
             }
 
@@ -314,7 +319,7 @@ fun ConversationPage() {
         }
         recording = true
         micLevel = 0f
-        status = "Listening — ${engine.label}"
+        status = "Listening · ${engine.label}"
 
         scope.launch {
             val pcm = withContext(Dispatchers.IO) {
@@ -322,14 +327,12 @@ fun ConversationPage() {
             }
             recording = false
             if (Dictation.peakLevel(pcm) < 0.01f) {
-                status = "Nothing reached the microphone — it is muted or not the selected input."
+                status = "Nothing reached the microphone. It is muted or not the selected input."
                 return@launch
             }
-            status = "Transcribing…"
+            status = "Transcribing"
             val result = withContext(Dispatchers.IO) { Dictation.transcribe(pcm) }
             status = if (result.text != null) {
-                // Appends rather than replaces, the same rule VoiceInputController follows on Android:
-                // speaking into a half-written message extends it instead of destroying it.
                 draft = (draft.trim() + " " + result.text).trim()
                 "${result.engine} · %.1f s".format(result.millis / 1000.0)
             } else {
@@ -339,8 +342,6 @@ fun ConversationPage() {
     }
 
     fun pickAttachment() {
-        // AWT's FileDialog rather than Compose: Compose Desktop has no file picker, and AWT's is the
-        // platform's own, so it looks and behaves like every other open dialog on the machine.
         val dialog = FileDialog(null as Frame?, "Attach an image", FileDialog.LOAD).apply {
             isMultipleMode = false
             isVisible = true
@@ -353,165 +354,374 @@ fun ConversationPage() {
         attachment = chosen
     }
 
-    PageScaffold("Sam", "A conversation, with whatever model is configured") {
-        Column(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize()) {
 
-            // ── Search ───────────────────────────────────────────────────────
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OutlinedTextField(
-                    value = search,
-                    onValueChange = { value ->
-                        search = value
-                        scope.launch {
-                            searchHits = if (value.isBlank()) emptyList() else withContext(Dispatchers.IO) {
-                                runCatching {
-                                    AppDatabase.get().aiMessageDao().searchMessages(value)
-                                }.getOrDefault(emptyList())
+        // The room Sam is standing in: a deep blue gradient rather than a flat page colour, so the
+        // glass bubbles have something to be glass against.
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color(0xFF04060C), Color(0xFF0A1330), Color(0xFF06090F)),
+                    ),
+                ),
+        )
+
+        if (body != null) {
+            Image(
+                bitmap = body,
+                contentDescription = "Sam",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 8.dp)
+                    .fillMaxHeight(0.94f)
+                    .aspectRatio(520f / 820f),
+            )
+        } else {
+            // No mesh on this machine: a soft glow in its place, not an empty rectangle.
+            Canvas(Modifier.fillMaxSize()) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        listOf(accent.copy(alpha = 0.16f), Color.Transparent),
+                        center = androidx.compose.ui.geometry.Offset(size.width * 0.72f, size.height * 0.42f),
+                        radius = size.minDimension * 0.7f,
+                    ),
+                    radius = size.minDimension * 0.7f,
+                    center = androidx.compose.ui.geometry.Offset(size.width * 0.72f, size.height * 0.42f),
+                )
+            }
+        }
+
+        if (modelOnly) {
+            // The button's whole purpose: the conversation step aside and the figure gets the room.
+            Box(Modifier.fillMaxSize()) {
+                if (body != null) {
+                    Image(
+                        bitmap = body,
+                        contentDescription = "Sam",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxHeight(0.98f).aspectRatio(520f / 820f)
+                            .align(Alignment.Center),
+                    )
+                }
+                Column(
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = 26.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(22.dp))
+                            .clickableRow { modelOnly = false }
+                            .padding(horizontal = 20.dp, vertical = 11.dp),
+                    ) {
+                        Text("Back to the conversation", fontSize = 12.sp, color = Color.White.copy(alpha = 0.9f))
+                    }
+                }
+            }
+        } else {
+            Column(Modifier.fillMaxSize()) {
+
+                // ── Header ───────────────────────────────────────────────────
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SamMark(48.dp, accent)
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text("Sam", fontSize = 21.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                        Text(
+                            "Your AI Assistant",
+                            fontSize = 11.sp,
+                            color = Color.White.copy(alpha = 0.55f),
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                Modifier.size(6.dp).clip(CircleShape).background(Color(0xFF38D39F)),
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                "Online",
+                                fontSize = 10.sp,
+                                color = Color.White.copy(alpha = 0.65f),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    IconButton(onClick = { modelOnly = true }) {
+                        Icon(
+                            Icons.Filled.Person,
+                            "Show only Sam's model",
+                            tint = accent,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                    IconButton(onClick = { callOpen = true }) {
+                        Icon(
+                            Icons.Filled.Call,
+                            "Call Sam",
+                            tint = Color.White.copy(alpha = 0.75f),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    Box {
+                        IconButton(onClick = { menuOpen = true }) {
+                            Icon(
+                                Icons.Filled.MoreVert,
+                                "More",
+                                tint = Color.White.copy(alpha = 0.75f),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Search this conversation") },
+                                onClick = { searchOpen = !searchOpen; menuOpen = false },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Sam settings") },
+                                onClick = { settingsOpen = true; menuOpen = false },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Compact the thread") },
+                                onClick = { menuOpen = false; compact() },
+                            )
+                        }
+                    }
+                }
+
+                if (searchOpen) {
+                    OutlinedTextField(
+                        value = search,
+                        onValueChange = { value ->
+                            search = value
+                            scope.launch {
+                                searchHits = if (value.isBlank()) emptyList() else withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        AppDatabase.get().aiMessageDao().searchMessages(value)
+                                    }.getOrDefault(emptyList())
+                                }
+                            }
+                        },
+                        placeholder = { Text("Search this conversation", fontSize = 12.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 2.dp),
+                    )
+                }
+
+                if (searchHits.isNotEmpty()) {
+                    Text(
+                        "${searchHits.size} match(es)",
+                        fontSize = 11.sp, color = Color.White.copy(alpha = 0.45f),
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
+                    )
+                }
+
+                // ── Transcript ───────────────────────────────────────────────
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    val shown = if (searchHits.isNotEmpty()) searchHits.sortedBy { it.timestamp } else messages
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp),
+                        verticalArrangement = Arrangement.spacedBy(9.dp),
+                    ) {
+                        if (shown.isNotEmpty()) {
+                            item(key = "day") {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(Modifier.weight(1f).height(1.dp).background(Color.White.copy(alpha = 0.08f)))
+                                    Text(
+                                        "Today",
+                                        fontSize = 11.sp,
+                                        color = Color.White.copy(alpha = 0.42f),
+                                        modifier = Modifier.padding(horizontal = 12.dp),
+                                    )
+                                    Box(Modifier.weight(1f).height(1.dp).background(Color.White.copy(alpha = 0.08f)))
+                                }
                             }
                         }
-                    },
-                    placeholder = { Text("Search this conversation", fontSize = 12.sp) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
 
-            if (searchHits.isNotEmpty()) {
-                Text(
-                    "${searchHits.size} match(es)",
-                    fontSize = 11.sp, color = colors.faint,
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                )
-            }
+                        items(shown, key = { it.timestamp.toString() + it.id }) { message ->
+                            Bubble(message, accent, colors)
+                        }
 
-            // ── Transcript ───────────────────────────────────────────────────
-            Box(Modifier.weight(1f).fillMaxWidth()) {
-                val shown = if (searchHits.isNotEmpty()) searchHits.sortedBy { it.timestamp } else messages
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(shown, key = { it.timestamp.toString() + it.id }) { message ->
-                        Bubble(message, colors)
-                    }
-
-                    // The live answer, and the thinking that produced it.
-                    if (partial.isNotEmpty() || thinking.isNotEmpty() || streaming) {
-                        item(key = "streaming") {
-                            Column(Modifier.fillMaxWidth()) {
-                                if (thinking.isNotEmpty()) {
-                                    Text(
-                                        thinking.takeLast(THINKING_TAIL),
-                                        fontSize = 11.sp,
-                                        color = colors.faint,
-                                        modifier = Modifier
-                                            .widthIn(max = 620.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(colors.background)
-                                            .padding(10.dp),
-                                    )
-                                    Spacer(Modifier.height(4.dp))
-                                }
-                                if (partial.isNotEmpty()) {
-                                    Bubble(
-                                        AiMessageEntity(text = partial, isSent = false),
-                                        colors,
-                                        rateable = false,
-                                    )
-                                } else if (thinking.isEmpty()) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        CircularProgressIndicator(
-                                            Modifier.size(14.dp), strokeWidth = 2.dp,
+                        if (partial.isNotEmpty() || thinking.isNotEmpty() || streaming) {
+                            item(key = "streaming") {
+                                Column(Modifier.fillMaxWidth()) {
+                                    if (thinking.isNotEmpty()) {
+                                        Text(
+                                            thinking.takeLast(THINKING_TAIL),
+                                            fontSize = 11.sp,
+                                            color = Color.White.copy(alpha = 0.42f),
+                                            modifier = Modifier
+                                                .widthIn(max = 620.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(Color.White.copy(alpha = 0.04f))
+                                                .padding(10.dp),
                                         )
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("Thinking…", fontSize = 12.sp, color = colors.faint)
+                                        Spacer(Modifier.height(4.dp))
+                                    }
+                                    if (partial.isNotEmpty()) {
+                                        Bubble(
+                                            AiMessageEntity(text = partial, isSent = false),
+                                            accent,
+                                            colors,
+                                            rateable = false,
+                                        )
+                                    } else if (thinking.isEmpty()) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            CircularProgressIndicator(
+                                                Modifier.size(13.dp), strokeWidth = 2.dp, color = accent,
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                "Thinking",
+                                                fontSize = 12.sp,
+                                                color = Color.White.copy(alpha = 0.45f),
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            status?.let {
-                Text(
-                    it,
-                    fontSize = 11.sp,
-                    color = colors.faint,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                )
-            }
-
-            if (metered) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    SamMeter(contextFraction, contextTokens, tokenRate, contextWindow, colors) { compact() }
-                }
-            }
-
-            attachment?.let { file ->
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Attached: ${file.name}", fontSize = 11.sp, color = colors.accent)
-                    Spacer(Modifier.width(8.dp))
+                status?.let {
                     Text(
-                        "remove",
+                        it,
                         fontSize = 11.sp,
-                        color = colors.faint,
-                        modifier = Modifier.clickableRow { attachment = null },
+                        color = Color.White.copy(alpha = 0.45f),
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 3.dp),
                     )
                 }
-            }
 
-            // ── Composer ─────────────────────────────────────────────────────
-            Row(
-                Modifier.fillMaxWidth().padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = { pickAttachment() }, enabled = !streaming) {
-                    Icon(Icons.Filled.Attachment, "Attach an image", tint = colors.faint)
+                if (metered) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SamMeter(contextFraction, contextTokens, tokenRate, contextWindow, colors) { compact() }
+                    }
                 }
 
-                IconButton(
-                    onClick = { if (recording) microphone.stop() else startDictation() },
-                    enabled = !streaming,
+                attachment?.let { file ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Attached: ${file.name}", fontSize = 11.sp, color = accent)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "remove",
+                            fontSize = 11.sp,
+                            color = Color.White.copy(alpha = 0.4f),
+                            modifier = Modifier.clickableRow { attachment = null },
+                        )
+                    }
+                }
+
+                // ── Composer ─────────────────────────────────────────────────
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(Color.White.copy(alpha = 0.07f))
+                        .border(1.dp, Color.White.copy(alpha = 0.11f), RoundedCornerShape(28.dp))
+                        .padding(horizontal = 8.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        if (recording) Icons.Filled.Stop else Icons.Filled.Mic,
-                        if (recording) "Stop recording" else "Dictate",
-                        // Tinted by LEVEL while recording, so the button itself is the level meter. A
-                        // separate meter would be more precise and one more thing on a crowded row.
-                        tint = if (recording) {
-                            Color(1f, 0.3f + 0.7f * micLevel.coerceIn(0f, 1f), 0.3f)
-                        } else {
-                            colors.faint
+                    Box(
+                        Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .clickableRow { pickAttachment() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Filled.Add, "Attach an image",
+                            tint = accent, modifier = Modifier.size(20.dp),
+                        )
+                    }
+
+                    Spacer(Modifier.width(6.dp))
+
+                    BasicTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        enabled = !streaming,
+                        textStyle = TextStyle(color = Color.White, fontSize = 14.sp),
+                        cursorBrush = SolidColor(accent),
+                        maxLines = 4,
+                        modifier = Modifier.weight(1f).padding(vertical = 9.dp),
+                        decorationBox = { inner ->
+                            Box {
+                                if (draft.isEmpty()) {
+                                    Text(
+                                        "Message Sam...",
+                                        fontSize = 14.sp,
+                                        color = Color.White.copy(alpha = 0.38f),
+                                    )
+                                }
+                                inner()
+                            }
                         },
                     )
-                }
 
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = { draft = it },
-                    placeholder = { Text("Message Sam", fontSize = 13.sp) },
-                    modifier = Modifier.weight(1f),
-                    enabled = !streaming,
-                )
+                    IconButton(
+                        onClick = { if (recording) microphone.stop() else startDictation() },
+                        enabled = !streaming,
+                    ) {
+                        Icon(
+                            if (recording) Icons.Filled.Stop else Icons.Filled.Mic,
+                            if (recording) "Stop recording" else "Dictate",
+                            tint = if (recording) Color(0xFFFF6B6B) else Color.White.copy(alpha = 0.7f),
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
 
-                IconButton(onClick = { send() }, enabled = !streaming) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Send, "Send",
-                        tint = if (streaming) colors.faint else colors.accent,
-                    )
+                    Box(
+                        Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(if (streaming) accent.copy(alpha = 0.4f) else accent),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (streaming) {
+                            CircularProgressIndicator(
+                                Modifier.size(17.dp), strokeWidth = 2.dp, color = Color.White,
+                            )
+                        } else {
+                            IconButton(onClick = { send() }) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.Send, "Send",
+                                    tint = Color.White, modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
                 }
+            }
+        }
+
+        if (callOpen) {
+            Box(Modifier.fillMaxSize()) {
+                SamCallOverlay(onEnd = { callOpen = false })
+            }
+        }
+
+        if (settingsOpen) {
+            Surface(color = colors.background, modifier = Modifier.fillMaxSize()) {
+                SamSettingsPage(onBack = { settingsOpen = false })
             }
         }
     }
@@ -524,12 +734,41 @@ private const val THINKING_TAIL = 600
 private const val RECAP_KEY = "sam"
 
 /**
- * The corner readout on Sam's thread: context ring, tokens spent, live decode rate.
+ * Sam's round mark: a soft disc with a waveform across it.
  *
- * One ring rather than a progress bar because the three numbers belong together and the ring is
- * the only one that needs a colour. Amber past 75% and red past 90%, the same thresholds the phone
- * uses, because running out of context is the failure the user can still avoid by starting a new
- * thread.
+ * Drawn rather than shipped as an image so it follows the interface colour and stays sharp at every
+ * size. The same shape is the header avatar and the little one beside each of her messages, which
+ * is what makes the thread read as one conversation with one speaker.
+ */
+@Composable
+private fun SamMark(size: androidx.compose.ui.unit.Dp, accent: Color) {
+    Box(
+        Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(accent.copy(alpha = 0.12f))
+            .border(1.dp, accent.copy(alpha = 0.55f), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val heights = floatArrayOf(0.18f, 0.34f, 0.48f, 0.34f, 0.18f)
+            val barWidth = this.size.width * 0.06f
+            for (i in heights.indices) {
+                val x = this.size.width * (0.26f + 0.12f * i)
+                val h = this.size.height * heights[i]
+                drawRoundRect(
+                    color = accent,
+                    topLeft = androidx.compose.ui.geometry.Offset(x, (this.size.height - h) / 2f),
+                    size = androidx.compose.ui.geometry.Size(barWidth, h),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(barWidth / 2f),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * The corner readout on Sam's thread: context ring, tokens spent, live decode rate.
  */
 @Composable
 private fun SamMeter(
@@ -549,7 +788,7 @@ private fun SamMeter(
     Row(
         Modifier
             .clip(RoundedCornerShape(20.dp))
-            .background(colors.background)
+            .background(Color.White.copy(alpha = 0.06f))
             .clickableRow { onCompact() }
             .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -558,7 +797,7 @@ private fun SamMeter(
             Canvas(Modifier.fillMaxSize()) {
                 val stroke = 3.dp.toPx()
                 drawArc(
-                    color = colors.faint.copy(alpha = 0.25f),
+                    color = Color.White.copy(alpha = 0.18f),
                     startAngle = -90f,
                     sweepAngle = 360f,
                     useCenter = false,
@@ -578,7 +817,7 @@ private fun SamMeter(
                 "${(safe * 100).roundToInt()}%",
                 fontSize = 9.sp,
                 fontWeight = FontWeight.Bold,
-                color = colors.onSurface,
+                color = Color.White,
             )
         }
         Spacer(Modifier.width(8.dp))
@@ -588,87 +827,155 @@ private fun SamMeter(
                     if (window > 0) " / ${NumberFormat.getIntegerInstance().format(window)}" else "",
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
-                color = colors.onSurface,
+                color = Color.White.copy(alpha = 0.85f),
             )
             Text(
                 if (rate > 0.0) "%.1f tok/s".format(rate) else "— tok/s",
                 fontSize = 9.sp,
-                color = colors.faint,
+                color = Color.White.copy(alpha = 0.4f),
             )
         }
     }
 }
 
+/**
+ * One message.
+ *
+ * The user's side is a lighter glass with a blue read receipt, Sam's is a darker one with her mark
+ * beside it and the time under the words. Both are translucent, because the body behind them is
+ * the point of the screen and an opaque bubble would cut a hole in it.
+ */
 @Composable
 private fun Bubble(
     message: AiMessageEntity,
+    accent: Color,
     colors: PrismColors,
     rateable: Boolean = true,
 ) {
     var rated by remember(message.timestamp) { mutableStateOf<Boolean?>(null) }
+    val time = remember(message.timestamp) { formatTime(message.timestamp) }
 
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = if (message.isSent) Arrangement.End else Arrangement.Start,
-    ) {
-        Column(horizontalAlignment = if (message.isSent) Alignment.End else Alignment.Start) {
-            Box(
-                Modifier
-                    .widthIn(max = 620.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (message.isSent) colors.accent.copy(alpha = 0.18f) else colors.background)
-                    .padding(12.dp),
-            ) {
-                Column {
+    if (message.isSent) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 64.dp),
+            horizontalArrangement = Arrangement.End,
+        ) {
+            Column(horizontalAlignment = Alignment.End) {
+                Column(
+                    Modifier
+                        .widthIn(max = 560.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Color.White.copy(alpha = 0.10f))
+                        .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(20.dp))
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                ) {
                     message.attachmentUri?.let { path ->
                         Text(
                             File(path).name,
-                            fontSize = 11.sp,
-                            color = colors.faint,
-                            fontWeight = FontWeight.Medium,
+                            fontSize = 10.sp,
+                            color = Color.White.copy(alpha = 0.5f),
                         )
-                        Spacer(Modifier.height(4.dp))
+                        Spacer(Modifier.height(3.dp))
                     }
-                    Text(message.text, fontSize = 13.sp)
+                    Text(
+                        message.text,
+                        fontSize = 13.sp,
+                        lineHeight = 20.sp,
+                        color = Color.White.copy(alpha = 0.96f),
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            "\u2713\u2713",
+                            fontSize = 10.sp,
+                            color = accent,
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            time,
+                            fontSize = 9.sp,
+                            color = Color.White.copy(alpha = 0.4f),
+                        )
+                    }
                 }
             }
-
-            if (!message.isSent && rateable) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = {
-                            rated = true
-                            // Into the same store the Android build rates into, so the signal
-                            // accumulates in one place rather than per platform.
-                            runCatching {
-                                com.prism.launcher.nora.NoraFeedback.rate(message.text.take(64), true)
-                            }
-                        },
-                        modifier = Modifier.size(28.dp),
-                    ) {
-                        Icon(
-                            Icons.Filled.ThumbUp, "Good answer",
-                            tint = if (rated == true) colors.accent else colors.faint,
-                            modifier = Modifier.size(13.dp),
+        }
+    } else {
+        Row(
+            Modifier.fillMaxWidth().padding(end = 48.dp),
+            horizontalArrangement = Arrangement.Start,
+        ) {
+            SamMark(26.dp, accent)
+            Spacer(Modifier.width(8.dp))
+            Column(horizontalAlignment = Alignment.Start) {
+                Column(
+                    Modifier
+                        .widthIn(max = 560.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Color(0xFF101A2E).copy(alpha = 0.82f))
+                        .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(20.dp))
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                ) {
+                    message.attachmentUri?.let { path ->
+                        Text(
+                            File(path).name,
+                            fontSize = 10.sp,
+                            color = Color.White.copy(alpha = 0.5f),
                         )
+                        Spacer(Modifier.height(3.dp))
                     }
-                    IconButton(
-                        onClick = {
-                            rated = false
-                            runCatching {
-                                com.prism.launcher.nora.NoraFeedback.rate(message.text.take(64), false)
-                            }
-                        },
-                        modifier = Modifier.size(28.dp),
-                    ) {
-                        Icon(
-                            Icons.Filled.ThumbDown, "Poor answer",
-                            tint = if (rated == false) colors.accent else colors.faint,
-                            modifier = Modifier.size(13.dp),
-                        )
+                    Text(
+                        message.text,
+                        fontSize = 13.sp,
+                        lineHeight = 20.sp,
+                        color = Color.White.copy(alpha = 0.94f),
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(time, fontSize = 9.sp, color = Color.White.copy(alpha = 0.38f))
+                }
+
+                if (rateable) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = {
+                                rated = true
+                                runCatching {
+                                    com.prism.launcher.nora.NoraFeedback.rate(message.text.take(64), true)
+                                }
+                            },
+                            modifier = Modifier.size(26.dp),
+                        ) {
+                            Icon(
+                                Icons.Filled.ThumbUp, "Good answer",
+                                tint = if (rated == true) accent else Color.White.copy(alpha = 0.35f),
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                rated = false
+                                runCatching {
+                                    com.prism.launcher.nora.NoraFeedback.rate(message.text.take(64), false)
+                                }
+                            },
+                            modifier = Modifier.size(26.dp),
+                        ) {
+                            Icon(
+                                Icons.Filled.ThumbDown, "Poor answer",
+                                tint = if (rated == false) accent else Color.White.copy(alpha = 0.35f),
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
                     }
                 }
             }
         }
     }
 }
+
+private val TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a")
+
+private fun formatTime(millis: Long): String = runCatching {
+    Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalTime().format(TIME_FORMAT)
+}.getOrDefault("")

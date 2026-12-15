@@ -105,6 +105,13 @@ object SettingsActions {
             ""
         }
 
+        // HANDHELD CONSOLE ROWS. A computer is never a handheld, so every row of that section is
+        // filtered out before this page can draw it. The branches exist anyway: the `when` is the
+        // compiler's list of every effect a catalog row can name, and a silent fallthrough would
+        // turn a future console port into a row that appears to do nothing.
+        Target.OPEN_HANDHELD_KEY, Target.ADD_HANDHELD_KEY ->
+            "Buttons are mapped on the handheld itself, in Settings then Handheld."
+
         // A dialog rather than a sentence: the smoke test takes seconds to a minute and the user
         // needs to see which mode is running, not a frozen row.
         Target.AUTO_SELECT_INFERENCE_MODE -> {

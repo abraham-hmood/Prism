@@ -72,6 +72,9 @@ object ClonedVoices {
     fun all(): List<Entry> = readCache().entries
 
     private fun readCache(): Cache {
+        // The two voices Prism ships are clones like any other, so they belong in the registry
+        // before it is read. Cheap after the first call: the installer remembers that it ran.
+        runCatching { CharacterVoices.install() }
         val file = registryFile()
         if (!file.isFile) return Cache(-1L to 0L, emptyList(), emptyList()).also { cache = it }
         val stamp = stampOf(file)
@@ -124,6 +127,67 @@ object ClonedVoices {
     fun find(id: String): Entry? = all().firstOrNull { it.id == id }
 
     fun isCloned(id: String): Boolean = id.startsWith(ID_PREFIX)
+
+    /**
+     * The published voice [id]'s words are spoken through, fetched if this device lacks it.
+     *
+     * Kokoro cannot be handed an arbitrary speaker: its 54 published voices are the only styles
+     * it has, so a clone is spoken through one of them and re-voiced towards the recording. That
+     * base voice is an implementation detail and is never named to the user -- a clone that fails
+     * says so under its OWN name, because "Marlow Quinn is not ready" is actionable and "af_nicole
+     * has not been downloaded" reads as though the wrong voice were chosen.
+     *
+     * Downloads rather than reporting: half a megabyte, and the alternative is a voice the user
+     * picked refusing to speak. Returns null when it is neither present nor fetchable, or when
+     * [id] is a legacy clone that carries its own style tensor and needs none.
+     */
+    fun ensureBaseVoice(id: String): String? {
+        val clone = find(id) ?: return null
+        val preferred = clone.baseVoiceId?.takeIf { it.isNotBlank() } ?: return null
+        if (KokoroInstall.isVoiceInstalled(preferred)) return preferred
+        val error = runCatching { KokoroInstall.downloadVoice(preferred) }.getOrElse { it.message }
+        if (KokoroInstall.isVoiceInstalled(preferred)) return preferred
+        PrismPlatform.log.warn(
+            TAG,
+            "Could not fetch the published voice behind ${clone.displayName} ($preferred): $error",
+        )
+        return null
+    }
+
+    /**
+     * An installed Kokoro voice that can stand in for [id]'s missing base voice.
+     *
+     * Same language and gender first, then same gender, then anything installed. A clone speaking
+     * a little off is far better than a clone not speaking at all, and the clone engine re-voices
+     * the result towards the recording either way, which is what carries the speaker's timbre.
+     */
+    fun standInBaseVoice(id: String): String? {
+        val clone = find(id) ?: return null
+        val installed = KokoroInstall.installedVoices()
+        if (installed.isEmpty()) return null
+        val candidates = KokoroVoices.ALL.filter { it.id in installed }
+        val chosen = candidates.firstOrNull { it.language == clone.language && it.gender == clone.gender }
+            ?: candidates.firstOrNull { it.gender == clone.gender }
+            ?: candidates.firstOrNull()
+        if (chosen == null) return null
+        PrismPlatform.log.warn(
+            TAG,
+            "Speaking ${clone.displayName} through an installed voice: its own is not on this device",
+        )
+        return chosen.id
+    }
+
+    /**
+     * What a user sees when [id] has nothing to speak with.
+     *
+     * Deliberately free of engine and voice ids. The message names the voice the user picked and
+     * nothing else, because the names of the parts are Prism's business.
+     */
+    fun unavailableReason(id: String): String {
+        val name = find(id)?.displayName ?: "This voice"
+        return "$name cannot speak yet: the voice files it needs are not on this device, and " +
+            "fetching them did not work. Check the connection and try again, or pick another voice."
+    }
 
     /** The stored tone direction, or null when this is a legacy tensor-only clone. */
     fun toneFor(id: String): FloatArray? {

@@ -47,6 +47,16 @@ class MessagesAdapter(
         const val TYPE_SENT = 2
     }
 
+    /**
+     * Sam's conversation draws differently: glass bubbles over her body, her avatar beside every
+     * reply, and the time and ticks inside the bubble instead of underneath it.
+     *
+     * A flag on the adapter rather than a second adapter, because every other behaviour here --
+     * media, streaming text, feedback, diffing -- is identical and duplicating it would be two
+     * places for the token-streaming identity fix to go stale.
+     */
+    var samStyle: Boolean = false
+
     fun update(newMessages: List<MessageInfo>) = submitList(newMessages)
 
     override fun getItemViewType(position: Int): Int {
@@ -70,19 +80,68 @@ class MessagesAdapter(
 
         when (holder) {
             is VH.Sent -> {
-                holder.binding.messageText.text = msg.text
-                holder.binding.messageTime.text = timeFormat.format(msg.timestamp)
-                bindMedia(holder.binding.mediaContainer, holder.binding.messageImage, holder.binding.messageVideo, holder.binding.videoPlayIcon, msg)
+                val b = holder.binding
+                b.messageText.text = msg.text
+                val time = timeFormat.format(msg.timestamp)
+                b.messageTime.text = time
+                if (samStyle) {
+                    // The bubble is Sam's accent filled with ink chosen by that colour's luminance,
+                    // so a light or a dark accent both stay readable. It used to be white glass,
+                    // which only worked over the dark room she used to stand in.
+                    val ctx = b.messageBubble.context
+                    val skin = com.prism.launcher.sam.SamSkin
+                    val accent = skin.accent(ctx)
+                    val ink = skin.contrastOn(accent)
+                    val fadedInk = (ink and 0x00FFFFFF) or 0xB3000000.toInt()
+                    b.messageBubble.background = skin.bubble(ctx, accent, tightBottomLeft = false)
+                    b.messageText.setTextColor(ink)
+                    b.samCheck.imageTintList = android.content.res.ColorStateList.valueOf(fadedInk)
+                    b.messageTimeInside.setTextColor(fadedInk)
+                    b.messageMeta.visibility = android.view.View.VISIBLE
+                    b.messageTimeInside.text = time
+                    b.messageTime.visibility = android.view.View.GONE
+                } else {
+                    b.messageBubble.setBackgroundResource(com.prism.launcher.R.drawable.bg_bubble_sent)
+                    b.messageText.setTextColor(android.graphics.Color.WHITE)
+                    b.messageMeta.visibility = android.view.View.GONE
+                    b.messageTime.visibility = android.view.View.VISIBLE
+                }
+                bindMedia(b.mediaContainer, b.messageImage, b.messageVideo, b.videoPlayIcon, msg)
             }
             is VH.Received -> {
+                val b = holder.binding
                 if (msg.isThinking) {
-                    ThinkingTextAnimator.start(holder.binding.messageText, msg.thinkingLabel)
+                    ThinkingTextAnimator.start(b.messageText, msg.thinkingLabel)
                 } else {
-                    ThinkingTextAnimator.stop(holder.binding.messageText)
-                    holder.binding.messageText.text = msg.text
+                    ThinkingTextAnimator.stop(b.messageText)
+                    b.messageText.text = msg.text
                 }
-                holder.binding.messageTime.text = timeFormat.format(msg.timestamp)
-                bindMedia(holder.binding.mediaContainer, holder.binding.messageImage, holder.binding.messageVideo, holder.binding.videoPlayIcon, msg)
+                val time = timeFormat.format(msg.timestamp)
+                b.messageTime.text = time
+                if (samStyle) {
+                    val ctx = b.messageBubble.context
+                    val skin = com.prism.launcher.sam.SamSkin
+                    val accent = skin.accent(ctx)
+                    b.samAvatar.visibility = android.view.View.VISIBLE
+                    b.samAvatar.background =
+                        skin.circle(ctx, (accent and 0x00FFFFFF) or 0x26000000)
+                    b.samAvatar.imageTintList = android.content.res.ColorStateList.valueOf(accent)
+                    b.messageBubble.background = skin.bubble(
+                        ctx, skin.card(ctx), tightBottomLeft = true, stroke = skin.divider(ctx),
+                    )
+                    b.messageText.setTextColor(skin.text(ctx))
+                    b.messageTimeInside.setTextColor(skin.muted(ctx))
+                    b.messageMeta.visibility = android.view.View.VISIBLE
+                    b.messageTimeInside.text = time
+                    b.messageTime.visibility = android.view.View.GONE
+                } else {
+                    b.samAvatar.visibility = android.view.View.GONE
+                    b.messageBubble.setBackgroundResource(com.prism.launcher.R.drawable.bg_bubble_received)
+                    b.messageText.setTextColor(resolveAttr(b.messageText, android.R.attr.textColorPrimary))
+                    b.messageMeta.visibility = android.view.View.GONE
+                    b.messageTime.visibility = android.view.View.VISIBLE
+                }
+                bindMedia(b.mediaContainer, b.messageImage, b.messageVideo, b.videoPlayIcon, msg)
                 bindFeedback(holder, msg)
             }
         }

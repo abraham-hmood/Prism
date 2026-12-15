@@ -88,6 +88,24 @@ sealed class DrawerItem {
      * scrolling and recycling; the row only carries the destination the tap should open.
      */
     data class WebResult(val result: WebSearch.Result) : DrawerItem()
+
+    /**
+     * A Prism setting the search matched.
+     *
+     * Shown under the apps rather than in a screen of its own: someone typing "wake word" is
+     * asking one question, and whether the answer is an app, a page or a setting is not something
+     * they should have to know before they ask it.
+     */
+    data class Setting(val entry: PrismSettingsIndex.Entry) : DrawerItem()
+
+    /**
+     * "Search all of Settings for this", under the matched settings.
+     *
+     * The index knows groups and sections; the settings screen's own search knows every row in
+     * them. This row is the bridge, so a word that only appears inside a control -- "wireguard
+     * port" -- still lands on the control rather than on nothing.
+     */
+    data class SettingsSearch(val query: String) : DrawerItem()
 }
 
 private object DrawerDiff : DiffUtil.ItemCallback<DrawerItem>() {
@@ -100,6 +118,15 @@ private object DrawerDiff : DiffUtil.ItemCallback<DrawerItem>() {
         if (old is DrawerItem.WebResult && new is DrawerItem.WebResult) {
             return old.result.url == new.result.url
         }
+        if (old is DrawerItem.Setting && new is DrawerItem.Setting) {
+            // The title is part of the identity, not just the path: several settings share a
+            // section, and identifying them by their section alone made every row inside one
+            // look like the same row to the differ.
+            return old.entry.group == new.entry.group &&
+                old.entry.header == new.entry.header &&
+                old.entry.title == new.entry.title
+        }
+        if (old is DrawerItem.SettingsSearch && new is DrawerItem.SettingsSearch) return true
         if (old is DrawerItem.Notification && new is DrawerItem.Notification) {
             // Identity is the app plus when it arrived. The stored key would be better but is empty
             // for anything recorded before a key was available, and two notifications from one app in
@@ -138,6 +165,8 @@ class DrawerAppsAdapter(
         const val VIEW_TYPE_WIDGET = 5
         const val VIEW_TYPE_WEB_RESULT = 6
         const val VIEW_TYPE_PAGE = 7
+        const val VIEW_TYPE_SETTING = 8
+        const val VIEW_TYPE_SETTINGS_SEARCH = 9
     }
 
     override fun getItemViewType(position: Int): Int {
@@ -149,6 +178,8 @@ class DrawerAppsAdapter(
             is DrawerItem.Widget -> VIEW_TYPE_WIDGET
             is DrawerItem.WebResult -> VIEW_TYPE_WEB_RESULT
             is DrawerItem.Page -> VIEW_TYPE_PAGE
+            is DrawerItem.Setting -> VIEW_TYPE_SETTING
+            is DrawerItem.SettingsSearch -> VIEW_TYPE_SETTINGS_SEARCH
         }
     }
 
@@ -166,6 +197,11 @@ class DrawerAppsAdapter(
                 WebResultVH(ItemDrawerSearchResultBinding.inflate(inflater, parent, false))
             VIEW_TYPE_PAGE ->
                 PageVH(ItemDrawerPageBinding.inflate(inflater, parent, false))
+            // A settings result is a title, where it lives and what it is, which is exactly the
+            // shape of a web result row -- so it borrows that layout rather than adding a fifth
+            // near-identical one.
+            VIEW_TYPE_SETTING, VIEW_TYPE_SETTINGS_SEARCH ->
+                SettingVH(ItemDrawerSearchResultBinding.inflate(inflater, parent, false))
             else -> AppVH(ItemDrawerAppBinding.inflate(inflater, parent, false))
         }
     }
@@ -192,6 +228,20 @@ class DrawerAppsAdapter(
             bindPage(holder, item)
             return
         }
+        if (holder is SettingVH && item is DrawerItem.Setting) {
+            bindSetting(holder, item.entry)
+            return
+        }
+        if (holder is SettingVH && item is DrawerItem.SettingsSearch) {
+            holder.binding.searchResultTitle.text = "Search all settings for \u201c${item.query}\u201d"
+            holder.binding.searchResultUrl.text = "Prism Settings"
+            holder.binding.searchResultSnippet.text =
+                "Every setting row, not only the sections listed above"
+            holder.itemView.setOnClickListener {
+                PrismSettingsIndex.openSearch(holder.itemView.context, item.query)
+            }
+            return
+        }
         if (holder is AppVH && item is DrawerItem.App) {
             bindApp(holder, item.entry)
         } else if (holder is GroupVH && item is DrawerItem.Group) {
@@ -216,6 +266,30 @@ class DrawerAppsAdapter(
             if (result.snippet.isBlank()) View.GONE else View.VISIBLE
         holder.itemView.setOnClickListener {
             onOpenWebResult?.invoke(result)
+        }
+    }
+
+    /**
+     * A setting row: its name, the group and section it lives in, and one tap to open it there.
+     *
+     * The path is on the second line rather than the description the settings screen would show,
+     * because from here the useful fact is where the setting is, not what it does -- the same trade
+     * the settings screen's own search makes.
+     */
+    private fun bindSetting(holder: SettingVH, entry: PrismSettingsIndex.Entry) {
+        holder.binding.searchResultTitle.text = entry.title
+        // A row's path, or the group's own name. The path is what a single setting has instead of
+        // a description, for the same reason the settings screen's search shows one: the useful
+        // fact about a result is where it is.
+        holder.binding.searchResultUrl.text = when {
+            entry.header != null -> entry.group + " \u203a " + entry.header
+            else -> "Prism Settings"
+        }
+        holder.binding.searchResultSnippet.text = entry.detail
+        holder.binding.searchResultSnippet.visibility =
+            if (entry.detail.isBlank()) View.GONE else View.VISIBLE
+        holder.itemView.setOnClickListener {
+            PrismSettingsIndex.open(holder.itemView.context, entry)
         }
     }
 
@@ -439,6 +513,9 @@ class DrawerAppsAdapter(
         RecyclerView.ViewHolder(binding.root)
 
     class PageVH(val binding: ItemDrawerPageBinding) : RecyclerView.ViewHolder(binding.root)
+
+    class SettingVH(val binding: ItemDrawerSearchResultBinding) :
+        RecyclerView.ViewHolder(binding.root)
 
     class InnerGroupAdapter(
         private val onLaunch: (ComponentName) -> Unit,
