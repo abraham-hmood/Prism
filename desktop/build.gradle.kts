@@ -37,6 +37,7 @@ java {
 }
 
 dependencies {
+    implementation("org.apache.pdfbox:pdfbox:3.0.4")
     implementation(project(":core"))
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.9.0")
@@ -454,6 +455,63 @@ val buildGguf by tasks.registering(Exec::class) {
                 lib.copyTo(File(target, lib.name), overwrite = true)
                 logger.lifecycle("gguf -> ${lib.name}")
             }
+    }
+}
+
+// Build just the image engine and its shared ggml dependencies. A clean checkout
+// with Windows build tools should be able to draw on the first desktop run.
+val buildDiffusion by tasks.registering(Exec::class) {
+    group = "native"
+    description = "Build and stage the local Stable Diffusion engine."
+    dependsOn(configureGguf)
+    mustRunAfter(buildGguf)
+    val out = nativeGgufDir.get().asFile
+    val target = layout.buildDirectory.dir("nativeLibs").get().asFile
+    commandLine("cmake", "--build", out.absolutePath, "--config", "Release",
+        "--target", "sd_bridge", "--parallel", "4")
+    doLast {
+        target.mkdirs()
+        out.walkTopDown().filter { lib ->
+            lib.isFile && lib.extension in setOf("dll", "so", "dylib") &&
+                lib.nameWithoutExtension.removePrefix("lib") in setOf("ggml-base", "ggml-cpu", "ggml", "sd_bridge")
+        }.forEach { lib ->
+            val dest = File(target, lib.name)
+            if (!dest.exists() || lib.lastModified() > dest.lastModified()) lib.copyTo(dest, overwrite = true)
+        }
+    }
+}
+
+val windowsDiffusionTools = System.getProperty("os.name").startsWith("Windows") &&
+    System.getenv("PATH").orEmpty().split(File.pathSeparator).any { File(it, "cmake.exe").isFile } &&
+    listOf("ProgramFiles", "ProgramFiles(x86)").mapNotNull { System.getenv(it) }.any { root ->
+        File(root, "Microsoft Visual Studio").listFiles().orEmpty().any { version ->
+            version.listFiles().orEmpty().any { File(it, "VC/Auxiliary/Build/vcvars64.bat").isFile }
+        }
+    }
+// CUDA is optional. Keep the baseline ggml CPU library loadable on machines
+// without the toolkit and place the matching GPU backend in a subdirectory.
+val buildCudaBackend by tasks.registering(Exec::class) {
+    group = "native"
+    description = "Build the optional Windows CUDA backend for this GPU (requires Ninja and CUDA)."
+    val out = layout.buildDirectory.dir("nativeCuda").get().asFile
+    commandLine("cmd.exe", "/d", "/c", "build-cuda.cmd", out.absolutePath,
+        nativeJdk.get().metadata.installationPath.asFile.absolutePath)
+    doLast {
+        val dest = layout.buildDirectory.file("nativeLibs/cuda/ggml-cuda.dll").get().asFile
+        dest.parentFile.mkdirs()
+        File(out, "bin/ggml-cuda.dll").copyTo(dest, overwrite = true)
+    }
+}
+
+if (windowsDiffusionTools) {
+    tasks.matching { it.name == "run" || it.name == "stageNativeLibs" }.configureEach {
+        val libs = project.layout.buildDirectory.dir("nativeLibs").get().asFile
+        if (!File(libs, "gguf_bridge.dll").isFile || !File(libs, "llama.dll").isFile) {
+            dependsOn(buildGguf)
+        } else if (!File(libs, "sd_bridge.dll").isFile) {
+            dependsOn(buildDiffusion)
+        }
+        if (project.providers.gradleProperty("prismCuda").orNull == "true") dependsOn(buildCudaBackend)
     }
 }
 

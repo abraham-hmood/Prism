@@ -109,6 +109,10 @@ class ModelsPageView @JvmOverloads constructor(
         binding.modelsRecycler.adapter = adapter
         // Section headers behave like a VS Code sidebar: tap one to open it, which closes the
         // other. See the layout for why it is an accordion rather than independent toggles.
+        binding.modelsTitle.setCompoundDrawablesWithIntrinsicBounds(0,0,android.R.drawable.ic_menu_preferences,0)
+        binding.modelsTitle.setOnClickListener {
+            com.prism.launcher.sam.showSamBrainDialog(context)
+        }
         binding.sectionModelsHeader.setOnClickListener { showSection(Section.MODELS) }
         binding.sectionQuantHeader.setOnClickListener { showSection(Section.QUANT) }
         binding.sectionCompressionHeader.setOnClickListener { showSection(Section.COMPRESSION) }

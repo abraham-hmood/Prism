@@ -97,6 +97,10 @@ object DesktopTour {
             ),
         )),
 
+        Section("Models", listOf(
+            Step(glyph="◉",title="Sam’s local model",body="Choose how Sam remembers local GGUF conversations.",
+                whereToFind="Prism Settings → Intelligence & Messaging → Sam"),
+        )),
         Section("Privacy", listOf(
             Step(
                 glyph = "◐",

@@ -143,4 +143,19 @@
             android:textSize="11sp" />
     </LinearLayout>
 
+    <LinearLayout
+        android:id="@+id/samVotes"
+        android:layout_width="44dp"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:visibility="gone">
+        <ImageButton android:id="@+id/samUp"
+            android:layout_width="44dp" android:layout_height="44dp"
+            android:background="@drawable/bg_feedback_chip" android:src="@drawable/ic_thumb_up_24"
+            android:contentDescription="Good answer" app:tint="?attr/prismTextSecondary" />
+        <ImageButton android:id="@+id/samDown"
+            android:layout_width="44dp" android:layout_height="44dp"
+            android:background="@drawable/bg_feedback_chip" android:src="@drawable/ic_thumb_down_24"
+            android:contentDescription="Poor answer" app:tint="?attr/prismTextSecondary" />
+    </LinearLayout>
 </LinearLayout>

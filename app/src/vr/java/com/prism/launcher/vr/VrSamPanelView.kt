@@ -268,7 +268,30 @@ class VrSamPanelView(context: Context) : FrameLayout(context) {
                 marginEnd = dp(8f)
             })
             row.addView(bubble, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.90f))
-            row.addView(View(context), LinearLayout.LayoutParams(0, 1, 0.04f))
+            row.layoutDirection=if(com.prism.launcher.PrismSettings.getRtlLayout()) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+            val votes=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL;visibility=View.GONE }
+            for(up in listOf(true,false)) {
+                val skin=com.prism.launcher.sam.SamSkin
+                val button=android.widget.ImageButton(context).apply {
+                    setImageResource(if(up) com.prism.launcher.R.drawable.ic_thumb_up_24 else com.prism.launcher.R.drawable.ic_thumb_down_24)
+                    imageTintList=android.content.res.ColorStateList.valueOf(skin.accent(context))
+                    contentDescription=if(up) "Good answer" else "Poor answer"
+                    background=skin.circle(context,skin.raised(context),skin.divider(context))
+                }
+                button.setOnClickListener {
+                    if(!answering) thread(name="vr-sam-vote") {
+                        val saved=runCatching { com.prism.launcher.sam.SamBrain.rate(text,up,at) }.getOrDefault(false)
+                        post { toast(if(saved) "Feedback saved" else "No matching local memory") }
+                    }
+                }
+                feedbackViews.add(java.lang.ref.WeakReference(button))
+                votes.addView(button,LinearLayout.LayoutParams(dp(40f),dp(40f)))
+            }
+            bubble.setOnClickListener {
+                setAnswering(answering)
+                votes.visibility=if(votes.visibility==View.GONE) View.VISIBLE else View.GONE
+            }
+            row.addView(votes)
         }
         transcript.addView(row)
         if (scrollNow) scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
@@ -315,20 +338,33 @@ class VrSamPanelView(context: Context) : FrameLayout(context) {
         return pill
     }
 
+    private var answering=false
+    private val feedbackViews=mutableListOf<java.lang.ref.WeakReference<View>>()
+    private fun setAnswering(value:Boolean) {
+        answering=value
+        feedbackViews.removeAll { it.get()==null }
+        feedbackViews.forEach { ref -> ref.get()?.let {
+            it.isEnabled=!value && com.prism.launcher.sam.SamBrain.config.enabled
+            it.alpha=if(it.isEnabled) 1f else .35f
+        } }
+    }
+
     private fun send(raw: String) {
         val text = raw.trim()
-        if (text.isEmpty()) return
+        if (text.isEmpty() || answering) return
+        setAnswering(true)
         input.setText("")
         pushLine(text, true)
         thread(name = "vr-sam-ask") {
             val history = synchronized(lines) { lines.takeLast(MAX_HISTORY).map { it.text } }
-            val reply = ask(text, history)
-            post { pushLine(reply, false) }
+            val at=System.currentTimeMillis()
+            val reply=runCatching { ask(text, history,at) }.getOrElse { "Unable to answer." }
+            post { setAnswering(false);pushLine(reply,false,at) }
         }
     }
 
-    private fun pushLine(text: String, fromUser: Boolean) {
-        val line = Line(text, fromUser, System.currentTimeMillis())
+    private fun pushLine(text: String, fromUser: Boolean,at:Long=System.currentTimeMillis()) {
+        val line = Line(text, fromUser, at)
         synchronized(lines) {
             lines.add(line)
             if (lines.size > 400) lines.removeAt(0)
@@ -357,9 +393,9 @@ class VrSamPanelView(context: Context) : FrameLayout(context) {
      * skills live in a sibling module that may be rebuilt without this one; a missing entry point
      * falls through to the model, which is the same answer the phone gives.
      */
-    private fun ask(text: String, history: List<String>): String {
+    private fun ask(text: String, history: List<String>,at:Long?=null): String {
         skillAnswer(text)?.let { return it }
-        val turn = runCatching { SamConversation.send(text, history = history, mathy = true) }
+        val turn = runCatching { SamConversation.send(text, history = history, mathy = true,samStamp=at) }
             .getOrElse { return "I could not reach a model: ${it.message ?: "unknown error"}" }
         if (turn.ok) return turn.text
         val reason = turn.error ?: "I do not have an answer for that."

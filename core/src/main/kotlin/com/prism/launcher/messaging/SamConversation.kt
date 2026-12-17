@@ -164,6 +164,7 @@ object SamConversation {
          * else's rules, and in a tutor's would turn a lesson into a calculator.
          */
         mathy: Boolean = false,
+        samStamp:Long?=null,
     ): Turn {
         val started = System.currentTimeMillis()
         if (userText.isBlank() && attachment == null) {
@@ -185,7 +186,7 @@ object SamConversation {
         val turn = when (val target = backend()) {
             Backend.NONE -> Turn("", target, 0, unavailableReason())
             Backend.CLOUD -> cloudTurn(promptText, attachment, history, onToken, started, recapText)
-            Backend.LOCAL -> localTurn(promptText, attachment, history, onToken, onReasoning, started, recapText)
+            Backend.LOCAL -> localTurn(promptText, attachment, history, onToken, onReasoning, started, recapText, userText.takeIf { mathy && !standalone },samStamp)
             Backend.OLLAMA -> ollamaTurn(promptText, history, onToken, started, recapText)
             Backend.CAKECHAT -> cakeChatTurn(promptText, history, started)
             Backend.MESH -> meshTurn(promptText, history, started, recapText)
@@ -333,13 +334,18 @@ object SamConversation {
         onReasoning: ((String) -> Unit)?,
         started: Long,
         recap: String = "",
+        samQuestion:String? = null,
+        samStamp:Long? = null,
     ): Turn {
         val path = PrismSettings.getLocalAiModelPath()
         if (path.isBlank()) return Turn("", Backend.LOCAL, 0, "No local model is active.")
 
         val prompt = withHistory(userText, history)
         return runCatching {
-            val answer = if (onToken != null && PrismSettings.getStreamingEnabled()) {
+            val answer = if (samQuestion != null && com.prism.launcher.sam.SamBrain.config.enabled) {
+                GgufInferenceService.samResponse(path,samQuestion,prompt,PrismSettings.getMaxTokens(),
+                    onToken.takeIf { PrismSettings.getStreamingEnabled() },onReasoning,samStamp)
+            } else if (onToken != null && PrismSettings.getStreamingEnabled()) {
                 // onReasoning is what makes the thinking indicator real rather than decorative. The
                 // service already splits a reasoning model's <think> trace from its answer, so the two
                 // arrive on separate callbacks -- without passing it, the trace would be concatenated

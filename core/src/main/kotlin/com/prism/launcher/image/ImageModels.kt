@@ -57,6 +57,18 @@ object ImageModels {
 
     val ALL: List<Model> = listOf(
         Model(
+            "comic-diffusion-v2",
+            "Comic Diffusion V2",
+            "Comic illustration and inked panels · SD 1.5 · 2.13 GB",
+            "A comic-focused Stable Diffusion checkpoint by ogkalu. Describe the characters, " +
+                "setting and panel composition. Start at 512 square with 25 steps and guidance 7.",
+            "https://huggingface.co/ogkalu/Comic-Diffusion/resolve/" +
+                "cb5e3cbb554830b859431474968896177b5a1488/comic-diffusion-V2.safetensors",
+            "comic-diffusion-V2.safetensors",
+            2_132_650_560L, 512, 512, 25, 7f, 2_600 * MB, OPENRAIL,
+            "https://huggingface.co/ogkalu/Comic-Diffusion",
+        ),
+        Model(
             "dreamshaper-8-lcm",
             "DreamShaper 8 LCM",
             "8-step distilled DreamShaper · fast, flexible, fits an 8 GB phone",
@@ -211,7 +223,9 @@ object ImageModels {
 
     /** The file this checkpoint is fetched from, in the repository's own naming. */
     fun sources(model: Model): List<ModelDownloads.Source> =
-        listOf(hf(model.repo, "${model.file}=>${model.storedName}"))
+        // The upstream safetensors conversion is published on a pinned revision, not main.
+        if (model.repo.startsWith("https://")) listOf(ModelDownloads.Source(model.repo, listOf(model.storedName)))
+        else listOf(hf(model.repo, "${model.file}=>${model.storedName}"))
 
     /** The builds the repository itself publishes, read from the download plan. */
     private fun publishedLevels(model: Model): List<String> = DownloadVariants.levels(sources(model))

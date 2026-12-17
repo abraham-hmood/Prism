@@ -117,6 +117,7 @@ object AiManager {
         assistantName: String = "Sam",
         persona: String = "",
         recapCovers: Int = 0,
+        samStamp:Long?=null,
     ): Pair<String, Pair<String?, String?>> = withContext(Dispatchers.IO) {
         val streaming = onToken != null && PrismSettings.getStreamingEnabled()
         val maxTokens = PrismSettings.getMaxTokens()
@@ -386,7 +387,10 @@ object AiManager {
                 }
             }
 
-            val response = if (streaming) {
+            val response = if (conversationKey=="sam" && com.prism.launcher.sam.SamBrain.config.enabled &&
+                GgufInferenceService.isGgufFile(modelPath)) {
+                GgufInferenceService.samResponse(modelPath,userText,prompt,maxTokens,onToken.takeIf { streaming },onReasoning,samStamp)
+            } else if (streaming) {
                 LocalAiService.generateResponseStreaming(context, modelPath, localText, maxTokens, onToken!!, onReasoning)
             } else {
                 LocalAiService.generateResponse(context, modelPath, localText)

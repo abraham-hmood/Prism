@@ -250,6 +250,7 @@ fun ModelsPage() {
     PageScaffold("Models", "Installed models, and where to find more") {
         Column(Modifier.verticalScroll(rememberScrollState())) {
 
+            SamBrainPanel()
             // ── Installed (Phase 33) ──────────────────────────────────────────────────────
             val textModels = installed.filter { it.type == PrismSettings.MODEL_TYPE_TEXT }
             val imageModels = installed.filter { it.type == PrismSettings.MODEL_TYPE_IMAGE }

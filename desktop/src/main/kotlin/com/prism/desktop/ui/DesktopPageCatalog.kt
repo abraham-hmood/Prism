@@ -61,6 +61,7 @@ object DesktopPageCatalog {
         DesktopPageEntry(SlotAssignment.PhotoPix, "PhotoPix", Icons.Filled.Brush, PageId.PHOTOPIX),
         DesktopPageEntry(SlotAssignment.VideoCraft, "VideoCraft", Icons.Filled.Movie, PageId.VIDEOCRAFT),
         DesktopPageEntry(SlotAssignment.ImageCraft, "ImageCraft", Icons.Filled.AutoFixHigh, PageId.IMAGECRAFT),
+        DesktopPageEntry(SlotAssignment.BookCraft, "BookCraft", Icons.Filled.MenuBook, PageId.BOOKCRAFT),
         DesktopPageEntry(SlotAssignment.AudioCraft, "AudioCraft", Icons.Filled.LibraryMusic, PageId.AUDIOCRAFT),
         DesktopPageEntry(SlotAssignment.MusicCraft, "MusicCraft", Icons.Filled.MusicNote, PageId.MUSICCRAFT),
         DesktopPageEntry(SlotAssignment.ModelCraft, "ModelCraft", Icons.Filled.Memory, PageId.MODELCRAFT),

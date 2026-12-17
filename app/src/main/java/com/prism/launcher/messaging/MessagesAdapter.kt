@@ -56,6 +56,11 @@ class MessagesAdapter(
      * places for the token-streaming identity fix to go stale.
      */
     var samStyle: Boolean = false
+    private var expanded:Long?=null
+    var samBusy=false
+        set(value) {
+            if(field!=value) { field=value;notifyItemRangeChanged(0,itemCount) }
+        }
 
     fun update(newMessages: List<MessageInfo>) = submitList(newMessages)
 
@@ -157,6 +162,34 @@ class MessagesAdapter(
     private fun bindFeedback(holder: VH.Received, msg: MessageInfo) {
         val b = holder.binding
 
+        b.samVotes.visibility=android.view.View.GONE
+        if(samStyle && msg.feedbackToken==null) {
+            b.feedbackRow.visibility=android.view.View.GONE
+            b.root.layoutDirection=if(com.prism.launcher.PrismSettings.getRtlLayout()) 1 else 0
+            b.messageBubble.setOnLongClickListener(null)
+            fun showVotes() {
+                val show=expanded==msg.timestamp
+                b.samVotes.visibility=if(show) android.view.View.VISIBLE else android.view.View.GONE
+                val params=b.messageContent.layoutParams as android.widget.LinearLayout.LayoutParams
+                params.weight=if(show) 1f else 0f
+                b.messageContent.layoutParams=params
+            }
+            showVotes()
+            b.messageBubble.setOnClickListener {
+                expanded=if(expanded==msg.timestamp) null else msg.timestamp
+                notifyItemRangeChanged(0,itemCount)
+            }
+            for(btn in listOf(b.samUp,b.samDown)) {
+                btn.isEnabled=!samBusy && !msg.isThinking && msg.text.isNotBlank() &&
+                    com.prism.launcher.sam.SamBrain.config.enabled
+                val skin=com.prism.launcher.sam.SamSkin
+                btn.background=skin.circle(btn.context,skin.raised(btn.context),skin.divider(btn.context))
+                btn.imageTintList=android.content.res.ColorStateList.valueOf(if(btn.isEnabled) skin.accent(btn.context) else skin.muted(btn.context))
+                btn.alpha=if(btn.isEnabled) 1f else .35f
+                btn.setOnClickListener { onFeedback(msg,btn==b.samUp) }
+            }
+            return
+        }
         if (msg.feedbackToken == null) {
             b.feedbackRow.visibility = android.view.View.GONE
             b.messageBubble.setOnClickListener(null)

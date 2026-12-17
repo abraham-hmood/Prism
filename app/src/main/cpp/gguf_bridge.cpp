@@ -54,6 +54,56 @@ namespace {
 // Holds everything needed to keep a model + its conversation state alive
 // across multiple generateResponse() calls, mirroring how LocalAiService
 // keeps a single MediaPipe LlmInferenceSession alive per loaded model path.
+// The scheduler invokes cb_eval synchronously on the decode caller. Only the
+// thread inside Sam's synchronized turn owns a JNI reference. Other contexts
+// (including calibration and distributed generation) never receive Sam data.
+struct SamHook {
+    JNIEnv *env = nullptr;
+    jobject target = nullptr;
+    jmethodID apply = nullptr;
+    double confidence = 0;
+    int samples = 0;
+};
+static thread_local SamHook sam_hook;
+static thread_local std::vector<std::vector<float>> *sam_capture=nullptr;
+
+static bool sam_eval(ggml_tensor *t, bool ask, void *) {
+    const auto &h = sam_hook;
+    if (sam_capture) {
+        if (strcmp(t->name,"result_norm")!=0 || t->type!=GGML_TYPE_F32 ||
+            t->nb[0]!=sizeof(float) || t->ne[0]>65536 || t->ne[1]>33) return false;
+        if(ask) return true;
+        for(int64_t i=0;i<t->ne[1];i++) {
+            sam_capture->emplace_back(t->ne[0]);
+            ggml_backend_tensor_get(t,sam_capture->back().data(),i*t->nb[1],t->ne[0]*sizeof(float));
+        }
+        return true;
+    }
+    if (!h.target || t->type != GGML_TYPE_F32 || t->nb[0] != sizeof(float)) return false;
+    const bool input = strcmp(t->name, "embd") == 0;
+    if (!input && strcmp(t->name, "result_norm") != 0) return false;
+    if (ask) return true;
+    auto *env = h.env;
+    if (env->ExceptionCheck()) return true;
+    const int n = static_cast<int>(t->ne[0]);
+    std::vector<float> row(n);
+    auto values = env->NewFloatArray(n);
+    if (!values) return true;
+    for (int64_t i = 0; i < t->ne[1]; ++i) {
+        const size_t offset = i * t->nb[1];
+        ggml_backend_tensor_get(t, row.data(), offset, n * sizeof(float));
+        env->SetFloatArrayRegion(values, 0, n, row.data());
+        auto changed = env->CallBooleanMethod(h.target, h.apply, values, (jboolean)input);
+        if (env->ExceptionCheck()) break;
+        if (changed) {
+            env->GetFloatArrayRegion(values, 0, n, row.data());
+            ggml_backend_tensor_set(t, row.data(), offset, n * sizeof(float));
+        }
+    }
+    env->DeleteLocalRef(values);
+    return true;
+}
+
 struct GgufContext {
     /** The file the model came from: the key of its prompt-state cache. */
     std::string model_path;
@@ -406,14 +456,16 @@ void post_stats(JNIEnv* env, GgufContext* gguf, jobject callback, jmethodID onSt
  * repeated phrasing all contain their own draft. Bounded to the last 256 tokens on both sides so
  * the search is O(256 * 8) per proposal rather than O(n^2).
  */
-int ngram_proposal(const std::vector<llama_token>& h, int max_out, std::vector<llama_token>& out) {
+int ngram_proposal(const std::vector<llama_token>& h, llama_token anchor, int max_out, std::vector<llama_token>& out) {
     out.clear();
     const int n = static_cast<int>(h.size());
     // Four tokens, not eight. Prompt lookup earns its keep on short, repeated phrasing
     // ("the sea is vast and..."), and an eight-token suffix almost never recurs in ordinary
     // prose, so the verifier ran without anything to verify. A false proposal costs one batched
     // decode that ends at the first mismatch, which is cheap; a missed one costs the whole mode.
-    const int suffix = 4;
+    // The batch already contains the sampled anchor. Match three history tokens
+    // plus that anchor and propose only the continuation after it.
+    const int suffix = 3;
     if (n < suffix + 1 || max_out <= 0) return 0;
 
     const int earliest = std::max(0, n - 256);
@@ -422,8 +474,9 @@ int ngram_proposal(const std::vector<llama_token>& h, int max_out, std::vector<l
         for (int i = 0; i < suffix; i++) {
             if (h[start + i] != h[n - suffix + i]) { match = false; break; }
         }
-        if (!match) continue;
-        const int from = start + suffix;
+        if (!match || h[start + suffix] != anchor) continue;
+        const int from = start + suffix + 1;
+        if (from == n) continue;
         for (int i = 0; i < max_out && from + i < n; i++) out.push_back(h[from + i]);
         return static_cast<int>(out.size());
     }
@@ -442,6 +495,7 @@ bool run_speculative(JNIEnv* env, GgufContext* gguf, const llama_vocab* vocab,
                      int maxTokens, std::string& response, int& n_past, GenStats& stats,
                      jobject callback, jmethodID onTokenMid, jmethodID onStatsMid) {
     llama_token pending = -1;
+    int draft_limit = 8;
 
     while (maxTokens <= 0 || stats.generated < maxTokens) {
         if (!ensure_room(gguf, n_past, 1)) return false;
@@ -452,7 +506,7 @@ bool run_speculative(JNIEnv* env, GgufContext* gguf, const llama_vocab* vocab,
         if (llama_vocab_is_eog(vocab, anchor)) break;
 
         std::vector<llama_token> proposal;
-        ngram_proposal(gguf->history, 8, proposal);
+        ngram_proposal(gguf->history, anchor, draft_limit, proposal);
 
         const int room = static_cast<int>(llama_n_ctx(gguf->ctx)) - n_past - 1;
         if (static_cast<int>(proposal.size()) > room) proposal.resize(std::max(0, room));
@@ -493,6 +547,9 @@ bool run_speculative(JNIEnv* env, GgufContext* gguf, const llama_vocab* vocab,
 
                 stats.proposed += static_cast<int>(proposal.size());
                 stats.accepted += accepted;
+                // Avoid paying for eight logits rows on every low-confidence match.
+                // Recover the full window quickly when consecutive tokens agree.
+                draft_limit = std::min(8, std::max(2, accepted + 2));
 
                 if (!emit_piece(env, vocab, anchor, response, stats.generated, callback, onTokenMid)) return false;
                 gguf->history.push_back(anchor);
@@ -583,7 +640,7 @@ bool run_block(JNIEnv* env, GgufContext* gguf, const llama_vocab* vocab,
         if (use_self_draft && static_cast<int>(gguf->last_block.size()) >= block_len - 1) {
             proposal.assign(gguf->last_block.begin(), gguf->last_block.begin() + (block_len - 1));
         } else {
-            ngram_proposal(gguf->history, block_len - 1, proposal);
+            ngram_proposal(gguf->history, anchor, block_len - 1, proposal);
         }
 
         if (static_cast<int>(proposal.size()) >= block_len - 1) {
@@ -796,6 +853,7 @@ std::string run_generation(JNIEnv* env, GgufContext* gguf, const std::string& us
                             jint maxTokens, jfloat temperature, jfloat minP,
                             jobject callback, jmethodID onTokenMid, jmethodID onStatsMid,
                             int mode, const char* grammar = nullptr) {
+    const auto generation_start = std::chrono::steady_clock::now();
 
     const llama_vocab* vocab = llama_model_get_vocab(gguf->model);
 
@@ -807,7 +865,8 @@ std::string run_generation(JNIEnv* env, GgufContext* gguf, const std::string& us
     // accept a draft token when a greedy check agrees, without consulting the biased chain, so
     // test time training would silently stop applying in those modes. Sequential decoding is the
     // one path where every token the adapter lifts actually reaches the output.
-    if (!gguf->logit_bias.empty()) mode = IM_NORMAL;
+    // Rejected speculative branches cannot advance a causal spike trace.
+    if (sam_hook.target || !gguf->logit_bias.empty()) mode = IM_NORMAL;
 
     // Rebuild the sampler chain per call so temperature/min-p can vary per request.
     if (gguf->sampler) {
@@ -893,6 +952,19 @@ std::string run_generation(JNIEnv* env, GgufContext* gguf, const std::string& us
 
                 new_token_id = llama_sampler_sample(gguf->sampler, gguf->ctx, -1);
                 if (llama_vocab_is_eog(vocab, new_token_id)) break;
+                if (sam_hook.target) {
+                    const float *z = llama_get_logits_ith(gguf->ctx, -1);
+                    if (z) {
+                        int n = llama_vocab_n_tokens(vocab);
+                        float peak = *std::max_element(z, z+n);
+                        double mass = 0;
+                        for (int i=0; i<n; ++i) if (z[i] > peak-24) mass += std::exp(z[i]-peak);
+                        if (mass > 0) {
+                            sam_hook.confidence += std::exp(z[new_token_id]-peak)/mass;
+                            ++sam_hook.samples;
+                        }
+                    }
+                }
                 if (!emit_piece(env, vocab, new_token_id, response, stats.generated, callback, onTokenMid)) break;
                 gguf->history.push_back(new_token_id);
 
@@ -924,9 +996,12 @@ std::string run_generation(JNIEnv* env, GgufContext* gguf, const std::string& us
     // fine and the overhead is Prism's; if it is the whole time, the kernels are the problem. Both
     // numbers used to be invisible, which made "why is this slow" unanswerable.
     const llama_perf_context_data perf = llama_perf_context(gguf->ctx);
-    LOGI("perf: prompt=%.1fms/%d tok eval=%.1fms/%d tok (%.2f tok/s in llama) total=%.1fms",
+    LOGI("perf: batch=%.1fms/%d tok eval=%.1fms/%d tok (%.2f tok/s in llama) output=%d accepted=%d/%d total=%.1fms",
          perf.t_p_eval_ms, perf.n_p_eval, perf.t_eval_ms, perf.n_eval,
-         perf.t_eval_ms > 0.0 ? perf.n_eval * 1000.0 / perf.t_eval_ms : 0.0, perf.t_load_ms);
+         perf.t_eval_ms > 0.0 ? perf.n_eval * 1000.0 / perf.t_eval_ms : 0.0,
+         stats.generated, stats.accepted, stats.proposed,
+         std::chrono::duration<double, std::milli>(
+             std::chrono::steady_clock::now() - generation_start).count());
 
     if (hard_reset) {
         // Last resort (context too small for even a single shift) — clear everything so
@@ -1643,6 +1718,7 @@ Java_com_prism_launcher_messaging_GgufInferenceService_nativeLoadModel(
     ctx_params.n_ctx = nCtx > 0 ? static_cast<uint32_t>(nCtx) : 2048u;
     ctx_params.n_threads = nThreads > 0 ? nThreads : 4;
     ctx_params.n_threads_batch = ctx_params.n_threads;
+    ctx_params.no_perf = false; // The prompt/decode timings logged by run_generation otherwise stay zero.
     if (g_prompt_batch > 0) {
         // Bigger batches (a prompt-processing option): fewer, larger matrix multiplies per prompt.
         ctx_params.n_batch = std::min<uint32_t>((uint32_t) g_prompt_batch, ctx_params.n_ctx);
@@ -1650,15 +1726,18 @@ Java_com_prism_launcher_messaging_GgufInferenceService_nativeLoadModel(
     }
     apply_kv_cache_mode(ctx_params, kvCacheMode);
 
+    ctx_params.cb_eval = sam_eval;
     llama_context* ctx = llama_init_from_model(model, ctx_params);
     if (!ctx && kvCacheMode != 0) {
         // Some architectures' head dims aren't divisible by the KV quant block size — fall back
         // to full-precision F16 KV cache rather than failing to load the model outright.
         LOGE("Quantized KV cache unsupported for this model, retrying with F16: %s", modelPath.c_str());
         ctx_params = llama_context_default_params();
+        ctx_params.no_perf = false;
         ctx_params.n_ctx = nCtx > 0 ? static_cast<uint32_t>(nCtx) : 2048u;
         ctx_params.n_threads = nThreads > 0 ? nThreads : 4;
         ctx_params.n_threads_batch = ctx_params.n_threads;
+        ctx_params.cb_eval = sam_eval;
         ctx = llama_init_from_model(model, ctx_params);
     }
     if (!ctx) {
@@ -1940,6 +2019,21 @@ Java_com_prism_launcher_messaging_GgufInferenceService_nativeLoadModelDistribute
 
     LOGI("Loaded %s across %d mesh peer(s)", modelPath.c_str(), static_cast<int>(endpointCount));
     return reinterpret_cast<jlong>(gguf);
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_prism_launcher_messaging_GgufInferenceService_nativeSamHook(
+        JNIEnv *env, jobject, jlong handle, jobject turn) {
+    jlong mean = sam_hook.samples ? static_cast<jlong>(1000000 * sam_hook.confidence / sam_hook.samples) : 0;
+    if (sam_hook.target) env->DeleteGlobalRef(sam_hook.target);
+    sam_hook = {};
+    auto *ctx = reinterpret_cast<GgufContext *>(handle);
+    if (!turn || !ctx) return mean;
+    auto cls = env->GetObjectClass(turn);
+    auto apply = env->GetMethodID(cls, "adapt", "([FZ)Z");
+    if (!apply) return 0;
+    sam_hook = { env, env->NewGlobalRef(turn), apply };
+    return static_cast<jlong>(llama_model_n_params(ctx->model));
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -2404,6 +2498,192 @@ static void write_progress(const std::string& path, size_t done, size_t total,
     fprintf(f, "%zu,%zu,%zu,%zu,%zu,%zu,%s\n", done, total, index, count, layerDone, layerTotal,
             name == nullptr ? "" : name);
     fclose(f);
+}
+
+// A closed-form edit of the LM head. Replay a short answer with the ordinary
+// chat template and no retrieval or adapters. Solve the regularized Gram
+// system in token space, never a full embedding-width inverse.
+static std::vector<float> sam_edit(GgufContext *g, const char *question, const char *answer) {
+    const auto *vocab = llama_model_get_vocab(g->model);
+    llama_chat_message msg{"user",question};
+    const auto *tmpl = llama_model_chat_template(g->model,nullptr);
+    std::vector<char> buf(65536);
+    int len=llama_chat_apply_template(tmpl,&msg,1,true,buf.data(),(int)buf.size());
+    if(len<=0 || len>=(int)buf.size()) return {};
+    std::vector<llama_token> prompt(512), target(33);
+    int p=llama_tokenize(vocab,buf.data(),len,prompt.data(),512,true,true);
+    int n=llama_tokenize(vocab,answer,(int)strlen(answer),target.data(),32,false,false);
+    if(p<=0 || n<=0 || p+n>(int)llama_n_ctx(g->ctx) || p>(int)llama_n_batch(g->ctx) ||
+        n>(int)llama_n_batch(g->ctx)) return {};
+    auto end=llama_vocab_eot(vocab);
+    if(end<0) end=llama_vocab_eos(vocab);
+    if(end<0) return {};
+    target[n]=end;
+    std::vector<std::vector<float>> x;
+    struct Capture {
+        explicit Capture(std::vector<std::vector<float>> &data) { sam_capture=&data; }
+        ~Capture() { sam_capture=nullptr; }
+    } capture(x);
+    llama_memory_clear(llama_get_memory(g->ctx),true);
+    if(!decode_tokens(g->ctx,prompt.data(),p,0,false) || x.size()!=1) return {};
+    const int v=llama_vocab_n_tokens(vocab);
+    if(v<=0 || v>1000000) return {};
+    std::vector<double> margin(n+1);
+    auto measure=[&](int pos,int index) {
+        const float *logits=llama_get_logits_ith(g->ctx,index);
+        if(!logits || target[pos]<0 || target[pos]>=v) return false;
+        const double gap=*std::max_element(logits,logits+v)-logits[target[pos]];
+        if(!std::isfinite(gap)) return false;
+        margin[pos]=std::min(22.,gap+5.0);
+        return true;
+    };
+    if(!measure(0,-1) || !decode_tokens(g->ctx,target.data(),n,p,true) || (int)x.size()!=n+1) return {};
+    for(int i=1;i<=n;i++) if(!measure(i,i-1)) return {};
+    ++n;
+    // The assistant start token is common to all questions. Constrain the
+    // change at a neutral greeting to zero so it cannot become a global bias.
+    const int edited=n;
+    // Keep unrelated question starts stable as well as greetings.
+    for(const char *anchor : {"Hello", "What is the capital of Canada?", "Who wrote Hamlet?"}) {
+        if(strcmp(question,anchor)==0) continue;
+        msg.content=anchor;
+        len=llama_chat_apply_template(tmpl,&msg,1,true,buf.data(),(int)buf.size());
+        if(len<=0 || len>=(int)buf.size()) return {};
+        p=llama_tokenize(vocab,buf.data(),len,prompt.data(),512,true,true);
+        llama_memory_clear(llama_get_memory(g->ctx),true);
+        if(p<=0 || !decode_tokens(g->ctx,prompt.data(),p,0,false) || x.size()!=size_t(n+1)) return {};
+        ++n;
+        margin.push_back(0);
+    }
+    int width=(int)x.front().size();
+    if(width<=0 || width>65536) return {};
+    for(auto &row:x) if((int)row.size()!=width) return {};
+    // Normalize the keys before solving. Delta = X' (X X' + lambda I)^-1 D.
+    std::vector<double> a(n*2*n);
+    for(int i=0;i<n;i++) {
+        double norm=1e-12;
+        for(float f:x[i]) norm+=(double)f*f;
+        norm=std::sqrt(norm);
+        if(!std::isfinite(norm)) return {};
+        for(auto &f:x[i]) f/=norm;
+        margin[i]/=norm;
+        a[i*2*n+n+i]=1;
+    }
+    for(int i=0;i<n;i++) for(int j=0;j<n;j++) {
+        double s=i==j?.004:0;
+        for(int k=0;k<width;k++) s+=(double)x[i][k]*x[j][k];
+        a[i*2*n+j]=s;
+    }
+    for(int i=0;i<n;i++) {
+        double *row=a.data()+i*2*n;
+        double pivot=row[i];
+        if(!(pivot>1e-9)) return {};
+        for(int k=0;k<2*n;k++) row[k]/=pivot;
+        for(int j=0;j<n;j++) if(j!=i) {
+            double *other=a.data()+j*2*n;
+            double factor=other[i];
+            for(int k=0;k<2*n;k++) other[k]-=factor*row[k];
+        }
+    }
+    std::vector<float> result(edited*(width+1));
+    for(int i=0;i<edited;i++) {
+        float *out=result.data()+i*(width+1);
+        out[0]=(float)target[i];
+        for(int j=0;j<n;j++) {
+            double coeff=a[j*2*n+n+i]*margin[i];
+            for(int k=0;k<width;k++) out[k+1]+=(float)(coeff*x[j][k]);
+        }
+    }
+    return result;
+}
+
+extern "C" JNIEXPORT jfloatArray JNICALL
+Java_com_prism_launcher_messaging_GgufInferenceService_nativeHeadEdit(
+        JNIEnv *env,jobject,jlong handle,jstring q,jstring answer) {
+    auto *g=reinterpret_cast<GgufContext*>(handle);
+    if(!g || !g->ctx || sam_hook.target) return nullptr;
+    const char *prompt=env->GetStringUTFChars(q,nullptr);
+    if(!prompt) return nullptr;
+    const char *reply=env->GetStringUTFChars(answer,nullptr);
+    std::vector<float> data;
+    if(reply) {
+        try { data=sam_edit(g,prompt,reply); }
+        catch(...) { LOGE("Could not compute local head edit"); }
+        env->ReleaseStringUTFChars(answer,reply);
+    }
+    env->ReleaseStringUTFChars(q,prompt);
+    if(data.empty()) return nullptr;
+    auto arr=env->NewFloatArray((jsize)data.size());
+    if(arr) env->SetFloatArrayRegion(arr,0,(jsize)data.size(),data.data());
+    return arr;
+}
+
+extern "C" JNIEXPORT jlongArray JNICALL
+Java_com_prism_launcher_messaging_GgufInferenceService_nativeHeadLayout(
+        JNIEnv *env,jobject,jstring file,jint width) {
+    gguf_init_params gp{};
+    gp.no_alloc=true;
+    const char *path=env->GetStringUTFChars(file,nullptr);
+    if(!path) return nullptr;
+    auto *g=gguf_init_from_file(path,gp);
+    env->ReleaseStringUTFChars(file,path);
+    if(!g) return nullptr;
+    const auto id=gguf_find_tensor(g,"output.weight");
+    jlongArray result=nullptr;
+    if(id>=0 && width>0) {
+        const auto type=gguf_get_tensor_type(g,id);
+        if((type==GGML_TYPE_Q6_K || type==GGML_TYPE_F32) && width%ggml_blck_size(type)==0) {
+            auto size=ggml_row_size(type,width);
+            jlong info[]={(jlong)(gguf_get_data_offset(g)+gguf_get_tensor_offset(g,id)),
+                          (jlong)size,(jlong)(gguf_get_tensor_size(g,id)/size),(jlong)type};
+            result=env->NewLongArray(4);
+            if(result) env->SetLongArrayRegion(result,0,4,info);
+        }
+    }
+    gguf_free(g);
+    return result;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_prism_launcher_messaging_GgufInferenceService_nativeAdjustRow(
+        JNIEnv *env,jobject,jbyteArray data,jfloatArray delta,jint format) {
+    auto type=(ggml_type)format;
+    const int n=env->GetArrayLength(delta);
+    if((type!=GGML_TYPE_Q6_K && type!=GGML_TYPE_F32) || n<=0 || n%ggml_blck_size(type)) return;
+    const auto bytes=ggml_row_size(type,n);
+    if(bytes!=(size_t)env->GetArrayLength(data)) return;
+    std::vector<jbyte> row(bytes);
+    std::vector<float> w(n),d(n);
+    env->GetByteArrayRegion(data,0,(jsize)bytes,row.data());
+    env->GetFloatArrayRegion(delta,0,n,d.data());
+    if(type==GGML_TYPE_F32) memcpy(w.data(),row.data(),bytes);
+    else ggml_get_type_traits(type)->to_float(row.data(),w.data(),n);
+    for(int i=0;i<n;i++) w[i]+=d[i];
+    if(type==GGML_TYPE_F32) memcpy(row.data(),w.data(),bytes);
+    else if(ggml_quantize_chunk(type,w.data(),row.data(),0,1,n,nullptr)!=bytes) return;
+    env->SetByteArrayRegion(data,0,(jsize)bytes,row.data());
+}
+
+// Locate only the unquantized final scale. Never patch a quantized block
+// or assume an architecture's dimensions from the filename.
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_prism_launcher_messaging_GgufInferenceService_nativeNormOffset(
+        JNIEnv *env, jobject, jstring path, jint width) {
+    gguf_init_params gp{};
+    gp.no_alloc = true;
+    auto chars = env->GetStringUTFChars(path, nullptr);
+    if (!chars) return -1;
+    auto g = gguf_init_from_file(chars, gp);
+    env->ReleaseStringUTFChars(path, chars);
+    if (!g) return -1;
+    const auto index = gguf_find_tensor(g, "output_norm.weight");
+    jlong result = -1;
+    if (index >= 0 && gguf_get_tensor_type(g,index) == GGML_TYPE_F32 &&
+            gguf_get_tensor_size(g,index) == sizeof(float)*width) {
+        result = static_cast<jlong>(gguf_get_data_offset(g)+gguf_get_tensor_offset(g,index));
+    }
+    gguf_free(g);
+    return result;
 }
 
 // Whether a GGUF is a language model llama.cpp can load: it carries a tokenizer. Diffusion and video checkpoints do not.

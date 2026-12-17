@@ -57,6 +57,7 @@ object PageCatalog {
         PrismPageEntry(SlotAssignment.PhotoPix, "PhotoPix", "\uD83C\uDFA8", 0xFFC77BEF.toInt()),
         PrismPageEntry(SlotAssignment.VideoCraft, "VideoCraft", "\uD83C\uDFAC", 0xFFE06C6C.toInt()),
         PrismPageEntry(SlotAssignment.ImageCraft, "ImageCraft", "\uD83D\uDD8C", 0xFF6CA8E0.toInt()),
+        PrismPageEntry(SlotAssignment.BookCraft, "BookCraft", "\uD83D\uDCDA", 0xFF6CA8E0.toInt()),
         PrismPageEntry(SlotAssignment.AudioCraft, "AudioCraft", "\uD83C\uDFB5", 0xFF58B69B.toInt()),
         PrismPageEntry(SlotAssignment.MusicCraft, "MusicCraft", "\uD83C\uDFB6", 0xFFE0708A.toInt()),
         PrismPageEntry(SlotAssignment.ModelCraft, "ModelCraft", "\uD83E\uDDEC", 0xFFB08AEF.toInt()),

@@ -426,31 +426,6 @@ fun PrismSettingsPage() {
             // The phone's section of the same name, ported: devices, ringtones, the split switch.
             CallSettingsSection()
 
-            // ── Sam ────────────────────────────────────────────────────
-            // The assistant's own settings live on their own screen, next to the rest of Prism's
-            // settings rather than inside a conversation menu, because that is where a user looks
-            // for how something behaves.
-            SectionHeader("Sam")
-            Card {
-                Row(
-                    Modifier.fillMaxWidth().clickableRow { samSettingsOpen = true }
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Sam", fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                        Text(
-                            "Voice profile, speaking rate, personality, appearance and privacy",
-                            fontSize = 11.sp,
-                            color = colors.faint,
-                        )
-                    }
-                    Text("Open", fontSize = 12.sp, color = colors.accent)
-                }
-            }
-            Spacer(Modifier.height(14.dp))
-
-
             // Then everything the phone has, in the phone's grouping and order.
             val grouped = sections.groupBy { SettingsCatalog.groupOf(it.title) }
             // The catalog may declare Other itself to place a section there deliberately. Appending
@@ -497,6 +472,27 @@ fun PrismSettingsPage() {
                 }
 
                 if (isOpen) {
+                    if (groupTitle == "Intelligence & Messaging") {
+                        SectionHeader("Sam")
+                        Card {
+                            Row(
+                                Modifier.fillMaxWidth().clickableRow { samSettingsOpen = true }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("Sam", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        "Brain on top, memories, voice profile, personality and privacy",
+                                        fontSize = 11.sp,
+                                        color = colors.faint,
+                                    )
+                                }
+                                Text("Open", fontSize = 12.sp, color = colors.accent)
+                            }
+                        }
+                        Spacer(Modifier.height(14.dp))
+                    }
                     visible.forEach { pair ->
                         SectionHeader(pair.first.lowercase())
                         Card {

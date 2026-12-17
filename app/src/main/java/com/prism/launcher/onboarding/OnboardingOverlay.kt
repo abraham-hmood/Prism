@@ -265,6 +265,7 @@ class OnboardingOverlay(context: Context) : LinearLayout(context) {
         // to say why it is being asked for before it asks.
         body.visibility = View.VISIBLE
         specialHost.removeAllViews()
+        if(step.title=="Models that run on this phone") specialHost.addView(com.prism.launcher.sam.SamBrainView(context))
 
         if (walletStep) {
             val setup = WalletSetupView(context)

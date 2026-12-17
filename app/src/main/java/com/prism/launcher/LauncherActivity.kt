@@ -1757,6 +1757,7 @@ class LauncherActivity : PrismBaseActivity() {
             PagePickChoice.PhotoPix -> SlotAssignment.PhotoPix
             PagePickChoice.VideoCraft -> SlotAssignment.VideoCraft
             PagePickChoice.ImageCraft -> SlotAssignment.ImageCraft
+            PagePickChoice.BookCraft -> SlotAssignment.BookCraft
             PagePickChoice.AudioCraft -> SlotAssignment.AudioCraft
             PagePickChoice.MusicCraft -> SlotAssignment.MusicCraft
             PagePickChoice.ModelCraft -> SlotAssignment.ModelCraft

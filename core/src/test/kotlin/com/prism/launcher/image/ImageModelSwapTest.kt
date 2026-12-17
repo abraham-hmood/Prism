@@ -11,6 +11,13 @@ class ImageModelSwapTest {
     private val gb = 1L shl 30
 
     @Test
+    fun portraitGraphFitsWithoutChangingOtherMappings() {
+        val limit = ImageModelSwap.mappingLimit(768, 1152)
+        kotlin.test.assertTrue(limit in (2006 * mb)..Int.MAX_VALUE.toLong())
+        assertEquals(2000 * mb, ImageModelSwap.mappingLimit(512, 512))
+    }
+
+    @Test
     fun aModelThatFitsLeavesRamAlone() {
         assertNull(ImageModelSwap.arenaBytes(workingSetBytes = 3 * gb, availableBytes = 8 * gb))
     }

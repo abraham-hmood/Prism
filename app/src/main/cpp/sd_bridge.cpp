@@ -16,6 +16,7 @@
 // own progress callback and read by a poller are simpler and cannot crash the process.
 
 #include <jni.h>
+#include <fstream>
 
 // Same file on both platforms, so the one platform-specific header is guarded rather than the
 // logging being duplicated per build.
@@ -613,6 +614,20 @@ Java_com_prism_launcher_diffusion_StableDiffusion_nativeGenerate(
     params.negative_prompt = negative.c_str();
     params.width = width;
     params.height = height;
+    const std::string adapter = path + ".lcm.safetensors";
+    const bool useLcm = width == 768 && height == 1152 && initRgb.empty() &&
+                        steps >= 2 && steps <= 8 && std::ifstream(adapter, std::ios::binary).good();
+    // Decode overlapping strips of the original 96x144 latent. A single
+    // portrait VAE graph requires >6 GiB; automatic retry creates nine tiles.
+    if (width == 768 && height == 1152) {
+        auto &tiles = params.vae_tiling_params;
+        tiles.enabled = true;
+        const bool cuda = g_ctx_backend.rfind("CUDA", 0) == 0 && !g_ctx_swap_base;
+        tiles.tile_size_w = cuda ? width : 384;
+        // Merged LoRA weights can remain in VRAM through VAE decoding.
+        tiles.tile_size_h = cuda ? (useLcm ? 448 : 640) : 384;
+        tiles.target_overlap = useLcm && cuda ? 0.18f : 0.2f;
+    }
     params.seed = (int64_t) seed;
     params.batch_count = 1;
     params.strength = strength <= 0.f ? 0.8f : strength;
@@ -620,6 +635,18 @@ Java_com_prism_launcher_diffusion_StableDiffusion_nativeGenerate(
     // SD-Turbo and other distilled models are trained for cfg 1 and one to four steps; a cfg of 0
     // means "use the model's own guidance", which is what the caller sends when it has no opinion.
     params.sample_params.guidance.txt_cfg = cfg > 0.f ? cfg : 7.f;
+
+    // Opt in per checkpoint by installing the SD 1.5 LCM adapter alongside
+    // its weights. Never apply this schedule to ordinary long or img2img runs.
+    sd_lora_t lcm{false, 1.f, adapter.c_str()};
+    if (useLcm) {
+        params.loras = &lcm;
+        params.lora_count = 1;
+        params.sample_params.sample_method = LCM_SAMPLE_METHOD;
+        params.sample_params.scheduler = LCM_SCHEDULER;
+        params.sample_params.guidance.txt_cfg = 1.f;
+        SD_LOGI("Using local LCM adapter %s", adapter.c_str());
+    }
 
     if (!initRgb.empty()) {
         params.init_image.width = (uint32_t) initWidth;

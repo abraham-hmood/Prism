@@ -195,6 +195,7 @@ open class ConversationActivity : AppCompatActivity() {
 
     private fun renderMessages() {
         val combined = dbMessages + listOfNotNull(liveBubble)
+        adapter.samBusy=liveBubble!=null
         adapter.update(combined)
         if (combined.isNotEmpty()) binding.conversationMessagesList.scrollToPosition(combined.size - 1)
     }
@@ -1111,6 +1112,15 @@ open class ConversationActivity : AppCompatActivity() {
      *        on screen and can be changed.
      */
     private fun rateGeneration(msg: MessageInfo, positive: Boolean, keepVisible: Boolean) {
+        if(isSamThread && msg.feedbackToken==null) {
+            if(liveBubble==null && !msg.isThinking) lifecycleScope.launch {
+                val ok=withContext(Dispatchers.IO) { runCatching {
+                    com.prism.launcher.sam.SamBrain.rate(msg.text,positive,msg.timestamp)
+                }.getOrDefault(false) }
+                Toast.makeText(this@ConversationActivity,if(ok) "Feedback saved" else "No matching local memory",Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
         val token = msg.feedbackToken ?: return
         val ctx = this@ConversationActivity
         val value = if (positive) 1 else -1
@@ -1345,7 +1355,7 @@ open class ConversationActivity : AppCompatActivity() {
                 },
                 history = dialogSoFar,
                 recap = SamCompaction.recap(SAM_RECAP_KEY),
-                conversationKey = SAM_CONVERSATION_KEY,
+                conversationKey = SAM_CONVERSATION_KEY, samStamp=liveBubbleTimestamp,
                 speakers = speakersSoFar,
                 assistantName = "Sam",
                 recapCovers = SamCompaction.foldedTurns(SAM_RECAP_KEY),
@@ -1392,7 +1402,7 @@ open class ConversationActivity : AppCompatActivity() {
 
             dao.insert(AiMessageEntity(
                 text = aiText,
-                isSent = false,
+                isSent = false, timestamp=liveBubbleTimestamp,
                 attachmentUri = mediaUrl,
                 attachmentType = mediaType
             ))

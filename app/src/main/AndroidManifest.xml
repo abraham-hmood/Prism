@@ -561,6 +561,10 @@
         <!-- ImageCraft runs the same way VideoCraft does: a foreground service so a render survives
              the page being swiped away, with the progress in a notification. dataSync is the type
              that fits, because the work is a local computation whose output is written to storage. -->
+        <activity android:name=".bookcraft.ChaptersActivity" android:exported="false" />
+        <activity android:name=".bookcraft.BookActivity" android:exported="false" />
+        <service android:name=".bookcraft.BookService" android:exported="false"
+            android:foregroundServiceType="dataSync" />
         <service
             android:name=".imagecraft.ImageCraftService"
             android:exported="false"
@@ -728,6 +732,7 @@
             android:theme="@style/Theme.PrismSettings"
             android:windowSoftInputMode="adjustResize" />
 
+        <activity android:name=".sam.SamMemoriesActivity" android:exported="false" />
         <!-- Sam: the assistant's own settings and its voice-profile enrollment. -->
         <activity
             android:name=".sam.SamSettingsActivity"

@@ -2,6 +2,7 @@ package com.prism.launcher.messaging
 
 import com.prism.core.PrismPlatform
 import com.prism.launcher.PrismSettings
+import com.prism.launcher.sam.*
 import com.prism.launcher.models.TestTimeTraining
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -264,7 +265,67 @@ object GgufInferenceService {
     private external fun nativeGenerate(handle: Long, userText: String, maxTokens: Int, temperature: Float, minP: Float, mode: Int): String
     private external fun nativeGenerateStreaming(handle: Long, userText: String, maxTokens: Int, temperature: Float, minP: Float, callback: TokenCallback, mode: Int): String
 
-    /** The test time training adapter's token biases, applied to the sampler for the next call. */
+    external fun nativeHeadLayout(path:String,width:Int):LongArray?
+    external fun nativeAdjustRow(row:ByteArray,delta:FloatArray,format:Int)
+    private external fun nativeHeadEdit(handle:Long,prompt:String,answer:String):FloatArray?
+
+    @Synchronized
+    fun headEdit(path:String,prompt:String,answer:String):FloatArray {
+        if(prompt.length>2048 || answer.length>512 || !isAvailable() || ensureLoaded(path)!=null) return floatArrayOf()
+        resetConversation()
+        return try { nativeHeadEdit(handle,prompt,answer) ?: floatArrayOf() }
+        finally { resetConversation() }
+    }
+
+    external fun nativeNormOffset(path:String,width:Int):Long
+    private external fun nativeSamHook(handle:Long, turn:BrainTurn?):Long
+
+    @JvmOverloads
+    @Synchronized
+    fun samResponse(path:String, question:String, prompt:String, maxTokens:Int,
+                    onToken:((String)->Unit)?=null, onReasoning:((String)->Unit)?=null, stamp:Long?=null):String {
+        val config=SamBrain.config
+        fun generate(model:String,text:String,temp:Float=.7f,limit:Int=maxTokens)=if(onToken==null)
+            generateResponse(model,text,limit,temp)
+        else generateResponseStreaming(model,text,limit,onToken,onReasoning,temperature=temp)
+        if(!config.enabled || path!=PrismSettings.getLocalAiModelPath()) return generate(path,prompt)
+        val db=SamBrain.store(path,config)
+        val active=db.activeModel()
+        ensureLoaded(active)?.let { return it }
+        val turn=BrainTurn(config,db,question,active!=path)
+        resetConversation()
+        try { turn.parameters=nativeSamHook(handle,turn) }
+        catch(e:UnsatisfiedLinkError) { return "Error: Restart Prism with the updated GGUF bridge to use Sam’s adapter." }
+        val answer:String
+        val confidence:Float
+        try {
+            val requests=turn.requests(prompt)
+            val results=mutableListOf<String>()
+            for(part in requests) {
+                if(results.isNotEmpty()) {
+                    resetConversation()
+                    onToken?.invoke("\n\n")
+                }
+                val limit=if(maxTokens>0) maxOf(1,maxTokens/requests.size) else maxTokens
+                val result=generate(active,part,if(turn.deterministic) 0f else .7f,limit)
+                if(result.startsWith("Error:") || result.startsWith("Local AI Error")) return result
+                results.add(result)
+            }
+            answer=results.joinToString("\n\n")
+        } finally {
+            confidence=nativeSamHook(handle,null)/1000000f
+            resetConversation()
+        }
+        PrismPlatform.log.info("SamBrain","inputs="+turn.inputs+" outputs="+turn.outputs+" params="+turn.parameters+" confidence="+confidence)
+        try {
+            turn.finish(answer,confidence,stamp) {
+                headEdit(active,question,answer)
+            }
+        }
+        catch(e:java.io.IOException) { PrismPlatform.log.error("SamBrain","Cannot save this turn",e) }
+        return answer
+    }
+
     private external fun nativeSetLogitBias(handle: Long, tokens: IntArray, biases: FloatArray)
 
     /** Model token ids for one word, so an adapter can target this model's own vocabulary. */
@@ -459,7 +520,11 @@ object GgufInferenceService {
     }
 
     @Synchronized
-    fun generateResponse(modelPath: String, userText: String): String {
+    fun generateResponse(modelPath: String, userText: String): String =
+        generateResponse(modelPath, userText, 512, 0.7f)
+
+    @Synchronized
+    fun generateResponse(modelPath: String, userText: String, maxTokens: Int, temperature: Float): String {
         val loadError = ensureLoaded(modelPath)
         if (loadError != null) return loadError
         sessionEpoch++
@@ -470,7 +535,7 @@ object GgufInferenceService {
             // The text-side prompt techniques (long prompts only; the instruction is never rewritten).
             val text = com.prism.launcher.prompt.PromptCompressor.compress(userText, promptTechniques(modelPath))
             applyTestTimeTraining(modelPath, userText)
-            val result = nativeGenerate(handle, text, 512, 0.7f, 0.05f, mode.nativeId)
+            val result = nativeGenerate(handle, text, maxTokens, temperature, 0.05f, mode.nativeId)
             learnTestTimeTraining(modelPath, userText)
             val stripped = stripThinkTags(result)
             if (stripped.isBlank()) "The model returned an empty response." else stripped
@@ -502,7 +567,7 @@ object GgufInferenceService {
         maxTokens: Int = 1024,
         temperature: Float = 0.7f,
     ): String? {
-        if (grammar.isBlank()) return generateResponse(modelPath, userText)
+        if (grammar.isBlank()) return generateResponse(modelPath, userText, maxTokens, temperature)
 
         val loadError = ensureLoaded(modelPath)
         if (loadError != null) {
@@ -543,11 +608,13 @@ object GgufInferenceService {
      * before its final answer. Used to drive a live "thinking" indicator instead of dumping
      * the raw reasoning trace into the chat.
      */
+    @JvmOverloads
     @Synchronized
     fun generateResponseStreaming(
         modelPath: String, userText: String, maxTokens: Int,
         onToken: (String) -> Unit, onReasoning: ((String) -> Unit)? = null,
         modeOverride: InferenceMode? = null,
+        temperature:Float=.7f,
     ): String {
         val mode = modeOverride ?: InferenceMode.fromId(PrismSettings.getInferenceMode())
         val loadError = ensureLoaded(modelPath, modeOverride = mode)
@@ -603,7 +670,7 @@ object GgufInferenceService {
             val text = com.prism.launcher.prompt.PromptCompressor.compress(userText, promptTechniques(modelPath))
             applyTestTimeTraining(modelPath, userText)
             val result = nativeGenerateStreaming(
-                handle, text, maxTokens, 0.7f, 0.05f, callback, mode.nativeId,
+                handle, text, maxTokens, temperature, 0.05f, callback, mode.nativeId,
             )
             learnTestTimeTraining(modelPath, userText)
             splitter.flush()

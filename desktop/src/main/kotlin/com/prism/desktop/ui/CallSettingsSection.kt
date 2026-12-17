@@ -55,7 +55,7 @@ fun CallSettingsSection() {
     var toneDialog by remember { mutableStateOf<Pair<Boolean, Boolean>?>(null) }
 
     // Read off the UI thread, every time the section is shown: a headset or webcam plugged in since
-    // appears on reopening, as on the phone. Cameras are slow on Windows (each is briefly opened).
+    // appears on reopening, as on the phone. Windows lists cameras without opening them.
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
             microphones = DesktopAudioDevices.microphones()

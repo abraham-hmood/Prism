@@ -124,3 +124,5 @@
 # GuestLog's entry points, so without this R8 removes them and the program console stays empty.
 -keep class com.nine.dbt.GuestRuntime { *; }
 -keep class com.nine.dbt.GuestLog { *; }
+
+-keepclassmembers class com.prism.launcher.sam.BrainTurn { boolean adapt(float[], boolean); }

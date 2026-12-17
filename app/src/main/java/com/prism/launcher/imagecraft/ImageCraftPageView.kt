@@ -199,6 +199,27 @@ class ImageCraftPageView(private val context: Context) : FrameLayout(context) {
             ).apply { topMargin = dp(10f) },
         )
 
+        // Fill the existing editable fields so the cost and quality trade-off is visible.
+        column.addView(pill("HD portrait · 768 × 1152").apply {
+            setOnClickListener {
+                val portrait = com.prism.launcher.messaging.ImageSize.HD_PORTRAIT
+                widthField.setText(portrait.width.toString())
+                heightField.setText(portrait.height.toString())
+            }
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(8f) })
+
+        column.addView(pill("Quick preview · 192 × 192 · 6 steps").apply {
+            setOnClickListener {
+                widthField.setText("192")
+                heightField.setText("192")
+                stepsField.setText("6")
+            }
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(8f) })
+
         column.addView(progress)
         column.addView(stage)
         column.addView(note)

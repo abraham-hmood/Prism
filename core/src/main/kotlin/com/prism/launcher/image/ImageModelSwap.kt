@@ -45,6 +45,11 @@ object ImageModelSwap {
      */
     private const val MAX_BYTES = 2_000L shl 20
 
+    // The S22 HD graph requested 1768 MiB after 236 MiB of allocations.
+    // Keep 16 MiB of alignment slack below the single-buffer signed Int limit.
+    internal fun mappingLimit(width: Int, height: Int): Long =
+        if (width == 768 && height == 1152) 2_032L shl 20 else MAX_BYTES
+
     /** Transient buffers for one 512x512 SD 1.5 render, measured on the reference phone. */
     private const val TRANSIENT_AT_512 = 1_536L shl 20
 
@@ -142,7 +147,7 @@ object ImageModelSwap {
         // 2.2 GB PSS and was killed by the system's emergency manager, while 1,408 MB completed the
         // same render (with the 1,640 MB graph buffer in ordinary RAM). At 512 the formula reaches
         // the 2 GB cap, which is where that buffer fits in the mapping.
-        val useful = (maxOf(wanted, transient) + GRAPH_HEADROOM).coerceAtMost(MAX_BYTES)
+        val useful = (maxOf(wanted, transient) + GRAPH_HEADROOM).coerceAtMost(mappingLimit(width, height))
         val current = PrismSwap.inferenceCapacityBytes()
         if (current in 1 until useful) releaseContext()
         if (!PrismSwap.openInference(useful)) {

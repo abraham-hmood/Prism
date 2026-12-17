@@ -673,7 +673,9 @@ ggml_tensor* ggml_ext_attention_ext(ggml_context* ctx,
     auto build_kqv = [&](ggml_tensor* q_in, ggml_tensor* k_in, ggml_tensor* v_in, ggml_tensor* mask_in) -> ggml_tensor* {
         const bool pad_head = d_head > 0 && d_head < 64 && q_in->ne[0] == d_head && k_in->ne[0] == d_head &&
                               q_in->type == GGML_TYPE_F32 && k_in->type == GGML_TYPE_F32 &&
-                              v_in->type == GGML_TYPE_F32 && sd_backend_supports_cuda_mma(backend);
+                              v_in->type == GGML_TYPE_F32 &&
+                              (sd_backend_supports_cuda_mma(backend) ||
+                               (L_q >= 8192 && L_q == L_k && d_head == 40));
         if (pad_head) {
             // CUDA FA MMA starts at 64 channels; keep the original head's attention scale.
             q_in = ggml_pad(ctx, q_in, static_cast<int>(64 - d_head), 0, 0, 0);
@@ -791,15 +793,20 @@ ggml_tensor* ggml_ext_attention_ext(ggml_context* ctx,
         v = ggml_ext_cont(ctx, ggml_permute(ctx, v, 1, 2, 0, 3));  // [N, n_kv_head, d_head, L_k]
         v = ggml_reshape_3d(ctx, v, L_k, d_head, n_kv_head * N);   // [N * n_kv_head, d_head, L_k]
 
-        auto kq = ggml_mul_mat(ctx, k, q);  // [N * n_head, L_q, L_k]
-        ggml_prec_set_acc(kq, GGML_PREC_F32);
-        kq = ggml_scale_inplace(ctx, kq, scale);
-        if (mask) {
-            kq = ggml_add_inplace(ctx, kq, mask);
+        // Each query still attends to every key. Bound the temporary score matrix
+        // on backends without fused attention, without tiling or resizing the image.
+        const bool split = !mask && L_q >= 8192 && L_k == L_q && !skip_reshape;
+        const int64_t rows = split ? 1024 : L_q;
+        for (int64_t offset = 0; offset < L_q; offset += rows) {
+            auto query = split ? ggml_view_3d(ctx, q, d_head, std::min(rows, L_q - offset),
+                                               n_head * N, q->nb[1], q->nb[2], offset * q->nb[1]) : q;
+            auto scores = ggml_mul_mat(ctx, k, query);
+            ggml_prec_set_acc(scores, GGML_PREC_F32);
+            scores = ggml_scale_inplace(ctx, scores, scale);
+            if (mask) scores = ggml_add_inplace(ctx, scores, mask);
+            auto part = ggml_mul_mat(ctx, v, ggml_soft_max_inplace(ctx, scores));
+            kqv = kqv ? ggml_concat(ctx, kqv, part, 1) : part;
         }
-        kq = ggml_soft_max_inplace(ctx, kq);
-
-        kqv = ggml_mul_mat(ctx, v, kq);  // [N * n_head, L_q, d_head]
 
         kqv = ggml_reshape_4d(ctx, kqv, d_head, L_q, n_head, N);  // [N, n_head, L_q, d_head]
         kqv = ggml_permute(ctx, kqv, 0, 2, 1, 3);                 // [N, L_q, n_head, d_head]

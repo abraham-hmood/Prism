@@ -136,7 +136,7 @@ object PrismText {
                             path, prompt, grammar.orEmpty(), maxTokens, temperature,
                         )
                     } else {
-                        GgufInferenceService.generateResponse(path, prompt)
+                        GgufInferenceService.generateResponse(path, prompt, maxTokens, temperature)
                     }
                 }
             }

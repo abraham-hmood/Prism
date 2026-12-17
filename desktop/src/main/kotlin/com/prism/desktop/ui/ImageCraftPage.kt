@@ -78,12 +78,18 @@ fun ImageCraftPage() {
     val scope = rememberCoroutineScope()
     val gate = remember(state.running) { ImageCraft.gate() }
     val size = PrismSettings.getImageCraftSize()
+    val engine = remember(state.running) { com.prism.launcher.messaging.ImageGeneration.preferred() }
+    val backend = remember(state.running) {
+        if (engine is com.prism.launcher.diffusion.LocalDiffusionGenerator) {
+            com.prism.launcher.diffusion.StableDiffusion.deviceForAiBackend().first.ifBlank { engine.label }
+        } else engine?.label ?: "Unavailable"
+    }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp)) {
         Text("ImageCraft", fontSize = 24.sp, color = colors.onSurface, fontWeight = FontWeight.Medium)
         Text(
             "Your words are what gets drawn. Resolution: ${size.label} · " +
-                "backend: ${com.prism.launcher.messaging.AiBackend.chosenLabel()}. The wand rewrites " +
+                "backend: $backend. The wand rewrites " +
                 "the prompt with your text model before you draw; change either model under " +
                 "Intelligence & Messaging in Prism Settings.",
             fontSize = 12.sp,
@@ -220,6 +226,14 @@ fun ImageCraftPage() {
                 enabled = !state.running && gate.ready && prompt.isNotBlank(),
             ) { Text("Draw") }
 
+            if (engine is com.prism.launcher.diffusion.LocalDiffusionGenerator && !state.running) {
+                OutlinedButton(
+                    onClick = {
+                        ImageCraft.start(prompt, com.prism.launcher.messaging.ImageSize.HD_PORTRAIT, 3)
+                    },
+                    enabled = gate.ready && prompt.isNotBlank(),
+                ) { Text("HD draft · 768 × 1152 · 3 steps") }
+            }
             if (state.running) {
                 OutlinedButton(onClick = { ImageCraft.cancel() }) { Text("Stop") }
             }

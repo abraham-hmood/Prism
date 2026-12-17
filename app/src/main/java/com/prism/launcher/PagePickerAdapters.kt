@@ -35,6 +35,7 @@ sealed interface PagePickChoice {
     data object PhotoPix : PagePickChoice
     data object VideoCraft : PagePickChoice
     data object ImageCraft : PagePickChoice
+    data object BookCraft : PagePickChoice
     data object AudioCraft : PagePickChoice
     data object MusicCraft : PagePickChoice
     data object ModelCraft : PagePickChoice
@@ -205,6 +206,7 @@ class VerticalPageOptionsAdapter(
         add(Option("PhotoPix", "Layer-based photo editor, as a canvas of its own", PagePickChoice.PhotoPix))
         add(Option("VideoCraft", "Turn a prompt into a scored, cut film — resumable renders", PagePickChoice.VideoCraft))
         add(Option("ImageCraft", "A sentence in, a picture out — drawn in the background", PagePickChoice.ImageCraft))
+        add(Option("BookCraft", "Import, create and read books", PagePickChoice.BookCraft))
         add(Option("AudioCraft", "Text or a document in, an audio file out — read by your speech model", PagePickChoice.AudioCraft))
         add(Option("MusicCraft", "A description in, a song out — composed by your music model, heard as it is made", PagePickChoice.MusicCraft))
         add(Option("ModelCraft", "Build text, image, audio, interpolator and video models from your own datasets", PagePickChoice.ModelCraft))

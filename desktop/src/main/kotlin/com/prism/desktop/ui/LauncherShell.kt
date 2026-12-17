@@ -347,6 +347,7 @@ internal fun SlotPage(slot: SlotAssignment, index: Int) {
         is SlotAssignment.PhotoPix -> PhotoPixPage()
         is SlotAssignment.VideoCraft -> VideoCraftPage()
         is SlotAssignment.ImageCraft -> ImageCraftPage()
+        is SlotAssignment.BookCraft -> BookCraftPage()
         is SlotAssignment.AudioCraft -> AudioCraftPage()
         is SlotAssignment.MusicCraft -> MusicCraftPage()
         is SlotAssignment.ModelCraft -> ModelCraftPage()
@@ -543,6 +544,7 @@ private fun SlotEditorDialog(
             SlotAssignment.Cloud, SlotAssignment.Meshvoice, SlotAssignment.Maps,
             SlotAssignment.Mouse, SlotAssignment.Photos, SlotAssignment.PhotoPix,
             SlotAssignment.VideoCraft, SlotAssignment.ImageCraft,
+            SlotAssignment.BookCraft,
             SlotAssignment.AudioCraft, SlotAssignment.MusicCraft, SlotAssignment.ModelCraft,
             SlotAssignment.AssetCraft,
         )
@@ -632,6 +634,7 @@ internal fun slotLabel(slot: SlotAssignment): String = when (slot) {
     is SlotAssignment.PhotoPix -> "PhotoPix"
     is SlotAssignment.VideoCraft -> "VideoCraft"
     is SlotAssignment.ImageCraft -> "ImageCraft"
+    is SlotAssignment.BookCraft -> "BookCraft"
     is SlotAssignment.AudioCraft -> "AudioCraft"
     is SlotAssignment.MusicCraft -> "MusicCraft"
     is SlotAssignment.ModelCraft -> "ModelCraft"
@@ -691,6 +694,7 @@ private fun slotIcon(slot: SlotAssignment): ImageVector = when (slot) {
     is SlotAssignment.PhotoPix -> Icons.Filled.Brush
     is SlotAssignment.VideoCraft -> Icons.Filled.Movie
     is SlotAssignment.ImageCraft -> Icons.Filled.AutoFixHigh
+    is SlotAssignment.BookCraft -> Icons.Filled.MenuBook
     is SlotAssignment.AudioCraft -> Icons.Filled.LibraryMusic
     is SlotAssignment.MusicCraft -> Icons.Filled.MusicNote
     is SlotAssignment.ModelCraft -> Icons.Filled.Memory

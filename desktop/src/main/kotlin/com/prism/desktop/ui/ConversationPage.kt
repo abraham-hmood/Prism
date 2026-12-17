@@ -48,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.foundation.clickable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -279,6 +280,7 @@ fun ConversationPage() {
                 (if (it.isSent) "User: " else "Sam: ") + it.text
             }
 
+            val samStamp=System.currentTimeMillis()
             val turn = withContext(Dispatchers.IO) {
                 SamConversation.send(
                     userText = text,
@@ -287,7 +289,7 @@ fun ConversationPage() {
                     recap = recap,
                     onToken = { delta -> partial += delta },
                     onReasoning = { delta -> thinking += delta },
-                    mathy = true,
+                    mathy = true, samStamp=samStamp,
                 )
             }
 
@@ -296,7 +298,7 @@ fun ConversationPage() {
             thinking = ""
 
             if (turn.ok) {
-                val reply = AiMessageEntity(text = turn.text, isSent = false)
+                val reply = AiMessageEntity(text = turn.text, isSent = false,timestamp=samStamp)
                 messages.add(reply)
                 withContext(Dispatchers.IO) { runCatching { dao?.insert(reply) } }
                 status = "${turn.backend.label} · %.1f s".format(turn.millis / 1000.0)
@@ -548,7 +550,7 @@ fun ConversationPage() {
                         }
 
                         items(shown, key = { it.timestamp.toString() + it.id }) { message ->
-                            Bubble(message, accent, colors)
+                            Bubble(message, accent, colors, rateable = !streaming)
                         }
 
                         if (partial.isNotEmpty() || thinking.isNotEmpty() || streaming) {
@@ -852,6 +854,8 @@ private fun Bubble(
     colors: PrismColors,
     rateable: Boolean = true,
 ) {
+    var expanded by remember(message.timestamp) { mutableStateOf(false) }
+    val scope=rememberCoroutineScope()
     var rated by remember(message.timestamp) { mutableStateOf<Boolean?>(null) }
     val time = remember(message.timestamp) { formatTime(message.timestamp) }
 
@@ -902,13 +906,34 @@ private fun Bubble(
             }
         }
     } else {
+        val rtl=PrismSettings.getRtlLayout()
+        @Composable fun votes() {
+            if (!expanded) return
+            Column {
+                for(up in listOf(true,false)) {
+                    IconButton(onClick={
+                        scope.launch {
+                            val saved=withContext(Dispatchers.IO) {
+                                runCatching { com.prism.launcher.sam.SamBrain.rate(message.text,up,message.timestamp) }.getOrDefault(false)
+                            }
+                            if(saved) rated=up
+                        }
+                    },enabled=rateable && message.text.isNotBlank() && com.prism.launcher.sam.SamBrain.config.enabled) {
+                        Icon(if(up) Icons.Filled.ThumbUp else Icons.Filled.ThumbDown,
+                            if(up) "Good answer" else "Poor answer",
+                            tint=with(LocalPrismColors.current) { if(!rateable || !com.prism.launcher.sam.SamBrain.config.enabled) faint else if(rated==up) this.accent else muted })
+                    }
+                }
+            }
+        }
         Row(
             Modifier.fillMaxWidth().padding(end = 48.dp),
             horizontalArrangement = Arrangement.Start,
         ) {
+            if(rtl) votes()
             SamMark(26.dp, accent)
             Spacer(Modifier.width(8.dp))
-            Column(horizontalAlignment = Alignment.Start) {
+            Column(Modifier.weight(1f,fill=false).clickable { expanded=!expanded },horizontalAlignment = Alignment.Start) {
                 Column(
                     Modifier
                         .widthIn(max = 560.dp)
@@ -935,41 +960,8 @@ private fun Bubble(
                     Text(time, fontSize = 9.sp, color = Color.White.copy(alpha = 0.38f))
                 }
 
-                if (rateable) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            onClick = {
-                                rated = true
-                                runCatching {
-                                    com.prism.launcher.nora.NoraFeedback.rate(message.text.take(64), true)
-                                }
-                            },
-                            modifier = Modifier.size(26.dp),
-                        ) {
-                            Icon(
-                                Icons.Filled.ThumbUp, "Good answer",
-                                tint = if (rated == true) accent else Color.White.copy(alpha = 0.35f),
-                                modifier = Modifier.size(12.dp),
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                rated = false
-                                runCatching {
-                                    com.prism.launcher.nora.NoraFeedback.rate(message.text.take(64), false)
-                                }
-                            },
-                            modifier = Modifier.size(26.dp),
-                        ) {
-                            Icon(
-                                Icons.Filled.ThumbDown, "Poor answer",
-                                tint = if (rated == false) accent else Color.White.copy(alpha = 0.35f),
-                                modifier = Modifier.size(12.dp),
-                            )
-                        }
-                    }
-                }
             }
+            if(!rtl) votes()
         }
     }
 }

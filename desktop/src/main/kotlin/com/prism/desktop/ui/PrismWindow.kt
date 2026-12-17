@@ -122,6 +122,7 @@ fun PrismWindow(startOn: PageId = PageId.NORA_CHAT) {
             // that has to be asked wherever the user happens to be, including on a page that knows
             // nothing about pairing. See TrustedDeviceOfferWatcher.
             TrustedDeviceOfferWatcher()
+            BookCraftProgress()
 
             // THE FIRST-RUN TOUR (PHASE 109), window-wide for the same reason the watcher is: it has to cover
             // whatever page Prism opened on, and it has to appear exactly once regardless of navigation.
@@ -424,6 +425,7 @@ private fun PageContent(
         PageId.PHOTOPIX -> PhotoPixPage()
         PageId.VIDEOCRAFT -> VideoCraftPage()
         PageId.IMAGECRAFT -> ImageCraftPage()
+        PageId.BOOKCRAFT -> BookCraftPage()
         PageId.AUDIOCRAFT -> AudioCraftPage()
         PageId.MUSICCRAFT -> MusicCraftPage()
         PageId.MODELCRAFT -> ModelCraftPage()
@@ -512,6 +514,7 @@ private fun railSlot(page: PageId): SlotAssignment = when (page) {
     PageId.PHOTOPIX -> SlotAssignment.PhotoPix
     PageId.VIDEOCRAFT -> SlotAssignment.VideoCraft
     PageId.IMAGECRAFT -> SlotAssignment.ImageCraft
+    PageId.BOOKCRAFT -> SlotAssignment.BookCraft
     PageId.AUDIOCRAFT -> SlotAssignment.AudioCraft
     PageId.MUSICCRAFT -> SlotAssignment.MusicCraft
     PageId.EMAIL_SERVER -> SlotAssignment.EmailServer
@@ -563,6 +566,7 @@ enum class PageId(
     PHOTOPIX("PhotoPix", Icons.Filled.Brush),
     VIDEOCRAFT("VideoCraft", Icons.Filled.Movie),
     IMAGECRAFT("ImageCraft", Icons.Filled.AutoFixHigh),
+    BOOKCRAFT("BookCraft", Icons.Filled.MenuBook),
     AUDIOCRAFT("AudioCraft", Icons.Filled.LibraryMusic),
     MUSICCRAFT("MusicCraft", Icons.Filled.MusicNote),
     MODELCRAFT("ModelCraft", Icons.Filled.Memory),

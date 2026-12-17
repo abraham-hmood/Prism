@@ -1532,7 +1532,29 @@ class PrismApp : Application(), ComponentCallbacks2 {
      * use-after-free in native code -- a hard crash caused by the very callback that exists to
      * prevent one. Aether's is dropped the same way, through the studio's own busy flag.
      */
+    // A local Sam turn holds the GGUF monitor through loading and checkpoint
+    // writes, even between decodes when isGenerating is false. Never wait for
+    // that monitor on the main thread handling memory and screen callbacks.
+    private val releasePending = java.util.concurrent.atomic.AtomicBoolean()
+
     private fun releaseModels() {
+        if (releasePending.compareAndSet(false, true)) {
+            kotlin.concurrent.thread(name = "Prism-idle-GGUF-release", isDaemon = true) {
+                try {
+                    releaseIdleGguf()
+                } finally {
+                    releasePending.set(false)
+                }
+            }
+        }
+        runCatching {
+            if (!com.prism.launcher.aether.AetherStudio.busy) {
+                com.prism.launcher.aether.AetherStudio.reload(this)
+            }
+        }
+    }
+
+    private fun releaseIdleGguf() {
         runCatching {
             val freed = com.prism.launcher.messaging.GgufInferenceService.releaseIfIdle()
             if (freed > 0) {
@@ -1540,12 +1562,6 @@ class PrismApp : Application(), ComponentCallbacks2 {
                     "PrismApp",
                     "Released the resident model under memory pressure (~${freed / (1024 * 1024)} MB)"
                 )
-            }
-        }
-
-        runCatching {
-            if (!com.prism.launcher.aether.AetherStudio.busy) {
-                com.prism.launcher.aether.AetherStudio.reload(this)
             }
         }
     }

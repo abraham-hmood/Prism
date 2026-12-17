@@ -169,7 +169,9 @@ object StableDiffusion {
             )
             LoadState.Unavailable(
                 "The local diffusion engine is not available in this build " +
-                    "(${t.javaClass.simpleName})${t.message?.let { ": $it" } ?: ""}."
+                    "(${t.javaClass.simpleName}). " + if (t is UnsatisfiedLinkError && t.message?.contains("java.library.path") == true)
+                    "Missing sd_bridge. Run gradlew :desktop:buildDiffusion and restart Prism."
+                else t.message.orEmpty().take(240)
             )
         }
         loadState = attempt
@@ -343,6 +345,8 @@ object StableDiffusion {
             }
             else -> when {
                 explicitDiffusion != null -> explicitDiffusion to ""
+                // The Android OpenCL guard below does not apply to NVIDIA CUDA.
+                accelerator?.startsWith("CUDA", ignoreCase = true) == true -> accelerator to ""
                 accelerator == null -> (cpu ?: usable.first()) to
                     "This build exposes no GPU device to the diffusion engine, so it rendered on " +
                         "the CPU."
@@ -437,6 +441,11 @@ object StableDiffusion {
         requested: com.prism.launcher.messaging.ImageSize?,
     ): PlannedSize {
         val large = isLarge(modelPath)
+        // A tall, patch-aligned canvas can be sampled directly. Returning the
+        // requested shape here also prevents the later img2img resize pass.
+        if (requested == com.prism.launcher.messaging.ImageSize.HD_PORTRAIT) {
+            return PlannedSize(requested.width, requested.height, "")
+        }
         val cap = if (large) 1536 else 768
 
         if (requested == null) {
@@ -848,7 +857,14 @@ class LocalDiffusionGenerator : ImageGenerator, com.prism.launcher.messaging.Ste
         // sizing once for the final canvas keeps one context for both passes.
         val swapWidth = if (wantsRefine && size != null) size.width else renderSize.width
         val swapHeight = if (wantsRefine && size != null) size.height else renderSize.height
-        val swap = ImageModelSwap.begin(path, swapWidth, swapHeight) { StableDiffusion.unload() }
+        val swap = if (device.startsWith("CUDA", ignoreCase = true)) {
+            // sd_bridge selects the CPU swap device whenever a swap buffer is supplied.
+            // Free idle GGUF weights in VRAM even when disk swap is disabled.
+            com.prism.launcher.messaging.GgufInferenceService.releaseForHeavyWork()
+            null
+        } else {
+            ImageModelSwap.begin(path, swapWidth, swapHeight) { StableDiffusion.unload() }
+        }
 
         // REAL STEP PROGRESS, POLLED. stable-diffusion.cpp publishes its step counter and nothing
         // else -- there is no callback into Java from it -- so a small reader turns that into the

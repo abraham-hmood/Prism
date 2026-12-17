@@ -19,6 +19,14 @@ import kotlin.test.assertTrue
  * frame. 300 (VideoCraft's projects) and 296 (what it used to round to) are both in that class.
  */
 class StableDiffusionSizingTest {
+    @Test
+    fun `HD portrait uses the requested native grid on SD15`() {
+        val planned = StableDiffusion.planSize("AbsoluteReality_1.8.1_pruned.safetensors", ImageSize.HD_PORTRAIT)
+        assertEquals(768, planned.width)
+        assertEquals(1152, planned.height)
+        assertEquals("", planned.note)
+    }
+
 
     @Test
     fun `requested sizes snap to the unet's 64 pixel grid`() {

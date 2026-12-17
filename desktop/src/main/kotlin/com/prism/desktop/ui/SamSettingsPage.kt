@@ -139,6 +139,7 @@ private enum class SamScreen(val title: String) {
 private fun SamRoot(onOpen: (SamScreen) -> Unit) {
     val colors = LocalPrismColors.current
 
+    SamBrainPanel(settings=true)
     Card {
         Row(
             Modifier.fillMaxWidth().padding(16.dp),
@@ -643,7 +644,7 @@ private fun HistoryScreen() {
  * same weight whatever the platform's icon set does.
  */
 @Composable
-private fun SamRow(
+internal fun SamRow(
     icon: ImageVector,
     title: String,
     value: String,

@@ -110,6 +110,7 @@ object DisplayPageFactory {
             // what it draws. Starting a render from a display still renders on this phone, which the
             // page's own progress line says.
             SlotAssignment.ImageCraft -> com.prism.launcher.imagecraft.ImageCraftPageView(context)
+            SlotAssignment.BookCraft -> com.prism.launcher.bookcraft.BookCraftPageView(context)
             // AudioCraft takes a plain Context too: a television can browse the library and play a
             // file, and the reading itself is done by whichever device started it.
             SlotAssignment.AudioCraft -> com.prism.launcher.audiocraft.AudioCraftPageView(context)

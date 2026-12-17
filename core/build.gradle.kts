@@ -38,6 +38,7 @@ java {
 }
 
 dependencies {
+    implementation("org.jsoup:jsoup:1.18.3")
     // Coroutines only. Anything else that gets added here is worth an argument first: this
     // module's dependency list is the contract every future platform has to satisfy.
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")

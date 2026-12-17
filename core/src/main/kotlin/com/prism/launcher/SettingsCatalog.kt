@@ -180,7 +180,7 @@ object SettingsCatalog {
         EXTERNAL_VPN_PROFILE, APP_WHITELIST, COPY_WIREGUARD_CONFIG, OPEN_TRUSTED_DEVICES,
         OPEN_ACCESS_POINT, MANAGE_DNS_RECORDS, MANAGE_WEB_HOSTING, OPEN_DIAGNOSTICS,
         OPEN_MODELS, OPEN_CLOUD_MODELS, RESCAN_OLLAMA, OPEN_LOCAL_MODEL, OPEN_SPEECH_MODEL, OPEN_KOKORO, OPEN_SPEECH_ENGINE,
-        OPEN_FACE_MODEL, OPEN_MUSIC_MODEL, OPEN_VIDEO_MODEL,
+        OPEN_FACE_MODEL, OPEN_MUSIC_MODEL, OPEN_VIDEO_MODEL, OPEN_IMAGE_MODEL,
         OPEN_IMAGE_MODELS, OPEN_NORA, OPEN_AETHER, OPEN_CAKECHAT, AUTO_CAPTION_FOLDER,
         OPEN_PRISM_SWAP, OPEN_DATASETS, OPEN_WALLET, OPEN_MINING, OPEN_WRITER, WRITER_DICTIONARY,
         SELECT_CUSTOM_FONT, SUMMARY_STATUS, SELECT_ISO, OPEN_TOUR, OPEN_LOCK_SCREEN,
@@ -233,7 +233,7 @@ object SettingsCatalog {
             "Intelligence & Messaging",
             "AI engine, models, image generation, Nora, Aether and response behaviour",
             listOf(
-                "Intelligence & Messaging", "Speech", "Face Models", "Music Models", "Video Models", "Available LLM Models",
+                "Intelligence & Messaging", "Speech", "Face Models", "Music Models", "Video Models", "Image Models", "Available LLM Models",
                 "Visual Intelligence (Diffusion)", "AI Images", "Nora (Brain-Based Generation)",
                 "Aether (Second Brain-Based AI)", "Response Behavior",
             ),
@@ -297,7 +297,7 @@ object SettingsCatalog {
      */
     fun sections(): List<Section> = listOf(
         launcher(), launcherAesthetic(), browser(), privacyAndVpn(), meshBootstrap(),
-        privacyAndHistory(), accessPoints(), wireGuard(), intelligence(), speech(), faceModels(), musicModels(), videoModels(), llmModels(),
+        privacyAndHistory(), accessPoints(), wireGuard(), intelligence(), speech(), faceModels(), musicModels(), videoModels(), imageModels(), llmModels(),
         diffusion(), aiImages(), nora(), aether(), responseBehavior(), trustedDevices(), blocklist(),
         nameSystem(), typography(), writer(), mining(), sellingModels(), virtualization(),
         gettingStarted(), medical(), stremio(), email(), systemUpdate(), storage(), display(), mouse(), handheld(), minigames(), developer(),
@@ -918,6 +918,13 @@ object SettingsCatalog {
         "Video Models",
         com.prism.launcher.video.VideoModels.ALL.map { model ->
             Action(model.name, model.tagline, Target.OPEN_VIDEO_MODEL, argument = model.id)
+        },
+    )
+
+    private fun imageModels() = Section(
+        "Image Models",
+        com.prism.launcher.image.ImageModels.ALL.map { model ->
+            Action(model.name, model.tagline, Target.OPEN_IMAGE_MODEL, argument = model.id)
         },
     )
 

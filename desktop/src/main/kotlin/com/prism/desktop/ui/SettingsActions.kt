@@ -334,6 +334,12 @@ object SettingsActions {
             go(PageId.LOCAL_MODEL, "Opened the ${com.prism.launcher.music.MusicModels.find(argument)?.name ?: "music model"} screen.")
         }
 
+        Target.OPEN_IMAGE_MODEL -> {
+            LocalModelNav.kind = LocalModelNav.IMAGE
+            LocalModelNav.id = argument
+            go(PageId.LOCAL_MODEL, "Opened image model settings.")
+        }
+
         Target.OPEN_VIDEO_MODEL -> {
             LocalModelNav.kind = LocalModelNav.VIDEO; LocalModelNav.id = argument
             go(PageId.LOCAL_MODEL, "Opened the ${com.prism.launcher.video.VideoModels.find(argument)?.name ?: "video model"} screen.")

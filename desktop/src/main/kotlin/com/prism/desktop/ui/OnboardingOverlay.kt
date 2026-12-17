@@ -116,6 +116,7 @@ fun OnboardingOverlay(onDone: () -> Unit) {
                 Spacer(Modifier.height(10.dp))
 
                 Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
+                    if (step.title=="Sam’s local model") SamBrainPanel()
                     Text(step.body, fontSize = 13.sp, color = colors.muted, lineHeight = 20.sp)
                 }
 

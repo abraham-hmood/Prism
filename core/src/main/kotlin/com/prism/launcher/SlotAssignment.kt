@@ -54,6 +54,7 @@ sealed class SlotAssignment {
 
     /** A sentence in, a picture out: the image page, using the active text and image models. */
     data object ImageCraft : SlotAssignment()
+    data object BookCraft : SlotAssignment()
 
     /** Text or a document in, an audio file out: the library and its player. */
     data object AudioCraft : SlotAssignment()
@@ -170,6 +171,7 @@ sealed class SlotAssignment {
         is PhotoPix -> "photopix"
         is VideoCraft -> "videocraft"
         is ImageCraft -> "imagecraft"
+        is BookCraft -> "bookcraft"
         is AudioCraft -> "audiocraft"
         is MusicCraft -> "musiccraft"
         is ModelCraft -> "modelcraft"
@@ -221,6 +223,7 @@ sealed class SlotAssignment {
             if (raw == "photopix") return PhotoPix
             if (raw == "videocraft") return VideoCraft
             if (raw == "imagecraft") return ImageCraft
+            if (raw == "bookcraft") return BookCraft
             if (raw == "audiocraft") return AudioCraft
             if (raw == "musiccraft") return MusicCraft
             if (raw == "modelcraft") return ModelCraft

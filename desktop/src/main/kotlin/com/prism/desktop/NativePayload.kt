@@ -46,6 +46,7 @@ object NativePayload {
         "ggml",
         "llama",
         "gguf_bridge",
+        "sd_bridge",
         "whisper_bridge",
         "nora_conv",
         // RandomX, for Monero-family mining (PHASE 89). Last because nothing else depends on it, and
@@ -56,6 +57,26 @@ object NativePayload {
         // page (desktop/native/nine, :desktop:buildNine). Absent means no program runner, nothing else.
         "nexus_core",
     )
+
+    // The optional CUDA plugin and the CPU build share the same ggml registry.
+    // Retain the JNA handle for as long as the registry holds its function pointers.
+    private var cuda: com.sun.jna.NativeLibrary? = null
+
+    private fun registerCuda(directory: File) {
+        val plugin = File(directory, "cuda/ggml-cuda.dll")
+        if (!plugin.isFile || cuda != null || !System.getProperty("os.name").startsWith("Windows")) return
+        runCatching {
+            val registry = com.sun.jna.NativeLibrary.getInstance(File(directory, "ggml.dll").absolutePath)
+            if (registry.getFunction("ggml_backend_reg_by_name").invokePointer(arrayOf("CUDA")) != null) return
+            val library = com.sun.jna.NativeLibrary.getInstance(plugin.absolutePath)
+            val backend = library.getFunction("ggml_backend_cuda_reg").invokePointer(emptyArray()) ?: return
+            registry.getFunction("ggml_backend_register").invokeVoid(arrayOf(backend))
+            cuda = library
+            loaded["ggml-cuda"] = "loaded"
+        }.onFailure {
+            PrismPlatform.log.warn(TAG, "CUDA unavailable, keeping CPU inference: ${it.message}")
+        }
+    }
 
     private val loaded = LinkedHashMap<String, String>()
 
@@ -70,10 +91,11 @@ object NativePayload {
      */
     fun directory(): File? = listOfNotNull(
         System.getProperty("compose.application.resources.dir")?.let { File(it) },
+        System.getProperty("prism.native.dir")?.let { File(it) },
         File("desktop/build/nativeLibs"),
         File("build/nativeLibs"),
         File(PrismPlatform.host.dataDir(), "native"),
-    ).firstOrNull { it.isDirectory }
+    ).firstOrNull { dir -> ORDER.any { name -> candidates(dir, name).any { it.isFile } } }
 
     /**
      * Loads everything that is there. Safe to call twice; call it before anything needs a model.
@@ -89,6 +111,12 @@ object NativePayload {
                     "unavailable; everything else works.",
             )
             return 0
+        }
+
+        // The JVM caches java.library.path at startup. Give the diffusion loader
+        // an absolute path even when launched outside Gradle.
+        if (PrismPlatform.host.nativeLibraryDir() == null) {
+            System.setProperty("prism.native.dir", directory.absolutePath)
         }
 
         // Also set for anything that still calls System.loadLibrary -- the JVM caches this at first
@@ -112,6 +140,7 @@ object NativePayload {
             }
             loaded[name] = runCatching {
                 System.load(file.absolutePath)
+                if (name == "ggml") registerCuda(directory)
                 "loaded"
             }.getOrElse { "failed: " + (it.message ?: it::class.simpleName) }
         }

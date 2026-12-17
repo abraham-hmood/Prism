@@ -132,6 +132,7 @@ class VrRoomShell(
                 onLaunch = { component -> launch(component) },
                 onAdd = { openPicker() },
                 onWidget = { openWidgetPicker() },
+                onBooks = { toggleBooks() },
             )
         }
         val binPanel = VrPagePanel(
@@ -326,6 +327,26 @@ class VrRoomShell(
 
     // ── Add an app ─────────────────────────────────────────────────────────────────────────────
 
+    private fun toggleBooks() {
+        if (picker?.key == "room-bookcraft") {
+            closePicker()
+            return
+        }
+        closePicker()
+        closeFolder()
+        closeWidgetPicker()
+        val panel = VrPagePanel(
+            key = "room-bookcraft",
+            slot = SlotAssignment.BookCraft,
+            index = 0,
+            widthPx = 1100,
+            heightPx = 1400,
+            count = 1,
+        )
+        picker = panel
+        panels.add(panel)
+    }
+
     private fun openPicker() {
         if (picker != null) return
         closeFolder()
@@ -495,6 +516,7 @@ private class RoomHotseatView(
     private val onLaunch: (ComponentName) -> Unit,
     private val onAdd: () -> Unit,
     private val onWidget: () -> Unit,
+    private val onBooks: () -> Unit,
 ) : LinearLayout(context) {
 
     private val host = context
@@ -536,6 +558,13 @@ private class RoomHotseatView(
                     text = "\u25a6"
                     contentDescription = "Add a widget to the pinboard"
                     setOnClickListener { onWidget() }
+                }, LayoutParams((size * 0.9f).toInt(), (size * 0.9f).toInt()).apply {
+                    marginStart = (10 * resources.displayMetrics.density).toInt()
+                })
+                addView(Button(host).apply {
+                    text = "📚"
+                    contentDescription = "Toggle BookCraft"
+                    setOnClickListener { onBooks() }
                 }, LayoutParams((size * 0.9f).toInt(), (size * 0.9f).toInt()).apply {
                     marginStart = (10 * resources.displayMetrics.density).toInt()
                 })

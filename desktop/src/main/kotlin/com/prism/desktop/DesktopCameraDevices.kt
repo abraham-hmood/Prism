@@ -14,9 +14,9 @@ import java.io.File
  *  - **Linux** reads `/sys/class/video4linux`, which names every V4L2 node without opening any.
  *    Only capture nodes count (`index` 0); a webcam also exposes a metadata node that would
  *    otherwise appear as a second, useless camera.
- *  - **Windows and macOS** try the first few indices and keep the ones that open. That briefly
- *    wakes each camera, so it only happens when the settings section asks for the list, never at
- *    startup. On Windows the names come from Windows' own device list when the counts agree.
+ *  - **Windows** lists DirectShow monikers in capture order in a separate process.
+ *    Entering Settings should never initialize a camera driver in the UI process.
+ *  - **macOS** probes the first few indices when Settings requests the list.
  *
  * The choice is stored as `index:N`, which is what [DesktopCamera] opens. Blank is camera 0.
  */
@@ -31,7 +31,11 @@ object DesktopCameraDevices {
 
     /** Every camera, the automatic choice first. Slow on Windows and macOS: call it off the UI thread. */
     fun cameras(): List<Device> {
-        val found = runCatching { if (os.contains("linux")) linuxCameras() else probedCameras() }
+        val found = runCatching { when {
+            os.startsWith("windows") -> windowsCameras()
+            os.contains("linux") -> linuxCameras()
+            else -> probedCameras()
+        } }
             .getOrElse {
                 PrismPlatform.log.warn(TAG, "Could not list cameras: ${it.message}")
                 emptyList()
@@ -58,35 +62,32 @@ object DesktopCameraDevices {
     }
 
     private fun probedCameras(): List<Device> {
-        val windows = os.contains("win")
         val open = (0 until PROBE_LIMIT).filter { index ->
             runCatching {
-                val capture = if (windows) {
-                    org.bytedeco.opencv.opencv_videoio.VideoCapture(index, org.bytedeco.opencv.global.opencv_videoio.CAP_DSHOW)
-                } else {
-                    org.bytedeco.opencv.opencv_videoio.VideoCapture(index)
-                }
+                val capture = org.bytedeco.opencv.opencv_videoio.VideoCapture(index)
                 val ok = capture.isOpened
                 capture.release()
                 ok
             }.getOrDefault(false)
         }
-        val names = if (windows) windowsCameraNames() else emptyList()
-        return open.mapIndexed { position, index ->
-            val name = names.takeIf { it.size == open.size }?.getOrNull(position)
-            Device("index:$index", name ?: "Camera ${index + 1}")
-        }
+        return open.map { Device("index:$it", "Camera ${it + 1}") }
     }
 
-    /** Windows' own names for its cameras, in device order. Empty when PowerShell will not say. */
-    private fun windowsCameraNames(): List<String> = runCatching {
-        val process = ProcessBuilder(
-            "powershell", "-NoProfile", "-Command",
-            "Get-CimInstance Win32_PnPEntity | Where-Object { \$_.PNPClass -eq 'Camera' -or \$_.PNPClass -eq 'Image' } | " +
-                "ForEach-Object { \$_.Name }",
-        ).redirectErrorStream(true).start()
-        val text = process.inputStream.bufferedReader().readText()
-        process.waitFor(8, java.util.concurrent.TimeUnit.SECONDS)
-        text.lines().map { it.trim() }.filter { it.isNotEmpty() }
-    }.getOrDefault(emptyList())
+    private fun windowsCameras(): List<Device> {
+        val script = checkNotNull(javaClass.getResource("/prism-camera-list.ps1")).readText()
+        val process = ProcessBuilder("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "-")
+            .redirectError(ProcessBuilder.Redirect.DISCARD).start()
+        try {
+            process.outputStream.bufferedWriter().use { it.write(script + "\n\n") }
+            check(process.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)) { "Camera listing timed out" }
+            check(process.exitValue() == 0) { "DirectShow device listing failed" }
+            return process.inputStream.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                lines.mapIndexed { index, name ->
+                    Device("index:$index", name.ifBlank { "Camera ${index + 1}" })
+                }.toList()
+            }
+        } finally {
+            if (process.isAlive) process.destroyForcibly()
+        }
+    }
 }

@@ -2755,7 +2755,7 @@ class SettingsActivity : PrismBaseActivity() {
             SettingItem.Header("Sam"),
             SettingItem.Nav(
                 "Sam",
-                "Voice profile, speaking rate, personality, appearance and privacy",
+                "Brain on top, memories, voice profile, personality and privacy",
                 { startActivity(Intent(this, com.prism.launcher.sam.SamSettingsActivity::class.java)) },
             ),
 

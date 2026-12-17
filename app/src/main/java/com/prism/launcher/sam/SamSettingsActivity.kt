@@ -75,6 +75,10 @@ class SamSettingsActivity : PrismBaseActivity() {
             setPadding(IosUi.dp(this@SamSettingsActivity, 16f), 0, IosUi.dp(this@SamSettingsActivity, 16f), IosUi.dp(this@SamSettingsActivity, 28f))
         }
         column.addView(buildIdentityCard())
+        column.addView(sectionLabel("LOCAL AI"))
+        column.addView(SamBrainView(this) {
+            navRow("sparkle", "Memories") { _, _ -> }
+        })
         column.addView(sectionLabel("VOICE"))
         column.addView(
             group(

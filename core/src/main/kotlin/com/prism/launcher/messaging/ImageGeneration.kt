@@ -294,14 +294,12 @@ data class ImageSize(val width: Int, val height: Int) {
 
     companion object {
         val DEFAULT = ImageSize(512, 512)
+        val HD_PORTRAIT = ImageSize(768, 1152)
 
         /**
          * What a Settings row offers.
          *
-         * Square sizes first because most checkpoints are trained square, then one portrait and one
-         * landscape for the shapes people actually ask for. Nothing above 1024: a phone rendering
-         * 1024x1024 with SDXL takes minutes, and offering 2048 would be offering a number rather
-         * than a feature.
+         * All sizes are aligned to the UNet grid. The tall portrait preset stays below one megapixel.
          */
         val CHOICES = listOf(
             ImageSize(256, 256),
@@ -312,6 +310,7 @@ data class ImageSize(val width: Int, val height: Int) {
             ImageSize(768, 512),
             ImageSize(768, 768),
             ImageSize(1024, 1024),
+            HD_PORTRAIT,
         )
 
         fun parse(raw: String?): ImageSize {
