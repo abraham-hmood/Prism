@@ -290,7 +290,7 @@ object GgufInferenceService {
         else generateResponseStreaming(model,text,limit,onToken,onReasoning,temperature=temp)
         if(!config.enabled || path!=PrismSettings.getLocalAiModelPath()) return generate(path,prompt)
         val db=SamBrain.store(path,config)
-        val active=db.activeModel()
+        val active=db.modelForTurn(question)
         ensureLoaded(active)?.let { return it }
         val turn=BrainTurn(config,db,question,active!=path)
         resetConversation()

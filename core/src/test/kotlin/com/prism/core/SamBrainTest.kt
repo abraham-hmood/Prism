@@ -55,6 +55,38 @@ class SamBrainTest {
         }
     }
 
+    @Test fun sandwichDoesNotReplayTranscriptOrSaveRoleEchoes() {
+        for(mode in listOf(BrainMode.SNN, BrainMode.LORA)) {
+            val cfg=BrainConfig(mode,false,true,70)
+            val store=BrainStore(File(dir,mode.name),cfg)
+            val v=floatArrayOf(1f)
+            val row=BrainMemory("a","My name is Ibrahim","Your name is Ibrahim.",0,.9f,.9f,true,false,v,v,v,v)
+            store.append(row)
+            store.append(row.copy(id="b",prompt="I like eating any food",answer="Your name is Ibrahim."))
+            val q="What kind of food do I like eating?"
+            val raw="Conversation so far:\nUser: My name is Ibrahim\nSam: Your name is Ibrahim.\n\nUser: $q"
+            val turn=BrainTurn(cfg,store,q)
+            val request=turn.context(com.prism.launcher.mathy.MathyBridge.forModel(raw,true))
+            assertContains(request,"any food")
+            assertTrue(request.endsWith(q))
+            for(label in listOf("User:", "Sam:", "integrate(", "Your name is Ibrahim.")) assertFalse(label in request)
+            turn.adapt(FloatArray(16){1f},false)
+            turn.finish("User: $q",.98f)
+            turn.finish(q,.97f)
+            assertEquals(2,store.list().size)
+            store.append(row.copy(id="c",prompt="I have a little brother named Ismail",
+                answer="User: I have a little brother named Ismail"))
+            val brother="what is my little brother's name?"
+            val recall=BrainTurn(cfg,store,brother).context(brother)
+            assertContains(recall,"Ismail")
+            assertFalse("Ibrahim" in recall)
+            assertFalse("User:" in recall)
+            val math="Integrate x squared"
+            val tools=com.prism.launcher.mathy.MathyBridge
+            assertContains(BrainTurn(cfg,store,math).context(tools.forModel(math,true)),tools.instructions)
+        }
+    }
+
     @Test fun lockingRequiresBothSignals() {
         val cfg=BrainConfig(BrainMode.SNN,false,false,70)
         val store=BrainStore(File(dir,"weights"),cfg)
