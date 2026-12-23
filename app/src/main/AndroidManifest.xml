@@ -139,6 +139,9 @@
         tools:ignore="ProtectedPermissions" />
 
     <queries>
+        <intent>
+            <action android:name="com.prism.launcher.action.MOD" />
+        </intent>
         <!-- THE BLUETOOTH APP, NAMED. The handheld's controller registers a HID device profile by
              binding `android.bluetooth.IBluetoothHidDevice`, an implicit intent resolved inside
              this process. From Android 11 a bind is filtered by package visibility, and on this

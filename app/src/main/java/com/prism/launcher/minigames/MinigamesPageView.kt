@@ -370,7 +370,10 @@ class MinigamesPageView(context: Context) : FrameLayout(context) {
 
     // -- Games ----------------------------------------------------------------
 
-    private fun openGame(id: String) {
+    private fun openGame(requested: String) {
+        val id = com.prism.launcher.PrismMods.change("game.android",requested) { candidate ->
+            games.any { it.id==candidate }
+        }
         if (EchoSessionLock.isActive() && id != GAME_ECHO) {
             android.widget.Toast.makeText(
                 context,
@@ -379,6 +382,7 @@ class MinigamesPageView(context: Context) : FrameLayout(context) {
             ).show()
             return
         }
+        com.prism.launcher.PrismMods.notify("game.open."+id,this)
         currentGameId = id
         MinigameStore.setLastGame(id)
         stage.removeAllViews()

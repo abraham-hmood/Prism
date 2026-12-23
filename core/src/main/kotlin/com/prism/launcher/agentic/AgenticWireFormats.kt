@@ -150,7 +150,12 @@ object SyntaxToolFormat {
             try {
                 val obj = JSONObject(jsonText)
                 val name = obj.optString("name").ifBlank { return@mapNotNull null }
-                val arguments = obj.optJSONObject("arguments") ?: JSONObject()
+                val arguments = when(val args=obj.opt("arguments")) {
+                    null -> JSONObject()
+                    is JSONObject -> args
+                    is String -> JSONObject(args)
+                    else -> return@mapNotNull null
+                }
                 ToolCall(callId = null, name = name, argumentsJson = arguments.toString())
             } catch (e: Exception) {
                 null

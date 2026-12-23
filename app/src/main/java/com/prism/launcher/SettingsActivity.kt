@@ -62,6 +62,8 @@ class SettingsActivity : PrismBaseActivity() {
         const val EXTRA_QUERY = "settings_query"
 
         val GROUPS = listOf(
+            Group("Mods", "Manage installed Prism mods", listOf("Mods")),
+            Group("Battery", "Charge history, app usage and power saving", listOf("Battery")),
             Group(
                 "Themes",
                 "Prebuilt and custom interfaces for every screen",
@@ -1640,6 +1642,11 @@ class SettingsActivity : PrismBaseActivity() {
         adapter = SettingsAdapter(displayItems(), this::onItemClick)
         binding.settingsList.layoutManager = LinearLayoutManager(this)
         binding.settingsList.adapter = adapter
+        if (activeGroup == "Battery" || activeGroup == "Mods") {
+            binding.settingsList.visibility = View.GONE
+            (binding.settingsList.parent as ViewGroup).addView(
+                if (activeGroup == "Mods") ModPanel(this) else com.prism.launcher.power.BatteryPanel(this), -1, -1)
+        }
 
         // A result from the launcher's search box arrives as a group plus the section it named.
         // Scrolled after layout, because a position can only be scrolled to once the list exists.
@@ -1786,6 +1793,14 @@ class SettingsActivity : PrismBaseActivity() {
                 { startActivity(Intent(this, com.prism.launcher.systemui.SystemUiSetupActivity::class.java)) },
             ),
 
+            SettingItem.Header("Mods"),
+            SettingItem.Nav("Mods", "Enable or disable installed Prism mods", {
+                startActivity(Intent(this, SettingsActivity::class.java).putExtra(EXTRA_GROUP, "Mods"))
+            }),
+            SettingItem.Header("Battery"),
+            SettingItem.Nav("Battery", "Charge history, capacity and power saving", {
+                startActivity(Intent(this, SettingsActivity::class.java).putExtra(EXTRA_GROUP, "Battery"))
+            }),
             SettingItem.Header("Launcher"),
             SettingItem.Picker(
                 "Default page",

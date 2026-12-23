@@ -126,7 +126,7 @@ object PageMirror {
                 page?.let { publish(it) }
             }
 
-            handler.postDelayed(this, REFRESH_MS)
+            handler.postDelayed(this, if (com.prism.launcher.BatteryHistory.slowMirror) 5 * REFRESH_MS else REFRESH_MS)
         }
     }
 

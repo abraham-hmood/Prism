@@ -28,6 +28,7 @@ data class ToolDefinition(
      * [com.prism.launcher.agentic.AgenticEngine.run], again inside the tool before it writes
      * anything, and reflected in the Agentic Tools page badge. */
     val requiresContextOffload: Boolean = false,
+    val editor: com.prism.launcher.editor.EditorWorkspace? = null,
 )
 
 sealed class ToolExecutorConfig {

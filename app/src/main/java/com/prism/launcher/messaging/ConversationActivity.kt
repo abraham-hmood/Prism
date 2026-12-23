@@ -1356,6 +1356,7 @@ open class ConversationActivity : AppCompatActivity() {
                 history = dialogSoFar,
                 recap = SamCompaction.recap(SAM_RECAP_KEY),
                 conversationKey = SAM_CONVERSATION_KEY, samStamp=liveBubbleTimestamp,
+                editor=(this@ConversationActivity as? SamPopupActivity)?.workspace,
                 speakers = speakersSoFar,
                 assistantName = "Sam",
                 recapCovers = SamCompaction.foldedTurns(SAM_RECAP_KEY),

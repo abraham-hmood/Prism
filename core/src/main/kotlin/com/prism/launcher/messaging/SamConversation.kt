@@ -165,6 +165,7 @@ object SamConversation {
          */
         mathy: Boolean = false,
         samStamp:Long?=null,
+        editor: com.prism.launcher.editor.EditorWorkspace? = null,
     ): Turn {
         val started = System.currentTimeMillis()
         if (userText.isBlank() && attachment == null) {
@@ -183,10 +184,22 @@ object SamConversation {
         // them including the local one that keeps its own context and is sent only the new line.
         val promptText = if (mathy) MathyBridge.forModel(userText, sam = true) else userText
 
-        val turn = when (val target = backend()) {
+        val target = backend()
+        if (editor != null && mathy && !standalone && attachment == null &&
+            PrismSettings.getAgenticToolsEnabled() && target in listOf(Backend.CLOUD, Backend.OLLAMA, Backend.MESH)) {
+            val peer: ((String) -> String)? = if (target == Backend.MESH) {
+                { question -> meshTurn(question, emptyList(), started).text }
+            } else null
+            val result = kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                com.prism.launcher.agentic.AgenticEngine.run(userText, onToken, onReasoning, history,
+                    samStamp, editor, peer).first
+            }
+            return Turn(result, target, System.currentTimeMillis() - started)
+        }
+        val turn = when (target) {
             Backend.NONE -> Turn("", target, 0, unavailableReason())
             Backend.CLOUD -> cloudTurn(promptText, attachment, history, onToken, started, recapText)
-            Backend.LOCAL -> localTurn(promptText, attachment, history, onToken, onReasoning, started, recapText, userText.takeIf { mathy && !standalone },samStamp)
+            Backend.LOCAL -> localTurn(promptText, attachment, history, onToken, onReasoning, started, recapText, userText.takeIf { mathy && !standalone },samStamp,editor)
             Backend.OLLAMA -> ollamaTurn(promptText, history, onToken, started, recapText)
             Backend.CAKECHAT -> cakeChatTurn(promptText, history, started)
             Backend.MESH -> meshTurn(promptText, history, started, recapText)
@@ -336,13 +349,20 @@ object SamConversation {
         recap: String = "",
         samQuestion:String? = null,
         samStamp:Long? = null,
+        editor: com.prism.launcher.editor.EditorWorkspace? = null,
     ): Turn {
         val path = PrismSettings.getLocalAiModelPath()
         if (path.isBlank()) return Turn("", Backend.LOCAL, 0, "No local model is active.")
 
         val prompt = withHistory(userText, history)
         return runCatching {
-            val answer = if (samQuestion != null && com.prism.launcher.sam.SamBrain.config.enabled) {
+            val answer = if (samQuestion != null && attachment == null &&
+                PrismSettings.getAiMode()==PrismSettings.AI_MODE_LOCAL && PrismSettings.getAgenticToolsEnabled()) {
+                kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                    com.prism.launcher.agentic.AgenticEngine.run(samQuestion,onToken,onReasoning,history,
+                        samStamp=samStamp, editor=editor).first
+                }
+            } else if (samQuestion != null && com.prism.launcher.sam.SamBrain.config.enabled) {
                 GgufInferenceService.samResponse(path,samQuestion,prompt,PrismSettings.getMaxTokens(),
                     onToken.takeIf { PrismSettings.getStreamingEnabled() },onReasoning,samStamp)
             } else if (onToken != null && PrismSettings.getStreamingEnabled()) {

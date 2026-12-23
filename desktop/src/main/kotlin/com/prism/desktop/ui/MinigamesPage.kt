@@ -72,8 +72,10 @@ fun MinigamesPage() {
     }
 
     fun open(id: String) {
-        game = id
-        MinigameStore.setLastGame(id)
+        game = if(id.isEmpty()) "" else com.prism.launcher.PrismMods.change("game.desktop",id) {
+            it is String && (it in setOf(GAME_PONG,GAME_CHESS,GAME_WAR,GAME_ECHO,GAME_DOOM,GAME_ZOMBIES,GAME_STRINGLAB) || ArcadeGames.info(it)!=null)
+        }
+        MinigameStore.setLastGame(game)
     }
 
     if (game == GAME_PONG) {

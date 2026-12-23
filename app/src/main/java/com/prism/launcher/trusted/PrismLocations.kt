@@ -56,7 +56,7 @@ object PrismLocations {
         started = true
         Thread({
             while (true) {
-                runCatching { Thread.sleep(INTERVAL_MS) }
+                runCatching { Thread.sleep(if (com.prism.launcher.BatteryHistory.quietLocation) 5 * INTERVAL_MS else INTERVAL_MS) }
                 if (!TrustedLocations.sharingEnabled()) continue
                 if (!runCatching { PrismMeshService.isOnMesh() }.getOrDefault(false)) continue
                 val sent = runCatching { TrustedLocations.publish() }.getOrDefault(0)

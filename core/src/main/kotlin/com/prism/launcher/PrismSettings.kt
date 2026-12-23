@@ -4293,7 +4293,7 @@ object PrismSettings {
     /** Master switch: whether AiManager attempts tool-calling at all. Off by default since it
      * changes prompt construction and adds a network/latency round-trip per tool call. */
     fun getAgenticToolsEnabled(): Boolean =
-        prefs().getBoolean(KEY_AGENTIC_ENABLED, false)
+        PrismPlatform.host.prefs(PREFS).getBoolean(KEY_AGENTIC_ENABLED, false)
 
     fun setAgenticToolsEnabled(value: Boolean) =
         prefs().edit().putBoolean(KEY_AGENTIC_ENABLED, value).apply()
@@ -4591,7 +4591,7 @@ object PrismSettings {
         prefs().edit().putBoolean(KEY_HANDHELD_PREFER_MESH, value).apply()
 
     private fun prefs() =
-        PrismPlatform.host.prefs(PREFS)
+        PrismMods.settings(PrismPlatform.host.prefs(PREFS))
 
     const val DEFAULT_DNS_A = "1.1.1.1"
     const val DEFAULT_DNS_B = "1.0.0.1"

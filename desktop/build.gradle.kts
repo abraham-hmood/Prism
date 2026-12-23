@@ -388,6 +388,10 @@ val buildNativeKernels by tasks.registering(Exec::class) {
 // a broken build rather than a missing path. Set here rather than copying libraries per test, and
 // harmless for tests that never load one.
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    dependsOn(":sample-mods:gentleJar", ":sample-mods:quietJar")
+    val modSamples = rootProject.file("sample-mods/build/mods")
+    inputs.dir(modSamples)
+    systemProperty("prism.sample.mods", modSamples.absolutePath)
     // A TEST JVM GETS 512 MB BY DEFAULT, which is where the desktop suite's own "GC overhead limit
     // exceeded" came from: the diffusion and transcription tests load real weights, and a full run
     // keeps every test class the JVM has touched alive for the whole session. Overridable, because a

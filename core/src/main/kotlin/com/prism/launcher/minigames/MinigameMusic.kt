@@ -84,7 +84,7 @@ object MinigameMusic {
             }
         }
 
-        return toPcm(mix)
+        return com.prism.launcher.PrismMods.samples("game.music.$gameId",toPcm(mix))
     }
 
     /**

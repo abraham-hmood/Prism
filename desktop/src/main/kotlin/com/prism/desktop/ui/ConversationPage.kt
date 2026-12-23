@@ -113,7 +113,7 @@ import kotlin.math.roundToInt
  * microphone.
  */
 @Composable
-fun ConversationPage() {
+fun ConversationPage(editor: com.prism.launcher.editor.EditorWorkspace? = null) {
     val colors = LocalPrismColors.current
     val accent = Color(SamSettings.getInterfaceColor())
     val scope = rememberCoroutineScope()
@@ -289,7 +289,7 @@ fun ConversationPage() {
                     recap = recap,
                     onToken = { delta -> partial += delta },
                     onReasoning = { delta -> thinking += delta },
-                    mathy = true, samStamp=samStamp,
+                    mathy = true, samStamp=samStamp, editor=editor,
                 )
             }
 

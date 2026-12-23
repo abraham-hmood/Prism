@@ -346,7 +346,7 @@ object PrismMeshService {
                 // day, for a discovery packet nobody answered. The lease is 45 seconds, so these
                 // intervals still keep a live peer alive; they only slow how quickly a new one is
                 // found, and Discover in the mesh page broadcasts immediately anyway.
-                delay(if (activePeers.isEmpty()) 30_000L else 20_000L)
+                delay(if (activePeers.isNotEmpty()) 20_000L else if (com.prism.launcher.BatteryHistory.quietDiscovery) 120_000L else 30_000L)
             }
         }
     }

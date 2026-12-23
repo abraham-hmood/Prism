@@ -278,6 +278,37 @@ object GgufInferenceService {
     }
 
     external fun nativeNormOffset(path:String,width:Int):Long
+    // Tool planning is transactional. Do not teach Sam a draft call, an HTTP
+    // payload or an error. Read the adapter factors and normalization overlay
+    // without loading answer-specific output edits into the planner.
+    @Synchronized
+    internal fun toolCompletion(path:String, request:String, prompt:String):String {
+        ensureLoaded(path)?.let { return it }
+        val config=SamBrain.config
+        val turn=if(config.enabled && path==PrismSettings.getLocalAiModelPath())
+            BrainTurn(config,SamBrain.store(path,config),request) else null
+        resetConversation()
+        inFlight.incrementAndGet()
+        sessionEpoch++
+        try {
+            nativeSetLogitBias(handle,IntArray(0),FloatArray(0))
+            if(turn!=null) turn.parameters=nativeSamHook(handle,turn)
+            val text=nativeGenerate(handle,prompt,PrismSettings.getMaxTokens().takeIf { it>0 } ?: 512,
+                0f,0.05f,InferenceMode.fromId(PrismSettings.getInferenceMode()).nativeId)
+            return stripThinkTags(text).trim()
+        } finally {
+            try {
+                if(turn!=null) {
+                    nativeSamHook(handle,null)
+                    PrismPlatform.log.info("SamTools","mode="+config.mode+" inputs="+turn.inputs+" outputs="+turn.outputs)
+                }
+            } finally {
+                resetConversation()
+                inFlight.decrementAndGet()
+            }
+        }
+    }
+
     private external fun nativeSamHook(handle:Long, turn:BrainTurn?):Long
 
     @JvmOverloads

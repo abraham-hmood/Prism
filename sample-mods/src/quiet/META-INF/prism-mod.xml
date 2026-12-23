@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE properties SYSTEM "http://java.sun.com/dtd/properties.dtd">
+<properties>
+    <entry key="id">com.prism.samples.quiet</entry>
+    <entry key="name">Quiet Arcade</entry>
+    <entry key="class">com.prism.samples.QuietArcade</entry>
+    <entry key="icon">silent</entry>
+</properties>

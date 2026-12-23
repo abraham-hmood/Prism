@@ -17,7 +17,7 @@ import com.prism.launcher.messaging.LocalAi
  *
  * EVERY BACKEND IS TOLD ABOUT EVERY TOOL IT CAN CALL: name, description and argument schema.
  * Cloud and Ollama get them in the request's `tools` field; a local model has no such field and
- * gets the same three things in its prompt through [AgenticBuiltinSyntax.DEFAULT] when the user has
+ * gets the same three things for the relevant tools through [AgenticBuiltinSyntax.DEFAULT] when the user has
  * not imported a profile of their own. There is no path where tools are enabled and the model is
  * left to guess that they exist.
  *
@@ -33,7 +33,7 @@ import com.prism.launcher.messaging.LocalAi
  *    block, `[TOOL_CALLS]`, `<function=...>`, a ReAct "Action:" pair -- is understood anyway, via
  *    [LenientToolCalls].
  *  - Local GGUF and `.task` models, the platform's own engines (CakeChat, a mesh-hosted model) and a
- *    model on a P2P peer all run through [runPrompted].
+ *    platform engines use [LocalToolLoop]. A P2P peer uses [runPrompted].
  *
  * Entry point is [AiManager.getResponse], which delegates here when agentic tools are enabled
  * and no image is attached (multimodal + tool-calling in the same turn isn't supported in v1).
@@ -55,6 +55,8 @@ object AgenticEngine {
         onToken: ((String) -> Unit)?,
         onReasoning: ((String) -> Unit)?,
         history: List<String> = emptyList(),
+        samStamp: Long? = null,
+        editor: com.prism.launcher.editor.EditorWorkspace? = null,
         /**
          * A text route this object cannot reach on its own -- a model hosted by a peer, which only
          * the platform knows how to call. When given, the turn runs through it with the tools
@@ -63,15 +65,17 @@ object AgenticEngine {
          */
         complete: ((String) -> String)? = null,
     ): Pair<String, Pair<String?, String?>> {
+        if (!PrismSettings.getAgenticToolsEnabled()) return "Chat tools are disabled." to (null to null)
         val dao = AppDatabase.get().agenticDao()
         // Capability-gated tools are never even offered to the model when their capability is
         // missing -- not just refused if it tries: read_text/send_text/make_call without an active
         // SIM/eSIM, generate_image without a loaded image generator. See ToolDefinition's doc
         // comments on those fields for the second, defense-in-depth check inside execute().
-        val tools = (dao.getEnabledTools().map { it.toDefinition() } + AgenticBuiltinTools.ALL)
+        val tools = (dao.getEnabledTools().map { it.toDefinition() } + AgenticBuiltinTools.ALL + editor?.tools().orEmpty())
             .filter { !it.requiresActiveLine || com.prism.core.PrismPlatform.host.hasActiveCellularLine() }
             .filter { !it.requiresImageGenerator || PrismSettings.hasImageGenerator() }
             .filter { !it.requiresContextOffload || PrismSettings.getContextOffloadEnabled() }
+            .map { editor?.bind(it) ?: it }
 
         // Which prompt-injection profile applies, if any. "None" means the backend's native
         // `tools` field (Cloud and Ollama); the built-in profile is selectable by id and has no
@@ -103,7 +107,7 @@ object AgenticEngine {
             // agentic tools on must still be TOLD what the tools are, how to call them and what
             // they do -- otherwise the switch does nothing and the model answers as if Prism had
             // no tools at all. An imported profile still wins.
-            else -> runLocal(prompt, tools, syntax ?: AgenticBuiltinSyntax.DEFAULT, onToken, onReasoning)
+            else -> runLocal(userText, prompt, tools, syntax ?: AgenticBuiltinSyntax.DEFAULT, onToken, onReasoning, samStamp)
         }
         return answer.withGeneratedMedia()
     }
@@ -248,25 +252,26 @@ object AgenticEngine {
     }
 
     private suspend fun runLocal(
-        userText: String,
-        tools: List<ToolDefinition>,
-        syntax: AgenticSyntaxEntity,
-        onToken: ((String) -> Unit)?,
-        onReasoning: ((String) -> Unit)?
+        request:String, transcript:String, tools:List<ToolDefinition>, syntax:AgenticSyntaxEntity,
+        onToken:((String)->Unit)?, onReasoning:((String)->Unit)?, stamp:Long?
     ): Pair<String, Pair<String?, String?>> {
-        val modelPath = PrismSettings.getLocalAiModelPath()
-        if (modelPath.isNotBlank()) {
-            return runPrompted(userText, tools, syntax, onToken, onReasoning) { transcript ->
-                LocalAi.generator.generate(modelPath, transcript)
-            }
+        val path=PrismSettings.getLocalAiModelPath()
+        val engine=com.prism.launcher.messaging.GgufInferenceService
+        val gguf=path.isNotBlank() && engine.isGgufFile(path)
+        val platform=com.prism.launcher.messaging.PrismText.appEngine
+        if(path.isBlank() && platform?.available()!=true)
+            return Pair("Error: No local model loaded. Import one in Settings.", Pair(null,null))
+        fun complete(text:String):String=when {
+            gguf -> engine.toolCompletion(path,request,text)
+            path.isNotBlank() -> LocalAi.generator.generate(path,text)
+            else -> platform!!.complete("",text,PrismSettings.getMaxTokens().coerceAtLeast(256),0f).orEmpty()
         }
-        // No file in the local slot, but the platform may still have a text engine -- CakeChat's
-        // pair, or a model on the mesh. It takes text and returns text, which is all this needs.
-        val platform = com.prism.launcher.messaging.PrismText.appEngine?.takeIf { it.available() }
-            ?: return Pair("Error: No local model loaded. Import one in Settings.", Pair(null, null))
-        return runPrompted(userText, tools, syntax, onToken, onReasoning) { transcript ->
-            platform.complete("", transcript, PrismSettings.getMaxTokens().coerceAtLeast(256), 0.7f).orEmpty()
-        }
+        val result=LocalToolLoop.run(request,transcript,tools,syntax,contextInstruction(),onReasoning,
+            MAX_ITERATIONS,::complete) ?: if(gguf && com.prism.launcher.sam.SamBrain.config.enabled) {
+                engine.samResponse(path,request,transcript,PrismSettings.getMaxTokens(),null,onReasoning,stamp)
+            } else complete(transcript)
+        onToken?.invoke(result)
+        return Pair(result,Pair(null,null))
     }
 
     /**
@@ -313,7 +318,7 @@ object AgenticEngine {
         calls.forEach { call ->
             val tool = tools.find { it.name == call.name }
             val result = if (tool == null) "Error: unknown tool '${call.name}'"
-                         else AgenticToolExecutor.execute(tool, call.argumentsJson)
+                         else AgenticToolExecutor.executeChat(tool, call.argumentsJson)
             append("Tool result (").append(call.name).append("): ").append(result).append('\n')
         }
         append("Use these results: call another tool if you still need one, otherwise reply with your final answer.")
@@ -365,7 +370,7 @@ object AgenticEngine {
     private suspend fun resultMessage(tools: List<ToolDefinition>, call: ToolCall): AgenticMessage {
         val tool = tools.find { it.name == call.name }
         val result = if (tool == null) "Error: unknown tool '${call.name}'"
-                     else AgenticToolExecutor.execute(tool, call.argumentsJson)
+                     else AgenticToolExecutor.executeChat(tool, call.argumentsJson)
         return AgenticMessage("tool", result, toolCallId = call.callId, toolName = call.name)
     }
 

@@ -103,7 +103,10 @@ class MainDesktopPagerAdapter(
         holder.boundKey = key
         holder.container.removeAllViews()
         com.prism.launcher.offload.PageOffload.forget(position)
-        val page = buildPage(holder.container.context, position, assignment)
+        val original = buildPage(holder.container.context, position, assignment)
+        val page = PrismMods.change("page.android."+assignment.serialize(), original) {
+            it is View && it.parent == null
+        }
         val laidOut = if (windowed) {
             windowFrame(
                 holder.container.context,

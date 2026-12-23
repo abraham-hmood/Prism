@@ -189,7 +189,7 @@ object DesktopLocations {
                     }
                     if (TrustedLocations.sharingEnabled()) publishNow()
                 }
-                runCatching { Thread.sleep(INTERVAL_MS) }
+                runCatching { Thread.sleep(if (com.prism.launcher.BatteryHistory.quietLocation) 5 * INTERVAL_MS else INTERVAL_MS) }
             }
         }, "prism-desktop-location-publisher").apply { isDaemon = true; start() }
 

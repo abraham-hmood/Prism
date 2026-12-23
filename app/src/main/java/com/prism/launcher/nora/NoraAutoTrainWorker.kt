@@ -96,13 +96,14 @@ class NoraAutoTrainWorker(context: Context, params: WorkerParameters) :
          */
         fun schedule(context: Context) {
             val enabled = PrismSettings.getNoraAutoTrainEnabled()
-            if (!enabled || !messagesPageActive(context)) {
+            if (com.prism.launcher.BatteryHistory.pauseJobs || !enabled || !messagesPageActive(context)) {
                 WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
                 return
             }
 
             val hours = PrismSettings.getNoraAutoTrainIntervalHours().toLong()
             val constraints = Constraints.Builder()
+                .setRequiresCharging(com.prism.launcher.BatteryHistory.chargeOnly)
                 .setRequiresDeviceIdle(true)
                 .setRequiresBatteryNotLow(true)
                 .build()

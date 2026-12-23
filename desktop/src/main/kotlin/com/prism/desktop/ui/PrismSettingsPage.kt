@@ -227,6 +227,13 @@ fun PrismSettingsPage() {
                 modifier = Modifier.padding(bottom = 10.dp),
             )
 
+            if (query.isBlank() || "mods installed mods".contains(query.trim(), true)) {
+                ModsSection { revision++ }
+            }
+            if (query.isBlank() || "battery charge power saving".contains(query.trim(), true)) {
+                BatterySection { revision++ }
+            }
+
             if (query.isNotBlank()) {
                 // Results are flat and labelled with their section: something found by typing is being
                 // looked for by name, not by where it lives.

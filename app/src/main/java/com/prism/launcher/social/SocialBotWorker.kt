@@ -41,12 +41,13 @@ class SocialBotWorker(context: Context, workerParams: WorkerParameters) : Corout
          */
         fun schedule(context: Context) {
             val nebulaActive = SlotPreferences().getAssignments().any { it is SlotAssignment.NebulaSocial }
-            if (!nebulaActive) {
+            if (com.prism.launcher.BatteryHistory.pauseJobs || !nebulaActive) {
                 WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
                 return
             }
 
             val constraintsBuilder = Constraints.Builder()
+                .setRequiresCharging(com.prism.launcher.BatteryHistory.chargeOnly)
             // Local models generate fully offline; only cloud mode actually needs connectivity.
             // (NebulaSocialManager separately enforces its own idle/charging gate for local.)
             if (PrismSettings.getAiMode() == PrismSettings.AI_MODE_CLOUD) {

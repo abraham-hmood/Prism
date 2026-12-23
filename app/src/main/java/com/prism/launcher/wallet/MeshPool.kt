@@ -244,7 +244,7 @@ object MeshPool {
      * would be hashing against a block that is gone.
      */
     fun onWork(peerIp: String, payload: String) {
-        if (!memberEnabled || !isAvailable()) return
+        if (!memberEnabled || !isAvailable() || com.prism.launcher.BatteryHistory.blockPoolWork) return
         val json = runCatching { JSONObject(payload) }.getOrNull() ?: return
 
         val algorithm = json.optString("algo")
@@ -258,6 +258,7 @@ object MeshPool {
 
         stopMember()
         memberThread = Thread({
+            if (com.prism.launcher.BatteryHistory.blockPoolWork) return@Thread
             val template = HeaderTemplate.of(prefix, ByteArray(0), 4, littleEndian = true)
             var nonce = start
             val end = start + count

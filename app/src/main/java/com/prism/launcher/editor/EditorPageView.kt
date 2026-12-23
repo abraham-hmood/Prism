@@ -2366,8 +2366,11 @@ class EditorPageView(context: Context) : FrameLayout(context) {
     // ── Files ──────────────────────────────────────────────────────────────
 
     private fun newFile(extension: String, starter: String) {
-        val name = "untitled-${System.currentTimeMillis().toString().takeLast(5)}.$extension"
-        val path = File(scratchRoot, name).absolutePath
+        val file = runCatching { EditorWorkspace.createFile(openFolder, scratchRoot, extension, starter) }
+            .getOrElse { toast("Could not create file: " + it.message); return }
+        val path = file.absolutePath
+        EditorFolderHistory.rememberOpenFile(context, openFolder ?: file.parentFile, file)
+        if (openFolder != null) tree.refresh()
         activePath = path
         trackOpenTab(path)
         js("PrismEditor.newFile(${jsString(path)}, null, ${jsString(starter)})")
@@ -3226,8 +3229,26 @@ class EditorPageView(context: Context) : FrameLayout(context) {
         if (context !is android.app.Activity) {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        runCatching { context.startActivity(intent) }
-            .onFailure { toast("Could not open Sam: ${it.message}") }
+        val path = activePath
+        val folder = openFolder
+        val view = java.lang.ref.WeakReference(this)
+        fun launchChat(content: String?) {
+            SamPopupActivity.attach(intent, folder, path?.let { File(it) }, content) { file, before, after ->
+                view.get()?.refreshAfterTool(file, before, after)
+            }
+            runCatching { context.startActivity(intent) }
+                .onFailure { toast("Could not open Sam: $it") }
+        }
+        if (path != null && editorReady) jsAsk("PrismEditor.contentOf(" + jsString(path) + ")") { launchChat(it) }
+        else launchChat(null)
+    }
+
+    private fun refreshAfterTool(file: File, before: String?, after: String?) {
+        post {
+            if (openFolder != null) tree.refresh()
+            if (after != null) js("PrismEditor.applyAgentEdit(" + jsString(file.absolutePath) + "," +
+                (before?.let { jsString(it) } ?: "null") + "," + jsString(after) + ")")
+        }
     }
 
     private fun openInPrismBrowser() {

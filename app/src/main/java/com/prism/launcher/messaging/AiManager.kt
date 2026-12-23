@@ -118,6 +118,7 @@ object AiManager {
         persona: String = "",
         recapCovers: Int = 0,
         samStamp:Long?=null,
+        editor: com.prism.launcher.editor.EditorWorkspace? = null,
     ): Pair<String, Pair<String?, String?>> = withContext(Dispatchers.IO) {
         val streaming = onToken != null && PrismSettings.getStreamingEnabled()
         val maxTokens = PrismSettings.getMaxTokens()
@@ -172,7 +173,7 @@ object AiManager {
             if (!plainText && PrismSettings.getAgenticToolsEnabled() && imageUri == null) {
                 return@withContext com.prism.launcher.agentic.AgenticEngine.run(
                     userText, onToken, onReasoning, history,
-                    complete = { prompt -> fetchP2pModelResponse(p2pModel.peerIp, prompt, null) },
+                    editor = editor, complete = { prompt -> fetchP2pModelResponse(p2pModel.peerIp, prompt, null) },
                 )
             }
             val textRaw = fetchP2pModelResponse(p2pModel.peerIp, userText, if (streaming) onToken else null)
@@ -186,7 +187,7 @@ object AiManager {
         // lot of per-backend complexity for a combination that's rarely needed together).
         if (!plainText && PrismSettings.getAgenticToolsEnabled() && imageUri == null) {
             return@withContext com.prism.launcher.agentic.AgenticEngine.run(
-                userText, onToken, onReasoning, history,
+                userText, onToken, onReasoning, history, samStamp=samStamp, editor=editor,
             )
         }
 

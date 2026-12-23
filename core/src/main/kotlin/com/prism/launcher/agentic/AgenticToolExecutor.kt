@@ -10,6 +10,20 @@ import java.net.URLEncoder
  * text to feed back to the model. Never throws -- failures come back as an error string, same
  * convention CloudAiService uses for its own network calls. */
 object AgenticToolExecutor {
+    suspend fun executeChat(tool: ToolDefinition, argumentsJson: String): String {
+        if (!com.prism.launcher.PrismSettings.getAgenticToolsEnabled()) return "Error: Chat tools are disabled."
+        val editor = tool.editor ?: return execute(tool, argumentsJson)
+        return try {
+            val args = editor.resolve(tool, JSONObject(argumentsJson))
+            LocalToolLoop.invalid(tool.parametersSchema, args)?.let { return "Error: $it" }
+            editor.execute(tool, args)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            "Error: " + e.message
+        }
+    }
+
 
     private const val MAX_RESULT_CHARS = 4000
     private const val CONNECT_TIMEOUT_MS = 15000

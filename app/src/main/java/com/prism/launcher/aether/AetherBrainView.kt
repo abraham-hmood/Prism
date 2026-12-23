@@ -171,7 +171,7 @@ class AetherBrainView @JvmOverloads constructor(
             }
             refreshFromTelemetry()
             invalidate()
-            handler.postDelayed(this, 66L) // ~15fps -- a diagnostic overlay, not an animation
+            handler.postDelayed(this, if (com.prism.launcher.BatteryHistory.quietAnimations) 200L else 66L) // ~15fps -- a diagnostic overlay, not an animation
         }
     }
 

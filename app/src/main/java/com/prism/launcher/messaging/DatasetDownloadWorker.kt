@@ -87,13 +87,14 @@ class DatasetDownloadWorker(context: Context, params: WorkerParameters) :
          * changed interval immediately rather than waiting for the current period to elapse.
          */
         fun schedule(context: Context) {
-            if (!PrismSettings.getDatasetAutoDownloadEnabled()) {
+            if (com.prism.launcher.BatteryHistory.pauseJobs || !PrismSettings.getDatasetAutoDownloadEnabled()) {
                 WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
                 return
             }
 
             val hours = PrismSettings.getDatasetAutoDownloadIntervalHours().toLong()
             val constraints = Constraints.Builder()
+                .setRequiresCharging(com.prism.launcher.BatteryHistory.chargeOnly)
                 .setRequiredNetworkType(NetworkType.UNMETERED)
                 .setRequiresBatteryNotLow(true)
                 .build()

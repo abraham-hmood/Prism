@@ -218,7 +218,7 @@ fun AgenticToolsPage() {
                 }
                 Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
                     Button(
-                        enabled = prompt.isNotBlank() && !running,
+                        enabled = enabled && prompt.isNotBlank() && !running,
                         onClick = {
                             running = true
                             transcript = ""

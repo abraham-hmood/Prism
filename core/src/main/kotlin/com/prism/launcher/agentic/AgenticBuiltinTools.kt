@@ -862,7 +862,9 @@ object AgenticBuiltinTools {
 
     /** Same permission [com.prism.launcher.files.FileExplorerPageView] requires for full-device
      * file access; null means access is available. */
-    private fun requireStorageAccess(): String? {
+    private fun requireStorageAccess(path: String): String? {
+        val scratch = java.io.File(com.prism.core.PrismPlatform.host.dataDir(), "editor/scratch")
+        if (resolvePath(path).canonicalFile.toPath().startsWith(scratch.canonicalFile.toPath())) return null
         return if (!PrismPlatform.host.hasFileAccess())
             "Error: Prism doesn't have All Files Access yet. Grant it in Settings > Privacy > All Files Access, then try again."
         else null
@@ -932,7 +934,7 @@ object AgenticBuiltinTools {
      * few kilobytes for a NUL byte, which is the same quick test most text tools use.
      */
     private fun readFile(path: String): String {
-        requireStorageAccess()?.let { return it }
+        requireStorageAccess(path)?.let { return it }
         if (path.isBlank()) return "Error: path is required."
         val file = resolvePath(path)
         if (!file.exists()) return "Error: path does not exist: ${file.absolutePath}"
@@ -967,7 +969,7 @@ object AgenticBuiltinTools {
      * than applied per file, because ten 20 KB files are useful and two hundred are not.
      */
     private fun readAllFiles(path: String): String {
-        requireStorageAccess()?.let { return it }
+        requireStorageAccess(path)?.let { return it }
         if (path.isBlank()) return "Error: path is required."
         val root = resolvePath(path)
         if (!root.exists()) return "Error: path does not exist: ${root.absolutePath}"
@@ -1070,7 +1072,7 @@ object AgenticBuiltinTools {
     }
 
     private fun listAllFiles(path: String): String {
-        requireStorageAccess()?.let { return it }
+        requireStorageAccess(path)?.let { return it }
         val dir = resolvePath(path)
         if (!dir.exists()) return "Error: path does not exist: ${dir.absolutePath}"
         if (!dir.isDirectory) return "Error: not a directory: ${dir.absolutePath}"
@@ -1086,7 +1088,7 @@ object AgenticBuiltinTools {
     }
 
     private fun writeFile(path: String, content: String): String {
-        requireStorageAccess()?.let { return it }
+        requireStorageAccess(path)?.let { return it }
         if (path.isBlank()) return "Error: path is required."
         val file = resolvePath(path)
         return try {
@@ -1099,7 +1101,7 @@ object AgenticBuiltinTools {
     }
 
     private fun makeDirectory(path: String): String {
-        requireStorageAccess()?.let { return it }
+        requireStorageAccess(path)?.let { return it }
         if (path.isBlank()) return "Error: path is required."
         val dir = resolvePath(path)
         if (dir.exists()) {

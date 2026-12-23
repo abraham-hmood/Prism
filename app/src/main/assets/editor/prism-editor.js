@@ -709,6 +709,13 @@
     },
 
     /** Current buffer text, for Kotlin to write to disk. */
+    applyAgentEdit: function (path, before, after) {
+      var entry = openFiles[path];
+      if (!entry || (before == null ? entry.dirty : entry.model.getValue() !== before)) return;
+      entry.model.setValue(after);
+      this.markSaved(path);
+    },
+
     contentOf: function (path) {
       var entry = openFiles[path || activePath];
       return entry ? entry.model.getValue() : '';

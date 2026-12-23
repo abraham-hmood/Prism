@@ -119,11 +119,13 @@ class PrismApp : Application(), ComponentCallbacks2 {
             override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) {
                 // The same hook that covers every activity for theming covers every activity for
                 // direction, including the seven screens that do not extend PrismBaseActivity.
+                PrismMods.notify("activity.create", activity)
                 runCatching { PrismDirection.apply(activity) }
                 runCatching { com.prism.launcher.theme.ThemeSkin.apply(activity) }
             }
 
             override fun onActivityResumed(activity: android.app.Activity) {
+                PrismMods.notify("activity.resume",activity)
                 runCatching { PrismDirection.apply(activity) }
                 runCatching { com.prism.launcher.theme.ThemeSkin.apply(activity) }
                 com.prism.launcher.trusted.TrustedDeviceOffers.noteResumed(activity)
@@ -838,6 +840,8 @@ class PrismApp : Application(), ComponentCallbacks2 {
      * enqueues. Skipped entirely in the `:aether` process; see [isAetherProcess].
      */
     private fun onCreateMainProcess() {
+        AndroidMods.install(this)
+        com.prism.launcher.power.BatteryPanel.observe(this)
         // MalScan's install-time check and mesh gossip, and MeshChat's background loop (card
         // announcements, resends, prekey rotation). Both are cheap until something happens.
         runCatching { com.prism.launcher.security.MalScanImmunity.install(this) }

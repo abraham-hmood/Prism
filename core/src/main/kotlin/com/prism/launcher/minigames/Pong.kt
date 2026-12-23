@@ -87,7 +87,7 @@ object Pong {
         // A serve angle that is never flat and never steep: a flat serve is a free point and a
         // steep one is thirty seconds of the ball bouncing between the walls.
         val angle = (rng.nextDouble() * 0.9 - 0.45)
-        val speed = 5.2
+        val speed = com.prism.launcher.PrismMods.change("game.pong.serveSpeed",5.2) { it is Double && it in 1.0..17.0 }
         val vx = if (toward == Side.LEFT) -speed else speed
         return state.copy(
             ballX = WIDTH / 2.0,

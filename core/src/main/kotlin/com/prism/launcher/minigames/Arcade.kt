@@ -165,8 +165,11 @@ object ArcadeGames {
             "meteor" -> MeteorGame()
             else -> null
         }
-        game?.reset(seed)
-        return game
+        val chosen=game?.let { base ->
+            com.prism.launcher.PrismMods.change("arcade."+id,base) { it is ArcadeGame && it.id==id }
+        }
+        chosen?.reset(seed)
+        return chosen
     }
 }
 

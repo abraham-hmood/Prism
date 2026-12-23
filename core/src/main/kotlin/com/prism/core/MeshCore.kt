@@ -471,7 +471,7 @@ object MeshCore {
                 // broadcast storm on the user's LAN and a core pinned at 100% for as long as the mesh was
                 // on. Discovery still goes out every interval, which is all it was ever meant to do.
                 sendDiscoveryBroadcast(boundPort)
-                runCatching { Thread.sleep(GOSSIP_INTERVAL_MS) }.onFailure { return }
+                runCatching { Thread.sleep(if (com.prism.launcher.BatteryHistory.quietDiscovery) 120_000L else GOSSIP_INTERVAL_MS) }.onFailure { return }
                 continue
             }
             val target = activePeers.keys.randomOrNull() ?: continue

@@ -137,7 +137,7 @@ object MinigameSfx {
                 }
             }
         }
-        return toPcm(mix)
+        return com.prism.launcher.PrismMods.samples("game.sound.$sound",toPcm(mix))
     }
 
     private fun toPcm(mix: FloatArray): ShortArray {

@@ -345,7 +345,7 @@ class NoraBrainView @JvmOverloads constructor(
 
                 // ~30 fps is plenty for this and leaves the CPU to training.
                 val elapsedMs = (System.nanoTime() - now) / 1_000_000
-                val sleep = FRAME_MS - elapsedMs
+                val sleep = (if (com.prism.launcher.BatteryHistory.quietAnimations) 200L else FRAME_MS) - elapsedMs
                 if (sleep > 0) {
                     try {
                         sleep(sleep)

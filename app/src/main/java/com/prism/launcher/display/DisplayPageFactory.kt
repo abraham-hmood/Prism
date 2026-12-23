@@ -83,7 +83,14 @@ object DisplayPageFactory {
         if (context is android.app.Activity) context
         else ContextThemeWrapper(context, R.style.Theme_PrismLauncher)
 
-    private fun page(context: Context, assignment: SlotAssignment, index: Int): android.view.View =
+    private fun page(context: Context, assignment: SlotAssignment, index: Int): android.view.View {
+        val original = originalPage(context,assignment,index)
+        return com.prism.launcher.PrismMods.change("page.android."+assignment.serialize(), original) {
+            it is android.view.View && it.parent == null
+        }
+    }
+
+    private fun originalPage(context: Context, assignment: SlotAssignment, index: Int): android.view.View =
         when (assignment) {
             SlotAssignment.Browser -> BrowserPageView(context)
             SlotAssignment.DesktopGrid -> grid(context, index)

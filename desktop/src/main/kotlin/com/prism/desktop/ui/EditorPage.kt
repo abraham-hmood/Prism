@@ -14,6 +14,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import com.prism.launcher.editor.EditorWorkspace
+import javax.swing.JOptionPane
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -107,7 +110,7 @@ fun EditorPage() {
     var dirty by remember { mutableStateOf(false) }
 
     val scratchRoot = remember {
-        File(PrismPlatform.host.documentsDir(), "Editor").apply { mkdirs() }
+        File(PrismPlatform.host.dataDir(), "editor/scratch").apply { mkdirs() }
     }
 
     // ── Setup ───────────────────────────────────────────────────────────────
@@ -146,6 +149,55 @@ fun EditorPage() {
         tree = if (root == null) emptyList() else buildTree(root, expanded)
     }
 
+    val history = remember { PrismPlatform.host.prefs("editor_folders") }
+    fun recents() = history.getString("paths", null).orEmpty().lines()
+        .filter { it.isNotBlank() }.map { File(it) }.filter { it.isDirectory }
+    fun rememberFolder(folder: File) {
+        history.putString("paths", (listOf(folder) + recents()).distinct().take(30)
+            .joinToString("\n") { it.absolutePath })
+    }
+    fun pickFolder(): File? {
+        val folders = recents()
+        if (folders.isEmpty()) return chooseFolder()
+        val options = folders.map {
+            it.name + "  (" + it.absolutePath + ")  " + (it.listFiles()?.size ?: 0) + " items"
+        } + "Browse..."
+        val picked = JOptionPane.showInputDialog(null, "Recent folders", "Open Folder",
+            JOptionPane.PLAIN_MESSAGE, null, options.toTypedArray(), options.first()) ?: return null
+        return folders.getOrNull(options.indexOf(picked.toString())) ?: chooseFolder()
+    }
+
+    var chat by remember { mutableStateOf<EditorWorkspace?>(null) }
+    var requested by remember { mutableStateOf<File?>(null) }
+    fun showSam(file: File?, buffer: String?) {
+        chat = EditorWorkspace(openFolder, file, buffer, changed = { target, before, after ->
+            scope.launch {
+                rebuildTree()
+                if (after != null) host?.js("PrismEditor.applyAgentEdit(" + jsString(target.absolutePath) +
+                    "," + (before?.let { jsString(it) } ?: "null") + "," + jsString(after) + ")")
+            }
+        }, run = { dir, cmd ->
+            val ok = withContext(Dispatchers.Main) {
+                JOptionPane.showConfirmDialog(null, cmd.joinToString(" ") + "\n" + dir.absolutePath,
+                    "Run project code?", JOptionPane.YES_NO_OPTION) == JOptionPane.YES_OPTION
+            }
+            if (!ok) "Error: Run cancelled." else {
+                val argv = when {
+                    cmd.first()=="npm" && File.separatorChar=='\\' -> listOf("cmd.exe","/d","/c","npm start")
+                    cmd.first()=="node" -> listOf(DesktopNode.executable()?.absolutePath ?: "node") + cmd.drop(1)
+                    else -> cmd
+                }
+                EditorWorkspace.launch(DesktopNode.prepare(ProcessBuilder(argv), dir))
+            }
+        })
+    }
+    chat?.let { workspace ->
+        androidx.compose.ui.window.DialogWindow(onCloseRequest = { chat = null }, title = "Sam - Editor",
+            state = androidx.compose.ui.window.rememberDialogState(width = 800.dp, height = 700.dp)) {
+            PrismTheme { ConversationPage(editor = workspace) }
+        }
+    }
+
     fun openFile(file: File) {
         if (!file.isFile) return
         if (file.length() > EditorBridge.MAX_OPEN_BYTES) {
@@ -165,7 +217,7 @@ fun EditorPage() {
                 return@launch
             }
             host?.js(
-                "PrismEditor.openModel(" + jsString(file.absolutePath) + ", " +
+                "PrismEditor.openFile(" + jsString(file.absolutePath) + ", " +
                     jsString(text) + ", " +
                     jsString(EditorBridge.languageIdFor(file.name)) + ")",
             )
@@ -180,7 +232,7 @@ fun EditorPage() {
         editor.jsNow(
             "window.Prism && Prism.notify('save-content', JSON.stringify({" +
                 "path: " + jsString(file.absolutePath) + ", " +
-                "content: (window.PrismEditor && PrismEditor.getText()) || '' }));",
+                "content: (window.PrismEditor && PrismEditor.contentOf(" + jsString(file.absolutePath) + ")) || '' }));",
         )
     }
 
@@ -231,13 +283,17 @@ fun EditorPage() {
                 // Re-open whatever was showing, then the extensions. In this order: an extension
                 // that asks about the active document on activation should find one.
                 activeFile?.let { openFile(it) }
-                openFolder?.let { folder ->
-                    host?.js("PrismEditor.setWorkspace(" + jsString(folder.absolutePath) + ")")
-                }
                 scope.launch { withContext(Dispatchers.IO) { host?.loadExtensions() } }
             },
             onNotify = { event, args ->
                 when (event) {
+                    "sam-buffer" -> {
+                        val file = requested
+                        requested = null
+                        if (file != null && file == activeFile && file.absolutePath == args.optString("path"))
+                            showSam(file, args.optString("content"))
+                    }
+                    "dirty" -> if (args.optString("path") == activeFile?.absolutePath) dirty = args.optBoolean("dirty")
                     "changed" -> dirty = true
                     "save-content" -> {
                         // The reply to save(). Written here rather than in the bridge because it is
@@ -273,14 +329,32 @@ fun EditorPage() {
         Column(Modifier.fillMaxSize()) {
 
             // ── Toolbar ────────────────────────────────────────────────────
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedButton(onClick = {
-                    chooseFolder()?.let { folder ->
+                    val current = activeFile
+                    if (current == null || host == null) showSam(current, null) else {
+                        requested = current
+                        host?.js("Prism.notify('sam-buffer', JSON.stringify({path: " + jsString(current.absolutePath) +
+                            ",content: PrismEditor.contentOf(" + jsString(current.absolutePath) + ")}))")
+                    }
+                }) { Text("Sam", fontSize = 12.sp) }
+                OutlinedButton(onClick = {
+                    val ext = JOptionPane.showInputDialog("File extension", "txt") ?: return@OutlinedButton
+                    runCatching {
+                        val file = EditorWorkspace.createFile(openFolder, scratchRoot, ext.trim().trimStart('.'), "")
+                        rememberFolder(file.parentFile)
+                        rebuildTree()
+                        openFile(file)
+                    }.onFailure { note = "Could not create file: " + it.message }
+                }) { Text("New file", fontSize = 12.sp) }
+                OutlinedButton(onClick = {
+                    pickFolder()?.let { folder ->
+                        rememberFolder(folder)
                         openFolder = folder
                         expanded = setOf(folder.absolutePath)
                         refreshScope()
                         rebuildTree()
-                        host?.js("PrismEditor.setWorkspace(" + jsString(folder.absolutePath) + ")")
+                        if (folder.parentFile == scratchRoot) folder.listFiles()?.firstOrNull { it.isFile }?.let { openFile(it) }
                         // Indexed for completion, off the UI thread -- it walks the tree.
                         scope.launch {
                             withContext(Dispatchers.IO) {
@@ -358,7 +432,7 @@ fun EditorPage() {
                             onOpen = { openFile(it) },
                         )
 
-                        Panel.TERMINAL -> TerminalPanel(openFolder ?: scratchRoot)
+                        Panel.TERMINAL -> TerminalPanel(openFolder ?: activeFile?.parentFile ?: scratchRoot)
 
                         Panel.EXTENSIONS -> ExtensionsPanel(
                             onChanged = {

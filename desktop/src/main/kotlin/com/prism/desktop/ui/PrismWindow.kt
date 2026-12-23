@@ -394,7 +394,10 @@ private fun PageContent(
     onLauncherModeChange: (Boolean) -> Unit,
     onNavigate: (PageId) -> Unit,
 ) {
-    when (page) {
+    val target = if(page == PageId.SETTINGS) page else com.prism.launcher.PrismMods.change("page.desktop",page.name) {
+        candidate -> PageId.entries.any { it.name==candidate }
+    }.let { PageId.valueOf(it) }
+    when (target) {
         PageId.NORA_CHAT -> NoraChatPage()
         PageId.NORA_TRAIN -> NoraTrainingPage()
         PageId.NORA_SETTINGS -> NoraSettingsPage()

@@ -207,6 +207,7 @@ fun main(args: Array<String>) {
     // desktop it has to actually BE that look rather than the phone's iOS-derived approximation.
     // The phone never calls this, so its xOS is unchanged.
     com.prism.launcher.theme.PrismThemes.installDesktopLook()
+    com.prism.desktop.DesktopMods.refresh()
 
     // The voice underneath Kokoro (PHASE 100). A factory, and one that is allowed to return null: a
     // minimal Linux install has no system speech engine at all, and claiming otherwise would make a
@@ -312,6 +313,7 @@ fun main(args: Array<String>) {
     // The inference thread count, if the user has set one. Left at the detected default otherwise --
     // which on a desktop is half the logical processors, for the reason measured in PrismCpu.
     com.prism.core.PrismCpu.applySettings(com.prism.launcher.PrismSettings.getInferenceThreads())
+    com.prism.desktop.DesktopBattery.observe()
 
     // Keeps the installed-app table in step with the catalog. Desktop has no PACKAGE_ADDED
     // broadcast, so this polls -- a worse mechanism than a broadcast and the only one available.

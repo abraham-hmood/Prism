@@ -1,0 +1,11 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:label="Quiet Arcade" android:icon="@drawable/mod_icon">
+        <activity android:name="com.prism.samples.Registration" android:exported="true">
+            <intent-filter>
+                <action android:name="com.prism.launcher.action.MOD"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+            </intent-filter>
+            <meta-data android:name="com.prism.launcher.MOD_CLASS" android:value="com.prism.samples.QuietArcade"/>
+        </activity>
+    </application>
+</manifest>

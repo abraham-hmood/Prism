@@ -71,6 +71,7 @@ fun NoraBrainVisualizer(modifier: Modifier = Modifier) {
         while (true) {
             // Paced to the frame clock rather than a fixed delay, so this cannot outrun the compositor
             // and cannot busy-wait when the window is not being drawn at all.
+            if (com.prism.launcher.BatteryHistory.quietAnimations) kotlinx.coroutines.delay(200)
             withFrameNanos { }
             NoraTelemetry.readActivity(activity)
             NoraTelemetry.readAscending(ascending)

@@ -299,7 +299,7 @@ object NodeRuntime {
      * the app's own files and the user's storage are bound at their own absolute paths so nothing
      * has to translate between what Kotlin calls a file and what Node does.
      */
-    private fun buildCommand(
+    internal fun buildCommand(
         context: Context,
         command: List<String>,
         workingDirectory: String = context.filesDir.absolutePath,
